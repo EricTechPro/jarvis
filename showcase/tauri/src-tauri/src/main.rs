@@ -701,6 +701,23 @@ fn tray_image() -> tauri::image::Image<'static> {
 // Wide enough for the sidebar beside a page as roomy as the old one-column panel.
 const PANEL_W: f64 = 560.0;
 const PANEL_H: f64 = 560.0;
+// Set once the panel has had its first size, so a size the user dragged it to is kept.
+// Share of the screen's usable area the panel takes when it first opens, centred.
+const PANEL_FRACTION: f64 = 0.7;
+static PANEL_SIZED: AtomicBool = AtomicBool::new(false);
+// Large Panel, from the tray menu (the sidecar keeps the setting): big, centred and resizable instead of under the icon.
+static PANEL_LARGE: AtomicBool = AtomicBool::new(false);
+
+fn set_panel_large(app: &AppHandle, on: bool) {
+    if PANEL_LARGE.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    PANEL_SIZED.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        let _ = w.set_resizable(on);
+        hide_panel(app, "mode");
+    }
+}
 
 /// Plays the panel's close animation, then hides it (unless it was opened again meanwhile). why: what closed it,
 /// for the log (blur, icon, esc, panel).
@@ -757,7 +774,9 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             let b = WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel/index.html".into()))
                 .title("Jarvis")
                 .inner_size(PANEL_W, PANEL_H)
-                .resizable(false)
+                // Resizable only as the Large Panel (set_panel_large).
+                .min_inner_size(PANEL_W, PANEL_H)
+                .resizable(PANEL_LARGE.load(Ordering::SeqCst))
                 .maximizable(false)
                 .minimizable(false)
                 .decorations(false)
@@ -778,8 +797,40 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
                         if let tauri::WindowEvent::Focused(false) = e {
-                            *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
-                            hide_panel(&app2, "blur");
+                            if !left_button_down() {
+                                *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
+                                hide_panel(&app2, "blur");
+                                return;
+                            }
+                            // Button held: maybe dragging an edge to resize. Decide once it is released.
+                            let app3 = app2.clone();
+                            thread::spawn(move || {
+                                while left_button_down() {
+                                    thread::sleep(Duration::from_millis(30));
+                                }
+                                let app4 = app3.clone();
+                                let _ = app3.run_on_main_thread(move || {
+                                    let Some(w) = app4.get_webview_window(PANEL_LABEL) else { return };
+                                    if w.is_focused().unwrap_or(false) {
+                                        return;
+                                    }
+                                    // Released on (or just off) the panel's edge: it was a resize, keep it open.
+                                    let near = match (app4.cursor_position(), w.outer_position(), w.outer_size()) {
+                                        (Ok(c), Ok(p), Ok(z)) => {
+                                            let m = 16.0;
+                                            c.x >= p.x as f64 - m && c.x <= (p.x + z.width as i32) as f64 + m
+                                                && c.y >= p.y as f64 - m && c.y <= (p.y + z.height as i32) as f64 + m
+                                        }
+                                        _ => false,
+                                    };
+                                    if near {
+                                        let _ = w.set_focus();
+                                    } else {
+                                        *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
+                                        hide_panel(&app4, "blur");
+                                    }
+                                });
+                            });
                         }
                     });
                     w
@@ -823,6 +874,20 @@ fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) ->
     let (ax, ay, aw, ah) = (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64);
     let gap = 6.0 * s;
     let margin = 8.0 * s;
+    if PANEL_LARGE.load(Ordering::SeqCst) {
+        // Large Panel (tray menu): PANEL_FRACTION of the usable area at first, then the size it was dragged to, centred.
+        let (pw, h) = if PANEL_SIZED.swap(true, Ordering::SeqCst) {
+            let ws = w.scale_factor().unwrap_or(s);
+            w.inner_size().map(|z| (z.width as f64 / ws * s, z.height as f64 / ws * s)).unwrap_or((aw * PANEL_FRACTION, ah * PANEL_FRACTION))
+        } else {
+            (aw * PANEL_FRACTION, ah * PANEL_FRACTION)
+        };
+        let pw = pw.max(PANEL_W * s).min(aw - 2.0 * margin);
+        let h = h.max(PANEL_H * s).min(ah - 2.0 * margin);
+        set_panel_size(w, pw, h, s);
+        set_panel_position(w, ax + (aw - pw) / 2.0, ay + (ah - h) / 2.0, s);
+        return false;
+    }
     let h = (PANEL_H * s).min(ah - 2.0 * margin);
     let pw = PANEL_W * s;
     set_panel_size(w, pw, h, s);
@@ -1756,6 +1821,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
     match msg.get("type").and_then(Value::as_str) {
         Some("update") => update(app, msg.get("install").and_then(Value::as_bool) == Some(true)),
         Some("login_item") => login_item(app, msg.get("on").and_then(Value::as_bool)),
+        Some("panel_large") => set_panel_large(app, msg.get("on").and_then(Value::as_bool).unwrap_or(false)),
         Some("menu") => {
             if let Some(items) = msg.get("items").and_then(Value::as_array) {
                 set_menu(app, items);
