@@ -130,6 +130,8 @@ Risky things start off. Defaults:
 ## Settings
 
 - Starters to copy into `~/Jarvis/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Reply bubbles: set `replySecs` to `1`–`300` seconds, or `null` for automatic reading time (also on the General page)
+- Results cards: set `panelSecs` to `1`–`300` seconds, or `null` for the automatic 60 seconds (also on the General page)
 
 ---
 

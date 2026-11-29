@@ -170,8 +170,8 @@
     body.addEventListener('auxclick', (e) => { if (e.target.closest('a')) e.preventDefault(); });
     inner.append(head, body, sayEl);
     el.append(inner);
-    el.addEventListener('pointerenter', () => { hovered = true; });
-    el.addEventListener('pointerleave', () => { hovered = false; });
+    el.addEventListener('pointerenter', () => hover(true));
+    el.addEventListener('pointerleave', () => hover(false));
     document.body.append(el);
   };
   const paint = () => {
@@ -212,11 +212,19 @@
     moveTo(x, cy - 28);
   };
 
-  const armClose = () => {
-    clearTimeout(closeTimer);
-    // Read at leisure: it stays while the cursor is on it, and goes a while after the answer is done.
-    const tick = () => { if (hovered) { closeTimer = setTimeout(tick, 4000); return; } api.close(); };
-    closeTimer = setTimeout(tick, 60000);
+  // Read at leisure: the card goes a while after the answer is done (R.panelSecs, or a minute). The cursor on it stops
+  // the countdown; leaving picks it up where it was, with a moment to come back when little was left.
+  const COME_BACK = 3000;
+  let left = 0, runningSince = null; // ms still to show it; when the countdown last started, or null while stopped
+  const stopClose = () => { clearTimeout(closeTimer); if (runningSince != null) { left -= performance.now() - runningSince; runningSince = null; } };
+  const runClose = () => { stopClose(); runningSince = performance.now(); closeTimer = setTimeout(() => api.close(), Math.max(0, left)); };
+  const showFor = () => { const custom = Number(R.panelSecs); return Number.isFinite(custom) && custom > 0 ? custom * 1000 : 60000; };
+  const armClose = () => { stopClose(); left = showFor(); if (!hovered) runClose(); };
+  const hover = (on) => {
+    hovered = on;
+    if (!api.isOpen || streaming) return; // the countdown starts when the answer ends
+    if (on) stopClose();
+    else { left = Math.max(left, Math.min(COME_BACK, showFor())); runClose(); }
   };
 
   const api = {
@@ -227,7 +235,7 @@
     // Where it is, so drawn cards keep off it: [x, y, w, h], or null when it's closed.
     get rect() { if (!api.isOpen) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; },
     open({ status = 'Searching the web', near } = {}) {
-      clearTimeout(closeTimer);
+      stopClose();
       if (!el) build();
       const wasOpen = api.isOpen;
       text = ''; streaming = true; follow = true; announce = false; sayEl.textContent = '';
@@ -250,7 +258,7 @@
     // What already streamed stays, with the reason it stopped under it.
     fail(msg) { if (!el) return api; text = text && msg ? `${text}\n\n${msg}` : text || msg; return api.end("Couldn't finish"); },
     close() {
-      clearTimeout(closeTimer);
+      stopClose();
       if (!el || !el.classList.contains('on')) return;
       el.classList.remove('on');
       hovered = false;

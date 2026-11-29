@@ -531,6 +531,8 @@
     if (m.kind === 'speech') { Jarvis.voiceOut?.handle(m); return; } // plays on, even while it changes screens
     if (held) { held.q.push(m); return; }
     if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
+    if (m.kind === 'reply_secs') { Jarvis.replySecs = typeof m.secs === 'number' && Number.isFinite(m.secs) && m.secs > 0 ? m.secs : null; return; }
+    if (m.kind === 'panel_secs') { Jarvis.panelSecs = typeof m.secs === 'number' && Number.isFinite(m.secs) && m.secs > 0 ? m.secs : null; return; }
     if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }
     // Follow the Cursor (tray menu): off, it stays where it popped up instead of trailing the cursor (agent.js).
     if (m.kind === 'follow') { Jarvis.followCursor = m.on !== false; return; }
