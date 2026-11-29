@@ -66,9 +66,11 @@ const callbacks = (log) => ({ onOpenUrl: (u) => log.push(['open', u]), onStatus:
   await refresh();
   assert.equal(oauthOn.anthropic, false);
   assert.equal(await auth.hasProviderAuth('anthropic'), false);
+  // Cancel once the login is running: a fixed 100 ms could land in the status check first (a slow spawn on Windows),
+  // which rejects with a bare AbortError instead.
   const ac = new AbortController();
-  const p = signInWithClaudeCode(auth, callbacks([]), claudeOpts(ac.signal));
-  setTimeout(() => ac.abort(), 100);
+  const cb = callbacks([]);
+  const p = signInWithClaudeCode(auth, { ...cb, onStatus: (m) => { cb.onStatus(m); if (/Opening Claude sign-in/.test(m)) setTimeout(() => ac.abort(), 100); } }, claudeOpts(ac.signal));
   await assert.rejects(p, /cancelled/i);
   assert.equal(await auth.hasClaudeCodeLogin(), false);
 }

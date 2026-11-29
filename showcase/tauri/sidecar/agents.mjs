@@ -381,7 +381,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
   }
 
   function spawn(a, startMsg) {
-    const child = fork(runner, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced', env: { ...process.env, JARVIS_AGENT: a.id } });
+    const child = fork(runner, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced', windowsHide: true, env: { ...process.env, JARVIS_AGENT: a.id } });
     const p = { child, beat: now(), event: now(), end: null, stopping: null, kill: null };
     procs.set(a.id, p);
     for (const s of [child.stdout, child.stderr]) s?.on('data', (d) => process.stderr.write(`[agent ${a.id}] ${d}`));

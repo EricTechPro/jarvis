@@ -118,7 +118,7 @@ liveCall = createLiveCall({
 });
 const until = async (fn, ms = 5000) => {
   const t0 = Date.now();
-  while (!fn()) { if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 5)); }
+  while (!fn()) { if (Date.now() - t0 > ms) throw new Error(`timed out after ${ms} ms`); await new Promise((r) => setTimeout(r, 5)); }
 };
 const s = () => sessions.at(-1);
 const openCall = async () => { const before = sessions.length; await liveCall.toggle(); await until(() => sessions.length === before + 1); return s(); };
@@ -136,9 +136,14 @@ const call = async (name, args, ms, sess = s()) => {
 const handsCalls = () => fs.readFileSync(callLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
 const acts = () => handsCalls().filter((c) => c[0] === 'act').map((c) => JSON.parse(c[1]));
 const audio = (data = 'AAAA') => ({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data } }] } } });
-// A named critical path: a failure says which one broke.
+// A named critical path: a failure says which one broke, how long it ran and the last tool calls it saw.
 const cp = async (name, fn) => {
-  try { await fn(); } catch (e) { console.error(`not ok - ${name}`); throw e; }
+  const t0 = Date.now(), seen = outcomes.length;
+  try { await fn(); } catch (e) {
+    console.error(`not ok - ${name} (${Date.now() - t0} ms)`);
+    for (const o of outcomes.slice(seen).slice(-5)) console.error(`  tool: ${JSON.stringify(o)}`);
+    throw e;
+  }
   console.log(`ok - ${name}`);
 };
 
