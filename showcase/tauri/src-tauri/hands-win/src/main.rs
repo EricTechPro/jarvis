@@ -318,6 +318,13 @@ mod smoke {
             println!("FAIL Notepad is already open: close it first (the smoke test types in Notepad, then closes it)");
             std::process::exit(1)
         }
+        // Windows 11's Notepad reopens its saved tabs on launch, and one of them can come to the front after the test
+        // found its window: it would type in your tab. Seen on a desktop; CI's Notepad keeps no tabs.
+        let tabs = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\TabState"));
+        if tabs.and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|mut d| d.any(|f| f.is_ok_and(|f| f.path().extension().is_some_and(|x| x == "bin")))) {
+            println!("FAIL Notepad has saved tabs it would reopen: close them in Notepad first (the smoke test types in Notepad, then closes it)");
+            std::process::exit(1)
+        }
         let _ = Command::new("notepad.exe").spawn();
         let Some(win) = wait_window(is_notepad) else {
             println!("FAIL windows lists Notepad ({})", hands(&["windows"]));
