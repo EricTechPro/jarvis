@@ -29,6 +29,7 @@ const panel = window.Jarvis.panel;
 const body = () => made.find((e) => e.className === 'rp-body');
 const shown = () => (flush(), body()).kids.map((k) => k.textContent).join('');
 const status = () => made.find((e) => e.className === 'rp-status').textContent;
+const said = () => (flush(), made).find((e) => e.className === 'rp-say').textContent;
 
 panel.open({ status: 'Searching the web' }).append('Half an ans').end();
 assert.equal(shown(), 'Half an ans');
@@ -45,6 +46,11 @@ assert.equal(shown(), 'Lost the connection.', 'nothing streamed: just the reason
 panel.open().append('All of it');
 panel.fail('');
 assert.equal(shown(), 'All of it', 'no reason given: the text alone');
+// Screen readers get the finished answer once (E3), not every streamed chunk.
+panel.open().append('Done now');
+assert.equal(said(), '');
+panel.end();
+assert.equal(said(), 'Done now');
 console.log('research card end/fail tests: passed');
 
 // An undelivered choice can be retried. A newer agent update wins over a late failure.

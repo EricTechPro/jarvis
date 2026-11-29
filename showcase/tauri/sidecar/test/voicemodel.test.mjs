@@ -39,7 +39,9 @@ const seen = [];
 await downloadModel(dir, { ...opts, onProgress: (p) => seen.push(p) });
 assert.equal(isReady(dir, model), true);
 assert.deepEqual(fs.readFileSync(path.join(dir, 'enc.onnx')), A);
-assert.ok(requests.some((r) => r.url === '/enc.onnx' && r.range === 'bytes=100000-'), 'resumed from where it stopped');
+// Up to the 100 000 bytes sent: the cut resets the socket, and on a busy machine the last bytes may never be read.
+const resumedAt = requests.map((r) => r.url === '/enc.onnx' && Number(/^bytes=(\d+)-$/.exec(r.range ?? '')?.[1])).find((n) => n > 0);
+assert.ok(resumedAt > 0 && resumedAt <= 100_000, `resumed from where it stopped (${resumedAt})`);
 assert.deepEqual(seen.at(-1), { done: totalBytes(model), total: totalBytes(model) });
 assert.ok(seen.every((p) => p.done <= p.total), 'progress never overshoots');
 assert.equal(fs.readdirSync(dir).some((f) => f.endsWith('.part')), false, 'no leftovers');
