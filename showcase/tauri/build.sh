@@ -2,6 +2,7 @@
 # Syncs the shared web files into dist/, then bundles with the Tauri CLI.
 # ./build.sh        release bundle (Jarvis.app on macOS, the installer on Windows, .AppImage/.deb/.rpm on Linux)
 # ./build.sh dev    debug binary only, faster
+# ./build.sh local  optimised binary only, no installer (to run this build as the everyday app)
 set -euo pipefail
 cd "$(dirname "$0")"
 rm -rf dist && mkdir -p dist
@@ -45,4 +46,4 @@ if [ "$(uname)" = "Darwin" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
 fi
 # ./build.sh release --target <triple> builds for one target (used by the release workflow).
 MODE="${1:-}"; [ $# -gt 0 ] && shift
-if [ "$MODE" = "dev" ]; then cargo build; else cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} "$@"; fi
+if [ "$MODE" = "dev" ]; then cargo build; elif [ "$MODE" = "local" ]; then cargo build --release; else cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} "$@"; fi
