@@ -106,6 +106,8 @@ assert.equal(failures.length, 0, `\n${failures.join('\n')}`);
 
 for (const y of ['y', 'yes', 'Yes please', 'yeah', 'ok', 'go ahead', 'do it']) assert.ok(isYes(y), `"${y}" is a yes`);
 for (const n of ['no', 'nope', '', 'wait', 'why', 'cancel', 'nah', null]) assert.ok(!isYes(n), `"${n}" is not a yes`);
+for (const n of ['ok, no, cancel that', "Sure, but don't delete it", 'yes, don\u2019t do it', 'ok dont', 'go ahead? no wait', 'yes but not now', 'Yes. Stop.', "ok, I wouldn't"]) assert.ok(!isYes(n), `"${n}" takes it back, so it is not a yes`);
+for (const y of ['Yes, go ahead and run it', 'ok do it now', 'Sure, note it down']) assert.ok(isYes(y), `"${y}" is a yes`);
 
 assert.deepEqual(splitCommand('a | b && c; d').map((p) => [p.text, !!p.pipeIn]), [['a', false], ['b', true], ['c', false], ['d', false]]);
 assert.deepEqual(splitCommand('echo "a | b"').map((p) => p.text), ['echo "a | b"'], 'quoted pipes are text');
@@ -122,6 +124,8 @@ console.log('safety tests: passed');
     [checkWrite('C:\\Users\\ken\\notes.txt', WH), SAFE], [checkWrite('C:\\Windows\\System32\\x.dll', WH), BLOCK],
     [checkWrite('C:\\Users\\ken\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\run.bat', WH), BLOCK],
     [checkWrite('D:\\other\\x.txt', WH), BLOCK], [checkOpen('C:\\Users\\ken\\Downloads\\setup.exe', WH), BLOCK],
+    ...['vbs', 'vbe', 'jse', 'wsf', 'wsh', 'hta', 'lnk', 'url', 'msi', 'msp', 'msix', 'appx', 'appxbundle', 'scr', 'reg', 'cpl', 'msc', 'pif', 'VBS'].map((x) => [checkOpen(`C:\\Users\\ken\\Downloads\\x.${x}`, WH), BLOCK]),
+    [checkOpen('C:\\Users\\ken\\Downloads\\report.docx', WH), SAFE],
     [classifyCommand('dir', WH), ASK], [classifyCommand('del /s /q C:\\Users\\ken\\*', WH), BLOCK], [classifyCommand('rd /s /q C:\\', WH), BLOCK],
     [classifyCommand('rd /s /q C:\\Users\\ken\\projects\\old', WH), ASK], [classifyCommand('format C:', WH), BLOCK], [classifyCommand('diskpart', WH), BLOCK],
     // del and erase: a file asks and says why, a whole folder never, with or without /s, whatever the letter case.

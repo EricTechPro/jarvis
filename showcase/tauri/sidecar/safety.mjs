@@ -476,7 +476,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
 
 // ---------- opening things and fetching pages ----------
 
-const RUNNABLE = /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap)\/?$/i;
+const RUNNABLE = /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap|vbs|vbe|jse|wsf|wsh|hta|lnk|url|msi|msp|msix|appx|appxbundle|scr|reg|cpl|msc|pif)\/?$/i;
 // Where installed apps live: opening one there just starts it. Linux lists them as .desktop files.
 const APP_DIRS = ['/Applications/', '/System/Applications/', '/System/Library/CoreServices/', '/usr/share/applications/', '/usr/local/share/applications/', '/var/lib/flatpak/exports/share/applications/', '/var/lib/snapd/desktop/applications/'];
 
@@ -535,7 +535,8 @@ export function checkUrl(url) {
 }
 
 /** checkUrl, plus a refusal when the host resolves to this computer or the local network (a public name can point at
- *  127.0.0.1). A name that doesn't resolve is let through: the request itself then fails. lookup: dns.lookup's shape. */
+ *  127.0.0.1). A name that doesn't resolve is let through: the request itself then fails. lookup: dns.lookup's shape.
+ *  Limit: the request resolves the name again, so an answer that changes in between (DNS rebinding) is not caught. */
 export async function checkFetch(url, { lookup = dns.lookup } = {}) {
   const v = checkUrl(url);
   if (v.level === BLOCK) return v;
@@ -555,8 +556,13 @@ export function checkLink(url) {
   return verdict(SAFE);
 }
 
-/** A yes from the user, typed or spoken. */
-export const isYes = (text) => /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(String(text ?? ''));
+/** A yes from the user, typed or spoken. One that is taken back in the same breath ("ok, no, cancel that") is not a yes;
+ *  neither is an unclear one ("yes, no problem"): asking again is cheaper than doing what wasn't wanted. */
+export const isYes = (text) => {
+  const t = String(text ?? '').replace(/\u2019/g, "'");
+  return /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(t)
+    && !/\b(no|not|nope|nah|dont|never|cancel|stop|wait|but)\b|n't\b/i.test(t);
+};
 
 // ---------- drawing on screen ----------
 
