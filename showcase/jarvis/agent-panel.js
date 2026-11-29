@@ -68,6 +68,7 @@
 .rp-body th, .rp-body td { text-align: left; padding: 5px 9px; border-bottom: 1px solid #12302e; vertical-align: top; color: var(--ink-2); }
 .rp-body th { color: var(--ink); font-weight: 600; border-bottom-color: var(--line-hi); }
 .rp-src { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid #12302e; font-size: 11px; line-height: 1.5; color: var(--ink-3); }
+.rp-say { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .rp-caret { display: inline-block; width: 7px; height: 1.05em; vertical-align: -0.15em; background: var(--accent); margin-left: 2px; animation: rp-blink .9s steps(2, jump-none) infinite; }
 @keyframes rp-blink { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .rp { transform: none; transition: opacity .1s linear; } .rp.busy .rp-dot, .rp-caret { animation: none; } }
@@ -125,7 +126,7 @@
     }
   };
 
-  let el = null, body = null, statusEl = null, text = '', streaming = false, raf = 0, closeTimer = 0, hovered = false, follow = true, drag = null;
+  let el = null, body = null, statusEl = null, sayEl = null, announce = false, paintMs = 0, text = '', streaming = false, raf = 0, closeTimer = 0, hovered = false, follow = true, drag = null;
   // Older versions kept where it was last dragged and opened every later card there: that spot is forgotten.
   try { localStorage.removeItem('roamies.cardPos'); } catch {} // its name from before the rename
   const build = () => {
@@ -141,6 +142,8 @@
     x.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>';
     x.addEventListener('click', () => api.close());
     body = document.createElement('div'); body.className = 'rp-body';
+    // The finished answer, read out once by screen readers (the body itself re-renders on every streamed chunk).
+    sayEl = document.createElement('div'); sayEl.className = 'rp-say'; sayEl.setAttribute('aria-live', 'polite');
     // Scrolling up to reread stops the auto-follow; scrolling back to the bottom resumes it.
     body.addEventListener('scroll', () => { follow = body.scrollTop + body.clientHeight >= body.scrollHeight - 8; }, { passive: true });
     head.append(dot, statusEl, x);
@@ -165,7 +168,7 @@
       api.onLink?.(a.getAttribute('href'));
     });
     body.addEventListener('auxclick', (e) => { if (e.target.closest('a')) e.preventDefault(); });
-    inner.append(head, body);
+    inner.append(head, body, sayEl);
     el.append(inner);
     el.addEventListener('pointerenter', () => { hovered = true; });
     el.addEventListener('pointerleave', () => { hovered = false; });
@@ -174,12 +177,16 @@
   const paint = () => {
     raf = 0;
     if (!el) return;
+    const t0 = performance.now();
     render(body, text, streaming);
+    paintMs = performance.now() - t0;
+    if (announce) { announce = false; sayEl.textContent = body.textContent; }
     if (follow) body.scrollTop = body.scrollHeight;
     // Growing taller must not push it off the bottom of the screen.
     if (!drag && api.isOpen) moveTo(parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0);
   };
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
+  // A long answer that takes more than half a frame to render is redrawn ten times a second while it streams, not every frame.
+  const schedule = () => { if (!raf) raf = paintMs > 8 && streaming ? setTimeout(() => requestAnimationFrame(paint), 100) : requestAnimationFrame(paint); };
 
   const bounds = () => { const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 }; return { l: S.left + 8, t: S.top + 8, r: innerWidth - S.right - 8, b: innerHeight - S.bottom - 8 }; };
   // Kept fully on screen, however tall it grows.
@@ -223,7 +230,7 @@
       clearTimeout(closeTimer);
       if (!el) build();
       const wasOpen = api.isOpen;
-      text = ''; streaming = true; follow = true;
+      text = ''; streaming = true; follow = true; announce = false; sayEl.textContent = '';
       el.classList.add('busy');
       statusEl.textContent = status;
       paint();
@@ -236,7 +243,7 @@
     append(s) { if (!el) return api; text += s; schedule(); return api; },
     end(label = 'From the web') {
       if (!el) return api;
-      streaming = false; el.classList.remove('busy'); statusEl.textContent = label;
+      streaming = false; announce = true; el.classList.remove('busy'); statusEl.textContent = label;
       schedule(); armClose();
       return api;
     },

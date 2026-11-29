@@ -206,17 +206,26 @@ struct X {
 fn x() -> Option<&'static X> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::ConnectionExt;
-    static X11: OnceLock<Option<X>> = OnceLock::new();
+    static CONN: OnceLock<X> = OnceLock::new();
+    // A failed connect is tried again, at most every 5 s (callers poll every frame), instead of for the whole session.
+    static TRIED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     if session() != Session::X11 {
         return None;
     }
-    X11.get_or_init(|| {
-        let (conn, screen) = x11rb::connect(None).ok()?;
-        let root = conn.setup().roots.get(screen)?.root;
-        let modifiers = conn.get_modifier_mapping().ok().and_then(|c| c.reply().ok()).map(|r| r.keycodes).unwrap_or_default();
-        Some(X { conn, root, modifiers })
-    })
-    .as_ref()
+    if let Some(x) = CONN.get() {
+        return Some(x);
+    }
+    {
+        let mut tried = TRIED.lock().unwrap();
+        if tried.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return None;
+        }
+        *tried = Some(std::time::Instant::now());
+    }
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    let modifiers = conn.get_modifier_mapping().ok().and_then(|c| c.reply().ok()).map(|r| r.keycodes).unwrap_or_default();
+    Some(CONN.get_or_init(|| X { conn, root, modifiers }))
 }
 
 /// The pointer's button and modifier state, whichever window has the keyboard (0 when it can't be read).
@@ -598,7 +607,10 @@ pub(crate) fn launch_command() -> String {
 /// Where a copy installed from a .deb or .rpm gets its update: the package manager owns those files, so the app
 /// can't swap itself as an AppImage can.
 pub(crate) fn open_releases_page() {
-    let _ = std::process::Command::new("xdg-open").arg("https://github.com/EricTechPro/jarvis/releases/latest").stdin(std::process::Stdio::null()).spawn();
+    // Waited on, so it doesn't stay a zombie for the rest of the session.
+    if let Ok(mut c) = std::process::Command::new("xdg-open").arg("https://github.com/EricTechPro/jarvis/releases/latest").stdin(std::process::Stdio::null()).spawn() {
+        std::thread::spawn(move || c.wait());
+    }
 }
 
 #[cfg(test)]

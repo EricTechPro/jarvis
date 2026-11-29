@@ -374,13 +374,32 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
 }
 
 /// Runs the voice helper in a one-shot permission mode and returns what it printed.
+/// A helper that hangs is killed: 15 s, or 120 s for --request (the mic prompt waits for the user).
 fn helper_perms(args: &[&str]) -> Value {
     let Some(bin) = voice_binary() else { return json!({ "type": "perms", "unsupported": true }) };
-    let out = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output();
-    out.ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    let failed = || json!({ "type": "perms", "error": true });
+    let spawned = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = spawned else { return failed() };
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = thread::spawn(move || {
+        let mut t = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut t);
+        t
+    });
+    let until = Instant::now() + Duration::from_secs(if args.first() == Some(&"--request") { 120 } else { 15 });
+    while !matches!(child.try_wait(), Ok(Some(_))) {
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return failed();
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    reader
+        .join()
+        .ok()
         .and_then(|t| t.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()))
-        .unwrap_or_else(|| json!({ "type": "perms", "error": true }))
+        .unwrap_or_else(failed)
 }
 
 /// What the shell knows for a diagnostics report (the sidecar writes it): screens, the tray icon, the panel, the
@@ -493,7 +512,10 @@ fn open_settings(pane: String) {
     if !cfg!(target_os = "macos") || !PANES.contains(&pane.as_str()) {
         return;
     }
-    let _ = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn();
+    // Waited on, so it doesn't stay a zombie for the rest of the session.
+    if let Ok(mut c) = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn() {
+        thread::spawn(move || c.wait());
+    }
 }
 
 /// Takes one throwaway screenshot to prove Screen Recording really works, not just that it's switched on.
@@ -1634,6 +1656,9 @@ fn rotate_log(p: &std::path::Path) {
 /// Open at Login. Only an installed copy registers (in Applications on macOS, not a build folder or the DMG),
 /// so stray copies never end up starting at login. `set`: None just reports. Replies login_item_status.
 fn login_item(app: &AppHandle, set: Option<bool>) {
+    // One at a time: two quick toggles must not interleave their reg.exe runs.
+    static BUSY: Mutex<()> = Mutex::new(());
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::env::current_exe().unwrap_or_default();
     // Linux: an AppImage runs from a temporary mount, so where it is means the AppImage file.
     #[cfg(target_os = "linux")]
@@ -1757,7 +1782,16 @@ async fn tokio_sleep(d: Duration) {
 fn handle_sidecar(app: &AppHandle, msg: Value) {
     match msg.get("type").and_then(Value::as_str) {
         Some("update") => update(app, msg.get("install").and_then(Value::as_bool) == Some(true)),
-        Some("login_item") => login_item(app, msg.get("on").and_then(Value::as_bool)),
+        Some("login_item") => {
+            let on = msg.get("on").and_then(Value::as_bool);
+            // Windows and Linux: up to three reg.exe runs (or file writes), off the UI thread. macOS stays on it.
+            if cfg!(target_os = "macos") {
+                login_item(app, on);
+            } else {
+                let app = app.clone();
+                thread::spawn(move || login_item(&app, on));
+            }
+        }
         Some("menu") => {
             if let Some(items) = msg.get("items").and_then(Value::as_array) {
                 set_menu(app, items);

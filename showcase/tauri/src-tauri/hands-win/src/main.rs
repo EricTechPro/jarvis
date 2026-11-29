@@ -90,6 +90,13 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    // A panic (UI Automation that won't start, say) still answers with one JSON line, as every command does.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        fail(&format!("The Windows helper failed: {what}"));
+    }));
     let arg = |i: usize| args.get(i).map(String::as_str);
     match cmd {
         "--smoke" => smoke::run(),
@@ -210,10 +217,12 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
             if wins.is_empty() {
                 fail("No matching window is open.");
             }
-            let search = || {
+            // Each window's tree is read once; after a scroll, only the scrolled window's is read again.
+            let mut trees: Vec<uia::Tree> = wins.iter().take(12).map(uia::Tree::of_window).collect();
+            let search = |trees: &[uia::Tree]| {
                 let mut all: Vec<Value> = vec![];
-                for (z, w) in wins.iter().take(12).enumerate() {
-                    for (i, (_, mut m)) in uia::Tree::of_window(w).find_text(w.r, q, false, 8).into_iter().enumerate() {
+                for (z, (w, tree)) in wins.iter().zip(trees).enumerate() {
+                    for (i, (_, mut m)) in tree.find_text(w.r, q, false, 8).into_iter().enumerate() {
                         m["window"] = win_info(w);
                         m["rank"] = (z * 100 + i).into();
                         all.push(m);
@@ -221,11 +230,14 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
                 }
                 all
             };
-            let mut all = search();
+            let mut all = search(&trees);
             let whole = |m: &Value| whole_match(m["match"].as_str().unwrap_or(""), m["text"].as_str().unwrap_or(""), q);
             // "scroll": nothing whole on screen, so bring it into view in the frontmost window that has it, then look again.
-            if arg(3) == Some("scroll") && !all.iter().any(whole) && wins.iter().take(12).any(|w| scroll_to_text(w, q)) {
-                all = search();
+            if arg(3) == Some("scroll") && !all.iter().any(whole) {
+                if let Some(z) = wins.iter().zip(&trees).position(|(w, tree)| scroll_to_text(w, tree, q)) {
+                    trees[z] = uia::Tree::of_window(&wins[z]);
+                    all = search(&trees);
+                }
             }
             // Exact text in any window beats a partial match in the front one.
             let ql = logic::text_fold(q.trim());
@@ -243,8 +255,7 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
 
 /// Scrolls the best whole match for `q` that's out of view into view. True if something was scrolled.
 #[cfg(windows)]
-fn scroll_to_text(w: &logic::Win, q: &str) -> bool {
-    let tree = uia::Tree::of_window(w);
+fn scroll_to_text(w: &logic::Win, tree: &uia::Tree, q: &str) -> bool {
     let Some((e, _)) = tree.find_text(w.r, q, true, 8).into_iter().find(|m| {
         logic::whole_match(m.1["match"].as_str().unwrap_or(""), m.1["text"].as_str().unwrap_or(""), q) && !m.0.r.is_some_and(|f| w.r.intersects(&f))
     }) else {
