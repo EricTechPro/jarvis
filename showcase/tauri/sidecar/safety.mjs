@@ -526,7 +526,7 @@ export function checkUrl(url) {
 /** checkUrl, plus a refusal when the host resolves to this computer or the local network (a public name can point at
  *  127.0.0.1). A name that doesn't resolve is let through: the request itself then fails. lookup: dns.lookup's shape.
  *  shortcut: the request resolves the name again, so a DNS answer that changes in between (rebinding) is not caught;
- *  pin the checked address in the request's lookup if web_fetch (in gg-agent) ever lets us pass one. */
+ *  pin the checked address in the request's lookup if web_fetch (@kenkaiiii/ggcoder, tools/web-fetch.js; still none in 6.1.0) ever lets us pass one. */
 export async function checkFetch(url, { lookup = dns.lookup } = {}) {
   const v = checkUrl(url);
   if (v.level === BLOCK) return v;
