@@ -265,3 +265,15 @@ export function endsWithQuestion(text) {
 export const LISTEN_SECS = [3, 5, 8, 10, 15];
 export const listenWait = (secs) => (LISTEN_SECS.includes(secs) ? secs : 8);
 export const listensAfter = (reply, every) => !!every || endsWithQuestion(reply);
+
+// Reply bubbles and result cards: null keeps their automatic duration; a number is how long to keep them on screen.
+export const REPLY_SECS_MAX = 300;
+export const PANEL_SECS_MAX = 300;
+const displaySecs = (value, max) => {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const secs = Number(value);
+  return Number.isFinite(secs) && secs >= 1 && secs <= max ? secs : null;
+};
+export const replySecs = (value) => displaySecs(value, REPLY_SECS_MAX);
+export const panelSecs = (value) => displaySecs(value, PANEL_SECS_MAX);

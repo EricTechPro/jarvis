@@ -4,6 +4,8 @@
   "model": "gemini-3.8-flash",
   "voice": true,
   "replies": "voice",
+  "replySecs": 8,
+  "panelSecs": 12,
   "tts": "gemini",
   "allowActions": false,
   "secondBrain": { "root": "~/Notes" }
