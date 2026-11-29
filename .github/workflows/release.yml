@@ -233,7 +233,7 @@ jobs:
           $alive = -not $run.HasExited
           if ($alive) { taskkill /PID $run.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'Jarvis/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            Get-Content (Join-Path $logs 'sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
             throw "The installed Jarvis didn't start its sidecar (started: $started, still running: $alive)"
           }
           "The installed Jarvis started its sidecar (pid $($run.Id))"
