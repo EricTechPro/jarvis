@@ -1980,7 +1980,25 @@ fn second_launch(app: &AppHandle, args: &[String]) {
     }
 }
 
+/// Windows debug builds are console programs (release ones aren't, see the top). Started from Explorer, a shortcut or
+/// at login, the console Windows opened for them stayed on screen: close it, unless a terminal we were run from shares it.
+#[cfg(all(windows, debug_assertions))]
+fn drop_own_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut ids = [0u32; 2];
+    // Alone on it: the console is ours. Writes to stdout/stderr afterwards are dropped, not errors.
+    if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } == 1 {
+        unsafe { FreeConsole() };
+    }
+}
+
 fn main() {
+    #[cfg(all(windows, debug_assertions))]
+    drop_own_console();
     #[cfg(target_os = "linux")]
     linux::init();
     tauri::Builder::default()
