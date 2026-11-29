@@ -300,8 +300,14 @@ mod smoke {
             bad += usize::from(!ok);
         };
         let phrase = "Jarvis smoke 4711 Grüße \u{1F600}";
-        let _ = Command::new("notepad.exe").spawn();
         let is_notepad = |w: &Value| app_matches(w["app"].as_str().unwrap_or(""), "", "notepad") || w["title"].as_str().unwrap_or("").contains("Notepad");
+        // It types into Notepad and then kills its process, which on Windows 11 holds every Notepad window and tab:
+        // never with one of yours open.
+        if hands(&["windows"])["windows"].as_array().is_some_and(|l| l.iter().any(is_notepad)) {
+            println!("FAIL Notepad is already open: close it first (the smoke test types in Notepad, then closes it)");
+            std::process::exit(1)
+        }
+        let _ = Command::new("notepad.exe").spawn();
         let Some(win) = wait_window(is_notepad) else {
             println!("FAIL windows lists Notepad ({})", hands(&["windows"]));
             std::process::exit(1)

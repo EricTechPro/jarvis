@@ -240,7 +240,8 @@
       schedule(); armClose();
       return api;
     },
-    fail(msg) { if (!el) return api; text = text || msg; return api.end("Couldn't finish"); },
+    // What already streamed stays, with the reason it stopped under it.
+    fail(msg) { if (!el) return api; text = text && msg ? `${text}\n\n${msg}` : text || msg; return api.end("Couldn't finish"); },
     close() {
       clearTimeout(closeTimer);
       if (!el || !el.classList.contains('on')) return;
