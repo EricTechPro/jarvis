@@ -381,8 +381,8 @@
         // The real window being captured, in global screen points → this overlay's coordinates.
         const job = current?.id === e.id ? current : jobs.find((j) => j.id === e.id);
         if (!job || !e.window?.bounds) break;
-        const [x, y, w, h] = e.window.bounds, o = Jarvis.origin ?? { x: 0, y: 0 };
-        const rect = [x - o.x, y - o.y, x - o.x + w, y - o.y + h];
+        const [x, y, w, h] = e.window.bounds, o = Jarvis.origin ?? { x: 0, y: 0 }, k = o.k ?? 1;
+        const rect = [(x - o.x) * k, (y - o.y) * k, (x - o.x + w) * k, (y - o.y + h) * k];
         job.target = rect; job.targetName = e.window.app;
         job.h?.target(rect, e.window.app);
         break;
@@ -551,7 +551,7 @@
       // step takes the real cursor; the Sidekick hops there in its cursor form instead of chasing the cursor.
       const hand = getAgent().hand;
       if (m.step) {
-        const [x, y, w, h] = m.step.bounds, o = Jarvis.origin ?? { x: 0, y: 0 }, px = x + w / 2 - o.x, py = y + h / 2 - o.y;
+        const [x, y, w, h] = m.step.bounds, o = Jarvis.origin ?? { x: 0, y: 0 }, k = o.k ?? 1, px = (x + w / 2 - o.x) * k, py = (y + h / 2 - o.y) * k;
         // A spot on another display isn't this overlay's to show.
         if (px >= 0 && py >= 0 && px <= innerWidth && py <= innerHeight) { hand?.begin(); hand?.at(px, py); }
       } else if (m.borrow) hand?.begin();
