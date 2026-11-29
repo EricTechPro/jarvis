@@ -44,5 +44,7 @@ if [ "$(uname)" = "Darwin" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
   export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
 fi
 # ./build.sh release --target <triple> builds for one target (used by the release workflow).
-MODE="${1:-}"; [ $# -gt 0 ] && shift
-if [ "$MODE" = "dev" ]; then cargo build; else cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} "$@"; fi
+# A first argument that's an option (./build.sh --target <triple>) is a release build's, not a mode.
+MODE=""; case "${1:-}" in dev|release) MODE="$1"; shift ;; esac
+# --locked: build with the versions in Cargo.lock, never newer ones (after --, Tauri passes it on to cargo).
+if [ "$MODE" = "dev" ]; then cargo build --locked; else cargo tauri build ${TAURI_BUNDLES:+--bundles $TAURI_BUNDLES} "$@" -- --locked; fi
