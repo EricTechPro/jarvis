@@ -91,9 +91,11 @@ fn is_overlay(label: &str) -> bool {
     label.starts_with("overlay-")
 }
 
-fn to_sidecar(app: &AppHandle, msg: &Value) {
-    if let Some(stdin) = app.state::<Sidecar>().0.lock().unwrap().as_mut() {
-        let _ = writeln!(stdin, "{msg}");
+/// False when no sidecar is running or the write failed: the message is lost.
+fn to_sidecar(app: &AppHandle, msg: &Value) -> bool {
+    match app.state::<Sidecar>().0.lock().unwrap().as_mut() {
+        Some(stdin) => writeln!(stdin, "{msg}").is_ok(),
+        None => false,
     }
 }
 
@@ -324,8 +326,8 @@ fn to_sidekick_buddy(app: &AppHandle, msg: &Value) {
 }
 
 #[tauri::command]
-fn sidecar_send(app: AppHandle, msg: Value) {
-    to_sidecar(&app, &msg);
+fn sidecar_send(app: AppHandle, msg: Value) -> bool {
+    to_sidecar(&app, &msg)
 }
 
 /// The input bubble needs keystrokes: make the overlay key while typing, then hand focus back.
@@ -1842,7 +1844,9 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // Notch mode: the capsule at the notch shows the listening, so the pill by the cursor stays off.
         Some("pill") => to_voice(app, &json!({ "cmd": "pill", "on": msg.get("on").and_then(Value::as_bool) != Some(false) })),
         // Whether any screen has a camera notch: the notch capsule is only offered then.
-        Some("notch_screen") => to_sidecar(app, &json!({ "type": "notch_screen", "on": HAS_NOTCH.load(Ordering::SeqCst) })),
+        Some("notch_screen") => {
+            to_sidecar(app, &json!({ "type": "notch_screen", "on": HAS_NOTCH.load(Ordering::SeqCst) }));
+        }
         // The panel's mic picker: ask for the list, and pass on the pick (an id from it, or "" for automatic).
         Some("voice_mics") => to_voice(app, &json!({ "cmd": "mics" })),
         Some("voice_mic") => to_voice(app, &json!({ "cmd": "mic", "id": msg.get("id").and_then(Value::as_str).unwrap_or("") })),
@@ -1904,7 +1908,9 @@ fn second_launch(app: &AppHandle, args: &[String]) {
         Some("summon") => to_overlays(app, &json!({ "kind": "summon" })),
         Some("panel") => show_panel(app, None, false),
         // The sidecar's to do: it knows whether voice is on and ready, and owns the ask bubble and the list.
-        Some(action) => to_sidecar(app, &json!({ "type": "cli", "action": action })),
+        Some(action) => {
+            to_sidecar(app, &json!({ "type": "cli", "action": action }));
+        }
         None if cfg!(target_os = "linux") => show_panel(app, None, false),
         None if cfg!(windows) => {
             to_overlays(app, &json!({ "kind": "summon" }));
@@ -1936,7 +1942,9 @@ fn main() {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),
-            id => to_sidecar(app, &json!({ "type": "menu", "id": id })),
+            id => {
+                to_sidecar(app, &json!({ "type": "menu", "id": id }));
+            }
         })
         .setup(|app| {
             #[cfg(target_os = "macos")]
