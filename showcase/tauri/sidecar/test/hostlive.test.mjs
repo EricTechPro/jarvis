@@ -25,6 +25,11 @@ vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/host.js', import.met
 const host = window.__jarvisHost;
 const answers = () => calls.filter(([c, a]) => c === 'sidecar_send' && a.msg.type === 'answer');
 
+host({ kind: 'follow', on: false });
+assert.equal(window.Jarvis.followCursor, false, 'Follow the Cursor off reaches agent.js');
+host({ kind: 'follow', on: true });
+assert.equal(window.Jarvis.followCursor, true);
+
 host({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
 assert.equal(bubbles.at(-1).opts.placeholder, 'Live · Connecting…');
 host({ kind: 'live', state: 'listening', hint: 'Live · Listening… tap ⌃+⌥ to hang up' });

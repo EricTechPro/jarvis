@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { linuxSession, seesPointer } from '../platform.mjs';
 
 const SIDEKICK = fileURLToPath(new URL('../sidekick.mjs', import.meta.url));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-tray-'));
@@ -52,8 +53,24 @@ try {
   await saved('panelLarge', true);
   await s.stop();
 
+  // Follow the Cursor: on until switched off, sent to the overlay when it opens and when it changes. Not on Wayland,
+  // where the pointer can't be seen over other apps.
+  const follow = (on) => (m) => m.type === 'ui' && m.msg?.kind === 'follow' && m.msg.on === on;
   s = start();
   await s.next(large(true), 'Large Panel still on after a restart');
+  if (seesPointer(process.platform, process.platform === 'linux' ? linuxSession() : '')) {
+    s.send({ type: 'ui_ready' });
+    await s.next(follow(true), 'the overlay is told to follow');
+    await s.next(ticked('follow', true), 'Follow the Cursor ticked');
+    s.send({ type: 'menu', id: 'follow' });
+    await s.next(follow(false), 'the overlay is told to stay');
+    await s.next(ticked('follow', false), 'and it is no longer ticked');
+    await saved('followCursor', false);
+    await s.stop();
+    s = start();
+    s.send({ type: 'ui_ready' });
+    await s.next(follow(false), 'still off after a restart');
+  }
   await s.stop();
 } finally {
   fs.rmSync(home, { recursive: true, force: true });

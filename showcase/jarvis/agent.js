@@ -1232,9 +1232,10 @@
             const [x, y] = pickSpot(presence.cursor?.[0], presence.cursor?.[1], m.x, m.y);
             setStation(x, y); m.goTo(x, y); station.moving = true; station.flee = 0;
           }
-          // Popped up beside the cursor: it goes where the cursor goes (until it's dragged somewhere).
+          // Popped up beside the cursor: it goes where the cursor goes (until it's dragged somewhere), unless Follow the
+          // Cursor is off in the tray menu (host.js).
           if (pen.held) { fol.on = false; m.drive = held ? null : penDrive; station.flee = 0; }
-          else if (!held && station.byCursor && presence.ptr) { follow(env, dt); station.flee = 0; }
+          else if (!held && station.byCursor && presence.ptr && R.followCursor !== false) { follow(env, dt); station.flee = 0; }
           else { fol.on = false; m.drive = null; }
           nativeStep(dt, self);
           // While drawing, stay put: the user's cursor is supposed to come over here.
