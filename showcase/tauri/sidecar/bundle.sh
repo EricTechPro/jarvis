@@ -48,4 +48,6 @@ for (const name of process.argv.slice(2)) copy(name, process.cwd());
 EOF
 # The recorded beats (beats/make.mjs): the audio and its index, not the script.
 mkdir -p dist/beats && cp beats/index.json beats/*.pcm dist/beats/
+# Local pyttsx3 helper script (invoked beside the bundled sidecar).
+cp pyttsx3_tts.py dist/pyttsx3_tts.py
 echo '{"type":"module"}' > dist/package.json

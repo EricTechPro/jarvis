@@ -1,6 +1,7 @@
 // Spoken replies through local Python pyttsx3 (Jarvis voice, offline, zero rate limits).
 // Same shape as GeminiVoice / FishVoice: open(), say(text), end(), abort(), onAudio(pcm, rate), onEnd(), onError(err).
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +9,7 @@ export const PYTTSX3_RATE = 22050;
 export const PYTTSX3_MODELS = ['pyttsx3-sapi5'];
 export const PYTTSX3_MODEL = 'pyttsx3-sapi5';
 export const PYTTSX3_DEFAULT_VOICE = 'jarvis';
+export const PYTTSX3_TIMEOUT_MS = 25_000;
 
 const HELPER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pyttsx3_tts.py');
 
@@ -19,27 +21,76 @@ export const plain = (text) => String(text ?? '')
   .replace(/\s{2,}/g, ' ')
   .trim();
 
-export async function pyttsx3Account() {
+let cachedPython = null;
+
+export function resolvePythonBin({ env = process.env, spawnSyncImpl = spawnSync } = {}) {
+  if (env.JARVIS_PYTHON) return env.JARVIS_PYTHON;
+  if (cachedPython) return cachedPython;
+  const candidates = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python'];
+  for (const bin of candidates) {
+    try {
+      const res = spawnSyncImpl(bin, ['-c', 'import pyttsx3'], { stdio: 'ignore', timeout: 4000, windowsHide: true });
+      if (res.status === 0) {
+        cachedPython = bin;
+        return bin;
+      }
+    } catch {}
+  }
+  return candidates[0];
+}
+
+export async function pyttsx3Account({ env = process.env, spawnSyncImpl = spawnSync, helperPath = HELPER_PATH } = {}) {
+  if (!fs.existsSync(helperPath)) {
+    return { ok: false, reason: 'missing_helper', message: `Missing pyttsx3 helper at ${helperPath}` };
+  }
+  const bin = resolvePythonBin({ env, spawnSyncImpl });
+  try {
+    const res = spawnSyncImpl(bin, ['-c', 'import pyttsx3'], { stdio: 'pipe', timeout: 4000, windowsHide: true });
+    if (res.status !== 0) {
+      return { ok: false, reason: 'missing_runtime', message: 'Python pyttsx3 is not installed (run: pip install pyttsx3).' };
+    }
+  } catch (e) {
+    return { ok: false, reason: 'missing_runtime', message: `Python runtime not found (${bin}): ${e.message}` };
+  }
   return { ok: true, credit: null };
 }
 
-function defaultPythonBin() {
-  return process.env.JARVIS_PYTHON || 'python';
-}
-
-export function runPyttsx3(text, { voice = PYTTSX3_DEFAULT_VOICE, rate = 180, pythonBin = defaultPythonBin(), spawnImpl = spawn } = {}) {
+export function runPyttsx3(text, { voice = PYTTSX3_DEFAULT_VOICE, rate = 180, pythonBin = resolvePythonBin(), timeoutMs = PYTTSX3_TIMEOUT_MS, spawnImpl = spawn, helperPath = HELPER_PATH } = {}) {
   let child = null;
   let aborted = false;
+  let timedOut = false;
+  let timer = null;
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
   const promise = new Promise((resolve, reject) => {
-    const args = [HELPER_PATH, String(voice ?? PYTTSX3_DEFAULT_VOICE), String(rate)];
+    if (!fs.existsSync(helperPath)) {
+      return reject(new Error(`Missing pyttsx3 helper script: ${helperPath}`));
+    }
+    const args = [helperPath, String(voice ?? PYTTSX3_DEFAULT_VOICE), String(rate)];
     child = spawnImpl(pythonBin, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const out = [];
     const err = [];
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        try { child?.kill(); } catch {}
+        reject(new Error(`pyttsx3 synthesis timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    }
     child.stdout.on('data', (d) => out.push(d));
     child.stderr.on('data', (d) => err.push(d));
-    child.on('error', (e) => reject(e));
+    child.on('error', (e) => {
+      clearTimer();
+      reject(e);
+    });
     child.on('close', (code) => {
+      clearTimer();
       if (aborted) return reject(new Error('aborted'));
+      if (timedOut) return;
       if (code !== 0) {
         const msg = Buffer.concat(err).toString('utf8').trim() || `pyttsx3 exited with code ${code}`;
         return reject(new Error(msg));
@@ -58,14 +109,15 @@ export function runPyttsx3(text, { voice = PYTTSX3_DEFAULT_VOICE, rate = 180, py
     promise,
     abort() {
       aborted = true;
+      clearTimer();
       try { child?.kill(); } catch {}
     },
   };
 }
 
 export class Pyttsx3Voice {
-  constructor({ voice = PYTTSX3_DEFAULT_VOICE, model = PYTTSX3_MODEL, rate = 180, pythonBin = defaultPythonBin(), synthImpl = runPyttsx3, onAudio, onEnd, onError } = {}) {
-    Object.assign(this, { voice, model, rate, pythonBin, synthImpl, onAudio, onEnd, onError });
+  constructor({ voice = PYTTSX3_DEFAULT_VOICE, model = PYTTSX3_MODEL, rate = 180, pythonBin = resolvePythonBin(), timeoutMs = PYTTSX3_TIMEOUT_MS, synthImpl = runPyttsx3, onAudio, onEnd, onError } = {}) {
+    Object.assign(this, { voice, model, rate, pythonBin, timeoutMs, synthImpl, onAudio, onEnd, onError });
     this.queue = [];
     this.state = 'new'; // new -> open -> done
     this.ending = false;
@@ -119,7 +171,7 @@ export class Pyttsx3Voice {
     }
 
     this.busy = true;
-    const task = this.synthImpl(next, { voice: this.voice, rate: this.rate, pythonBin: this.pythonBin });
+    const task = this.synthImpl(next, { voice: this.voice, rate: this.rate, pythonBin: this.pythonBin, timeoutMs: this.timeoutMs });
     this.currentTask = task;
     try {
       const { pcm, rate } = await task.promise;

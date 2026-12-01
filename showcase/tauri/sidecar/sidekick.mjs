@@ -145,7 +145,7 @@ const DEFAULTS = {
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
-  tts: 'gemini', // which one speaks: 'gemini' (local pyttsx3 Jarvis voice), 'fish' (Fish Audio) or 'voicestudio' (the VoiceStudio app on this computer)
+  tts: 'pyttsx3', // which one speaks: 'pyttsx3' (local Jarvis voice), 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
@@ -239,21 +239,22 @@ if (brainMigrated) saveConfig();
 // never in the config or logs.
 // Each service has its own: secret is its name in that store, site is where a key comes from.
 const TTS = {
+  pyttsx3: { id: 'pyttsx3', name: 'pyttsx3 (Jarvis)', noKey: true },
   fish: { id: 'fish', name: 'Fish Audio', secret: 'fish-audio', site: 'fish.audio' },
-  gemini: { id: 'gemini', name: 'pyttsx3 (Jarvis)', secret: 'gemini-tts', site: 'aistudio.google.com', noKey: true },
+  gemini: { id: 'gemini', name: 'Gemini', secret: 'gemini-tts', site: 'aistudio.google.com' },
   // On this computer: no key, never falls back to a paid service when it isn't running.
   voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true },
 };
-const tts = () => TTS[config.tts] ?? TTS.gemini;
+const tts = () => TTS[config.tts] ?? TTS.pyttsx3;
 // Which have a key to speak with: 'own' (saved for the voice), 'shared' (Gemini only: the AI's Gemini key, from the
 // Model page, when no key was saved just for the voice) or false. For the one in use, speech.on says.
-const ttsKeys = { fish: false, gemini: 'own' };
-const hasVoiceKey = (id) => (id === tts().id ? speech.on : !!ttsKeys[id]);
+const ttsKeys = { fish: false, gemini: false };
+const hasVoiceKey = (id) => (TTS[id]?.noKey ? true : id === tts().id ? speech.on : !!ttsKeys[id]);
 // The key the AI uses for Gemini, if it's an API key (the same Google AI Studio key speaks too).
 const brainGeminiKey = () => auth.resolveApiKey('gemini').then((c) => c?.accessToken || null).catch(() => null);
 // A service's key and which kind it is. Throws while the secret store can't be read.
 async function voiceKey(id) {
-  if (TTS[id]?.noKey) return ['local-pyttsx3', 'own'];
+  if (!TTS[id] || TTS[id].local || TTS[id].noKey) return [null, false];
   // Linux: reading the keyring can pop up an "unlock your keyring" dialog (an auto-login desktop leaves it locked),
   // so it's only read once a key has been saved there (fishKeySaved, geminiKeySaved).
   const own = LINUX && !config[`${id}KeySaved`] ? null : await secrets.get(TTS[id].secret);
@@ -293,15 +294,11 @@ async function syncGeminiVoiceKey() {
 }
 // Point the speaker at a service, with its voice and model. Its key is set after (a change of service clears it).
 function aimSpeaker(id) {
-  if (id === 'gemini') {
-    speech.setProvider('pyttsx3');
-    speech.setVoice(geminiVoice());
-    speech.setModel('pyttsx3-sapi5');
-    return;
-  }
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
   if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
+  else if (id === 'pyttsx3') { speech.setVoice('jarvis'); speech.setModel('pyttsx3-sapi5'); }
+  else if (id === 'gemini') { speech.setVoice(geminiVoice()); speech.setModel(config.geminiModel); }
   else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); }
 }
 // The same, with its key: the one given, else the saved one.
@@ -1925,7 +1922,7 @@ async function removeVoiceKey(id = tts().id) {
 const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : '';
 async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = null, note = null } = {}) {
   const t = TTS[provider];
-  if (!t) return;
+  if (!t || t.noKey || t.local) return;
   const say = note ? (text, mood, p) => { sayOut(text, mood); note(text, mood === 'concerned', p); } : sayOut;
   const key = (given ?? (await ask({ prompt: `Paste your ${t.name} API key`, placeholder: `${t.name} API key`, mask: true })))?.trim();
   if (!key) return note?.(`Paste your ${t.name} key first.`, true);

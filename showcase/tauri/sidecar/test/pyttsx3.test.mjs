@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
-import { Pyttsx3Voice, PYTTSX3_DEFAULT_VOICE, PYTTSX3_MODEL, PYTTSX3_RATE, plain, pyttsx3Account } from '../pyttsx3.mjs';
-import { createSpeaker } from '../speaker.mjs';
+import { EventEmitter } from 'node:events';
+import { Pyttsx3Voice, PYTTSX3_DEFAULT_VOICE, PYTTSX3_MODEL, plain, pyttsx3Account, runPyttsx3 } from '../pyttsx3.mjs';
+import { PROVIDERS, createSpeaker } from '../speaker.mjs';
 
 { // plain() strips Fish cues and markdown before speaking
   assert.equal(plain('[warm] **Hello**, `Sir`!'), 'Hello, Sir!');
   assert.equal(plain('```js\nconst x = 1;\n``` Done.'), 'Code block omitted. Done.');
 }
 
-{ // pyttsx3Account reports ready with no key needed
-  const acct = await pyttsx3Account();
-  assert.deepEqual(acct, { ok: true, credit: null });
+{ // pyttsx3Account fails cleanly when helper or runtime is missing
+  const missingHelper = await pyttsx3Account({ helperPath: 'nonexistent_helper.py' });
+  assert.equal(missingHelper.ok, false);
+  assert.equal(missingHelper.reason, 'missing_helper');
+
+  const missingRuntime = await pyttsx3Account({ spawnSyncImpl: () => ({ status: 1 }) });
+  assert.equal(missingRuntime.ok, false);
+  assert.equal(missingRuntime.reason, 'missing_runtime');
 }
 
 { // Pyttsx3Voice queues sentences, emits PCM with sample rate, and ends cleanly
@@ -43,16 +49,62 @@ import { createSpeaker } from '../speaker.mjs';
   assert.equal(ended, true);
 }
 
-{ // speaker with provider 'pyttsx3' works with no API key
+{ // runPyttsx3 rejects on timeout and kills hung child process
+  let killed = false;
+  const fakeSpawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = { end() {} };
+    child.kill = () => { killed = true; };
+    return child;
+  };
+  const task = runPyttsx3('Hello', { spawnImpl: fakeSpawn, timeoutMs: 25 });
+  await assert.rejects(task.promise, /timed out/);
+  assert.equal(killed, true);
+}
+
+{ // Switching away from pyttsx3 aborts active reply; probe runs real synthesis check
   const out = [];
-  const sp = createSpeaker({ emit: (m) => out.push(m), beatPhrases: [], bundled: () => null });
+  let aborted = false;
+  class FakePyttsx3 {
+    constructor(o) { Object.assign(this, o); }
+    open() { return this; }
+    say() {}
+    end() {}
+    abort() { aborted = true; }
+  }
+  const sp = createSpeaker({
+    emit: (m) => out.push(m),
+    beatPhrases: [],
+    bundled: () => null,
+    providers: { pyttsx3: { ...PROVIDERS.pyttsx3, Voice: FakePyttsx3, account: async () => ({ ok: true, credit: null }) } },
+  });
   sp.setProvider('pyttsx3');
   assert.equal(sp.on, true);
   assert.equal(sp.model, PYTTSX3_MODEL);
-  const acct = await sp.check();
-  assert.deepEqual(acct, { ok: true, credit: null });
-  const probed = await sp.probe();
-  assert.deepEqual(probed, { ok: true });
+  const r = sp.start();
+  r.say('Speaking...');
+  sp.setProvider('fish');
+  assert.equal(aborted, true, 'switching provider aborts active keyless pyttsx3 reply');
+
+  // Probe actually invokes Voice and surfaces errors instead of faking ok:true
+  class FailingPyttsx3 {
+    constructor(o) { Object.assign(this, o); }
+    open() { return this; }
+    say() { this.onError?.(new Error('python missing')); }
+    end() {}
+    abort() {}
+  }
+  const sp2 = createSpeaker({
+    emit: () => {},
+    beatPhrases: [],
+    bundled: () => null,
+    providers: { pyttsx3: { ...PROVIDERS.pyttsx3, Voice: FailingPyttsx3, account: async () => ({ ok: false, reason: 'missing_runtime' }) } },
+  });
+  sp2.setProvider('pyttsx3');
+  const probed = await sp2.probe();
+  assert.deepEqual(probed, { ok: false, status: null, message: 'python missing' });
 }
 
 console.log('pyttsx3 tests: passed');

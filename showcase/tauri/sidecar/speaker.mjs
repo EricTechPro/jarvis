@@ -143,7 +143,6 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   // Returns the account check: { ok, credit } or { ok: false, reason: 'key' | 'network' }.
   async function check() {
     if (!key && !P.noKey) return { ok: false, reason: 'key' };
-    if (P.noKey) return { ok: true, credit: null };
     if (checking) return checking;
     const p = P;
     const mine = checking = p.account(key).then((a) => {
@@ -151,7 +150,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       // No credit: the free tier. Credit again: back to the best model, else keep the paid one that worked.
       if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : model === p.freeModel ? pref : model;
       log(`${p.id}_account`, { ok: a.ok, reason: a.reason, model });
-      if (a.ok) warm();
+      if (a.ok && !p.noKey) warm();
       return a;
     }).finally(() => { if (checking === mine) checking = null; });
     return mine;
@@ -383,28 +382,28 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     // the key is real, not that the service will speak with it (Gemini refuses some regions; free allowances run out).
     // { ok: true } or { ok: false, status, message }.
     probe(text = 'Hi.') {
-      if (localOn || P.noKey) return Promise.resolve({ ok: true });
-      if (!key) return Promise.resolve({ ok: false, status: null, message: 'no key' });
+      if (localOn) return Promise.resolve({ ok: true });
+      if (!key && !P.noKey) return Promise.resolve({ ok: false, status: null, message: 'no key' });
       return new Promise((done) => {
         const v = new P.Voice({ key, voice, model, onAudio: () => { v.abort(); done({ ok: true }); }, onEnd: () => done({ ok: true }), onError: (e) => done({ ok: false, status: e.status ?? null, message: e.message }) }).open();
         v.say(text); v.end();
       });
     },
     setVoice(v) { if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key && !P.noKey) warm(); },
-    // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
+    // Fish Audio, Gemini, pyttsx3 or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
     setProvider(id) {
       const p = all[id];
       dropPrewarm(); // a socket opened for the old service is never used for the new one
       if (id === 'voicestudio') {
         if (localOn) return;
-        if (key) stopAll();
+        if (current || key || P?.noKey) stopAll();
         localOn = true; key = null; checking = null; warming = null; beats = new Map();
         checkLocal();
         return;
       }
       if (!p || (p === P && !localOn)) return;
       stopWarm();
-      if (key || localOn) stopAll(); // nothing can be playing without a key or VoiceStudio (and nothing is sent when the app is just starting)
+      if (current || key || localOn || P?.noKey) stopAll(); // abort any active reply (including keyless pyttsx3) before switching
       localOn = false; P = p; key = null; checking = null; warming = null; beats = new Map();
       voice = p.defaultVoice; pref = p.pick ?? p.models[0]; model = pref;
     },
