@@ -88,7 +88,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
-  let key = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null;
+  let key = null, noKeyOk = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null;
   // The pick and the cheaper ones after it (models run from priciest to free).
   const chain = () => P.models.slice(Math.max(0, P.models.indexOf(pref)));
   let beats = new Map(), recent = [], warming = null; // phrase → [base64 PCM], for the current key, voice and model
@@ -145,10 +145,11 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     if (!key && !P.noKey) return { ok: false, reason: 'key' };
     if (checking) return checking;
     const p = P;
-    const mine = checking = p.account(key).then((a) => {
+    const mine = checking = (p.noKey ? p.account() : p.account(key)).then((a) => {
       if (P !== p) return a; // the service was changed while this was out: its answer is about the old one
       // No credit: the free tier. Credit again: back to the best model, else keep the paid one that worked.
-      if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : model === p.freeModel ? pref : model;
+      if (p.noKey) noKeyOk = !!a.ok;
+      else if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : model === p.freeModel ? pref : model;
       log(`${p.id}_account`, { ok: a.ok, reason: a.reason, model });
       if (a.ok && !p.noKey) warm();
       return a;
@@ -287,7 +288,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   /** A new reply's voice, its socket opening now. say(sentence) as they come, then end(). */
   function start() {
     if (localOn) return startLocal();
-    if (!key && !P.noKey) return null;
+    if (!key && !(P.noKey && noKeyOk === true)) return null;
     stopAll();
     const id = `s${++seq}`, said = [];
     let ended = false, tries = 0, v = null, heard = false, done = false, beat = false, t0 = Date.now();
@@ -397,15 +398,16 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       if (id === 'voicestudio') {
         if (localOn) return;
         if (current || key || P?.noKey) stopAll();
-        localOn = true; key = null; checking = null; warming = null; beats = new Map();
+        localOn = true; key = null; noKeyOk = null; checking = null; warming = null; beats = new Map();
         checkLocal();
         return;
       }
       if (!p || (p === P && !localOn)) return;
       stopWarm();
       if (current || key || localOn || P?.noKey) stopAll(); // abort any active reply (including keyless pyttsx3) before switching
-      localOn = false; P = p; key = null; checking = null; warming = null; beats = new Map();
+      localOn = false; P = p; key = null; noKeyOk = null; checking = null; warming = null; beats = new Map();
       voice = p.defaultVoice; pref = p.pick ?? p.models[0]; model = pref;
+      if (p.noKey) check();
     },
     get provider() { return localOn ? 'voicestudio' : P.id; },
     // How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before.
@@ -421,7 +423,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     checkLocal,
     get ready() { return beats.size + beatPhrases.filter((p) => !beats.has(p) && shipped()?.has(p)).length; },
     get model() { return model; },
-    get on() { return localOn || !!P.noKey || !!key; },
+    get on() { return localOn || (P.noKey ? noKeyOk === true : !!key); },
     check,
     start,
     prewarm,

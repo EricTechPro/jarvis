@@ -145,7 +145,7 @@ const DEFAULTS = {
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
-  tts: 'pyttsx3', // which one speaks: 'pyttsx3' (local Jarvis voice), 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
+  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini', 'pyttsx3' (local Jarvis voice) or 'voicestudio' (the VoiceStudio app on this computer)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
@@ -249,7 +249,7 @@ const tts = () => TTS[config.tts] ?? TTS.pyttsx3;
 // Which have a key to speak with: 'own' (saved for the voice), 'shared' (Gemini only: the AI's Gemini key, from the
 // Model page, when no key was saved just for the voice) or false. For the one in use, speech.on says.
 const ttsKeys = { fish: false, gemini: false };
-const hasVoiceKey = (id) => (TTS[id]?.noKey ? true : id === tts().id ? speech.on : !!ttsKeys[id]);
+const hasVoiceKey = (id) => (id === tts().id ? speech.on : !!ttsKeys[id]);
 // The key the AI uses for Gemini, if it's an API key (the same Google AI Studio key speaks too).
 const brainGeminiKey = () => auth.resolveApiKey('gemini').then((c) => c?.accessToken || null).catch(() => null);
 // A service's key and which kind it is. Throws while the secret store can't be read.
@@ -1861,6 +1861,17 @@ async function setTts(id) {
   config.tts = id; saveConfig();
   agentStale = true; // with no key for it yet, replies are written for bubbles until there is one
   await useTts(id);
+  if (TTS[id].noKey) {
+    const a = await speech.check();
+    menu(); if (onboarding) obState();
+    if (!a.ok) {
+      const msg = a.message || 'Offline pyttsx3 speech is not available on this machine.';
+      say(msg, 'concerned'); panelNote(msg, true);
+      return;
+    }
+    if (!VOICE_ON()) return say('Offline Jarvis voice is ready. Turn on Voice and text to hear it.', 'happy');
+    return speakLine('This is how I sound.');
+  }
   menu(); if (onboarding) obState();
   if (TTS[id].local) {
     if (!(await studioReady())) return;

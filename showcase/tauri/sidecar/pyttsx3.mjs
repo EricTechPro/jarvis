@@ -39,7 +39,8 @@ export function resolvePythonBin({ env = process.env, spawnSyncImpl = spawnSync 
   return candidates[0];
 }
 
-export async function pyttsx3Account({ env = process.env, spawnSyncImpl = spawnSync, helperPath = HELPER_PATH } = {}) {
+export async function pyttsx3Account(opts = {}) {
+  const { env = process.env, spawnSyncImpl = spawnSync, helperPath = HELPER_PATH } = opts ?? {};
   if (!fs.existsSync(helperPath)) {
     return { ok: false, reason: 'missing_helper', message: `Missing pyttsx3 helper at ${helperPath}` };
   }
@@ -58,7 +59,7 @@ export async function pyttsx3Account({ env = process.env, spawnSyncImpl = spawnS
 export function runPyttsx3(text, { voice = PYTTSX3_DEFAULT_VOICE, rate = 180, pythonBin = resolvePythonBin(), timeoutMs = PYTTSX3_TIMEOUT_MS, spawnImpl = spawn, helperPath = HELPER_PATH } = {}) {
   let child = null;
   let aborted = false;
-  let timedOut = false;
+  let settled = false;
   let timer = null;
   const clearTimer = () => {
     if (timer !== null) {
@@ -67,8 +68,20 @@ export function runPyttsx3(text, { voice = PYTTSX3_DEFAULT_VOICE, rate = 180, py
     }
   };
   const promise = new Promise((resolve, reject) => {
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimer();
+      reject(err);
+    };
+    const finishOk = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimer();
+      resolve(val);
+    };
     if (!fs.existsSync(helperPath)) {
-      return reject(new Error(`Missing pyttsx3 helper script: ${helperPath}`));
+      return finishErr(new Error(`Missing pyttsx3 helper script: ${helperPath}`));
     }
     const args = [helperPath, String(voice ?? PYTTSX3_DEFAULT_VOICE), String(rate)];
     child = spawnImpl(pythonBin, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -76,34 +89,36 @@ export function runPyttsx3(text, { voice = PYTTSX3_DEFAULT_VOICE, rate = 180, py
     const err = [];
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
-        timedOut = true;
         try { child?.kill(); } catch {}
-        reject(new Error(`pyttsx3 synthesis timed out after ${timeoutMs}ms`));
+        finishErr(new Error(`pyttsx3 synthesis timed out after ${timeoutMs}ms`));
       }, timeoutMs);
     }
     child.stdout.on('data', (d) => out.push(d));
     child.stderr.on('data', (d) => err.push(d));
-    child.on('error', (e) => {
-      clearTimer();
-      reject(e);
+    child.stdin?.on('error', (e) => {
+      if (aborted) return finishErr(new Error('aborted'));
+      finishErr(e);
     });
+    child.on('error', (e) => finishErr(e));
     child.on('close', (code) => {
-      clearTimer();
-      if (aborted) return reject(new Error('aborted'));
-      if (timedOut) return;
+      if (aborted) return finishErr(new Error('aborted'));
       if (code !== 0) {
         const msg = Buffer.concat(err).toString('utf8').trim() || `pyttsx3 exited with code ${code}`;
-        return reject(new Error(msg));
+        return finishErr(new Error(msg));
       }
       try {
         const parsed = JSON.parse(Buffer.concat(out).toString('utf8'));
         const pcm = parsed.pcm ? Buffer.from(parsed.pcm, 'base64') : Buffer.alloc(0);
-        resolve({ rate: Number(parsed.rate) || PYTTSX3_RATE, pcm: new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength) });
+        finishOk({ rate: Number(parsed.rate) || PYTTSX3_RATE, pcm: new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength) });
       } catch (e) {
-        reject(new Error(`Invalid pyttsx3 output: ${e.message}`));
+        finishErr(new Error(`Invalid pyttsx3 output: ${e.message}`));
       }
     });
-    child.stdin.end(String(text));
+    try {
+      child.stdin.end(String(text));
+    } catch (e) {
+      finishErr(e);
+    }
   });
   return {
     promise,
