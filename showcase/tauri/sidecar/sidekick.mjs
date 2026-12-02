@@ -65,7 +65,7 @@ import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, 
 import { detailsText, explain } from './errors.mjs';
 import { aboutJarvis } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
-import { createMcp, createMcpTools } from './mcp.mjs';
+import { createDirectMcpTools, createMcp, createMcpTools } from './mcp.mjs';
 import { createConnectors } from './connectors.mjs';
 import { createLiveBrain } from './livebrain.mjs';
 import { guardTools } from './loopguard.mjs';
@@ -733,6 +733,11 @@ const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
 // the panel uses the same safety checks and secret store as asking in chat.
 const connectors = createConnectors({
   mcp, allowActions: () => !!config.allowActions, openUrl: (u) => openUrl(u),
+  clientIdFor: (provider) => config.oauthClients?.[provider] ?? '',
+  rememberClientId: (provider, id) => {
+    config.oauthClients = { ...(config.oauthClients ?? {}), [provider]: id };
+    saveConfig();
+  },
   log: (kind, data) => logLine(kind, data),
 });
 tools.push(...createMcpTools({
@@ -740,6 +745,16 @@ tools.push(...createMcpTools({
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
 }));
+// The connected apps' tools are published to the model as real tools (mcp_<app>_<tool>), so it reaches for Drive
+// or Gmail directly instead of falling back to local file tools or run_command. Rebuilt before a new agent.
+const mcpDirect = createDirectMcpTools({
+  mcp, checkCall: checkMcpCall, userName,
+  confirm: async (question, ctx, always) => {
+    if (!always && config.allowActions && config.skipAllow) return true;
+    return isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal));
+  },
+  wrap: (arr) => guardTools(arr, { log: (kind, data) => logLine(kind, data), request: () => requestNo, goals: true }),
+});
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 holdAfterLaunch(tools, () => requestNo);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
@@ -880,7 +895,7 @@ const livePrompt = (context = '', { live = false } = {}) => {
   if (!live) lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
+${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connected apps: their tools are already in your tool list as mcp_<app>_<tool>. Call them directly for anything in those apps — for example use the Google Drive tools for files in Drive, Gmail's tools for mail, never search_files, list_files or run_command on local disks. connection_tools lists a server's tools if you need another one; connection_catalog shows what can be connected.\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
 ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -1392,6 +1407,8 @@ async function readyAgent() {
   try { cc = await claudeCodeRoute(); } catch (e) { return aloud(problem('reply', e, { who: PROVIDER_LABELS[config.provider] })); }
   if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
   if (!agent) {
+    // New connections' tools must be in the tool list before the agent is built, or the model can't see them.
+    if (!config.lite) await mcpDirect.refresh(tools).catch((e) => console.error('mcp tools', e));
     try { const c = await credsFor(); credsBaseUrl = c.baseUrl; credsAccountId = c.accountId; } catch { credsBaseUrl = undefined; credsAccountId = undefined; }
     makeAgent(cc);
   }
@@ -3001,7 +3018,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       const values = m.values && typeof m.values === 'object' ? m.values : {};
       const go = m.type === 'panel_conn_reconnect' ? connectors.reconnect : connectors.connect;
       go.call(connectors, m.id.slice(0, 40), values)
-        .then((r) => { say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. It's on the Connections tab.`); menu(); })
+        .then((r) => { agentStale = true; say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. Its tools are ready to use now.`); menu(); })
         .catch((e) => { logLine('connector_panel', { id: m.id, error: String(e?.message ?? e).slice(0, 200) }); panelNote(e.message ?? String(e), true); menu(); });
     }
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
@@ -3186,7 +3203,8 @@ function scheduleJobs() {
 }
 scheduleJobs();
 // Saved connections come up a moment after launch, so their tools are ready when first asked for.
-if (mcp.status().some((s) => s.enabled)) setTimeout(() => mcp.ready().then(() => panel(), (e) => console.error('mcp', e)), 5000).unref?.();
+if (mcp.status().some((s) => s.enabled)) setTimeout(() => connectors.repair().catch((e) => console.error('mcp repair', e))
+  .then(() => mcp.ready()).then(() => { agentStale = true; panel(); }, (e) => console.error('mcp', e)), 1500).unref?.();
 
 // News from background agents (done, couldn't finish, waiting for a yes): one system turn for all of it, only when
 // the chat is free and it has been quiet a moment. Ended before this launch: kept for their next message instead.

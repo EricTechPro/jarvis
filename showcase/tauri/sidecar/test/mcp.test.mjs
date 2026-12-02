@@ -46,7 +46,7 @@ assert.deepEqual(saved.mcpServers.notes, { command: 'npx', args: ['-y', '@acme/n
 assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('tok-123456'), 'no secret in the file');
 assert.deepEqual(calls.find((c) => c[0] === 'connect' && c[1] === 'notes')[2], { NOTES_TOKEN: 'tok-123456' }, 'the client gets the real key');
 assert.deepEqual(mcp.status()[0], { name: 'notes', remote: false, where: 'npx -y @acme/notes-mcp', enabled: true, state: 'connected', toolCount: 2, error: null });
-assert.equal(mcp.liveText(), '- notes: connected, 2 tools');
+assert.match(mcp.liveText(), /^- notes: connected, 2 tools ready as mcp_notes_search_notes, mcp_notes_delete_note\./, 'the live state names the tools the model can call');
 
 // Tools: names without the mcp__server__ prefix, with schema and hints; a query narrows them; calls reach the server.
 const list = await mcp.tools('notes');

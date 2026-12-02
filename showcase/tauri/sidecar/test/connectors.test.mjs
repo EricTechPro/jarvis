@@ -10,7 +10,7 @@ process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.JARVIS
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 
 const { CATALOG, CATEGORIES, OAUTH_REDIRECT, categories, configFor, createConnectors, get, list, publicEntry } = await import('../connectors.mjs');
-const { createMcp, createMcpTools } = await import('../mcp.mjs');
+const { createDirectMcpTools, createMcp, createMcpTools, directToolName } = await import('../mcp.mjs');
 const { MCP_NAME, checkMcpCall } = await import('../safety.mjs');
 const { DIR, flushWrites } = await import('../store.mjs');
 
@@ -78,7 +78,7 @@ const { DIR, flushWrites } = await import('../store.mjs');
   const GOOGLE = ['googledrive', 'gmail', 'gdocs', 'gsheets', 'gslides', 'gcalendar', 'gchat', 'gtasks', 'gpeople', 'gclassroom', 'guniversal'];
   for (const id of GOOGLE) {
     const e = get(id);
-    assert.ok(e?.url?.startsWith('https://') && e.url.endsWith('/mcp/v1'), `${id}: official /mcp/v1 endpoint`);
+    assert.ok(e?.url?.startsWith('https://') && /\/mcp\/v1(self)?$/.test(e.url), `${id}: official MCP endpoint`);
     assert.ok(e.keys.some((k) => k.kind === 'oauth' && k.required), `${id} needs a client id`);
     assert.match(e.docs, /developers\.google\.com/, `${id}: official docs`);
     assert.ok(e.tags.includes('google'), `${id}: findable as Google`);
@@ -93,7 +93,7 @@ const kept = new Map();
 const secrets = { get: async (k) => kept.get(k) ?? null, set: async (k, v) => { kept.set(k, v); }, delete: async (k) => { kept.delete(k); } };
 let authNeeded = false, probed = [], opened = [];
 const manager = {
-  connectAllDetailed: async (cfgs) => cfgs.map((c) => ({ ok: !authNeeded, requiresAuth: authNeeded, tools: [{ name: `mcp__${c.name}__ping`, description: 'ping', rawInputSchema: { type: 'object' } }] })),
+  connectAllDetailed: async (cfgs) => cfgs.map((c) => ({ ok: !authNeeded, requiresAuth: authNeeded, tools: [{ name: `mcp__${c.name}__ping`, description: 'ping', rawInputSchema: { type: 'object' }, execute: async (a) => ({ ok: true, args: a }) }] })),
   probe: async (cfg) => { probed.push(cfg); return { ok: true, toolCount: 2 }; },
   disconnect: async () => {},
   login: async (cfg, onUrl) => { onUrl('https://example.com/signin'); authNeeded = false; return { ok: true }; },
@@ -119,17 +119,34 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
 }
 {
   // An old Google connection saved without a client ID lists tools but every call fails. It shows as needing
-  // a key, and Reconnect replaces it with one that carries the pre-registered client id.
+  // a key, Reconnect replaces it, and once a client ID is known it is reused and repairs old entries silently.
   const driveMcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager });
   await driveMcp.add({ name: 'googledrive', url: 'https://drivemcp.googleapis.com/mcp/v1' });
   const c = createConnectors({ mcp: driveMcp, log: () => {} });
   assert.equal(c.status().find((e) => e.id === 'googledrive').state, 'needs-key');
   assert.equal(c.status().find((e) => e.id === 'googledrive').error, 'needs OAuth client ID');
+
+  let remembered = null;
+  const shared = createConnectors({ mcp: driveMcp, clientIdFor: () => 'shared-client.apps.googleusercontent.com',
+    rememberClientId: (p, id) => { remembered = [p, id]; }, log: () => {} });
+  await shared.repair();
+  assert.equal(driveMcp.entry('googledrive').oauth.clientId, 'shared-client.apps.googleusercontent.com', 'repair adds the saved client id');
+  assert.ok(driveMcp.entry('googledrive').url.endsWith('/mcp/v1self'), 'repair moves to the self-mode endpoint');
+  assert.equal(shared.status().find((e) => e.id === 'googledrive').state, 'connected');
+
+  await driveMcp.remove('googledrive');
+  const reused = await shared.connect('googledrive', {});
+  assert.deepEqual(probed.at(-1).oauth, { clientId: 'shared-client.apps.googleusercontent.com' }, 'client id is reused automatically');
+  assert.equal(remembered, null, 'the same client id is not saved twice');
+  await driveMcp.remove('googledrive');
   const r = await c.reconnect('googledrive', { clientId: 'client-new.apps.googleusercontent.com' });
   assert.equal(r.entry.state, 'connected');
   assert.equal(driveMcp.entry('googledrive').oauth.clientId, 'client-new.apps.googleusercontent.com');
   assert.deepEqual(probed.at(-1).oauth, { clientId: 'client-new.apps.googleusercontent.com' }, 'the client id reaches the MCP client');
-  assert.equal(c.status().find((e) => e.id === 'googledrive').state, 'connected');
+  await driveMcp.remove('googledrive');
+  const fresh = createConnectors({ mcp: driveMcp, clientIdFor: () => '', rememberClientId: (p, id) => { remembered = [p, id]; }, log: () => {} });
+  await fresh.connect('googledrive', { clientId: 'fresh-client.apps.googleusercontent.com' });
+  assert.deepEqual(remembered, ['google', 'fresh-client.apps.googleusercontent.com'], 'a new client id is remembered for all Google apps');
   await driveMcp.remove('googledrive'); // same mcp.json as `mcp`; leave it clean for the chat tests
   console.log('connectors oauth client id ok');
 }
@@ -187,6 +204,27 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   await flushWrites();
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.filesystem.args, ['-y', '@modelcontextprotocol/server-filesystem', TMP]);
   console.log('connectors chat tools ok');
+}
+
+// ---------- connected apps' tools are first-class tools the model can call directly ----------
+{
+  const arr = [];
+  const direct = createDirectMcpTools({ mcp, checkCall: checkMcpCall, confirm: async () => true, wrap: (a) => a });
+  const first = await direct.refresh(arr);
+  const name = directToolName('github', 'ping');
+  assert.ok(first.count > 0, 'connected servers publish tools');
+  const tool = arr.find((t) => t.name === name);
+  assert.ok(tool, `tool named ${name}`);
+  assert.match(tool.description, /github: ping.*instead of local files or commands/, 'description tells the model to use it');
+  assert.deepEqual(tool.rawInputSchema, { type: 'object' }, 'JSON schema reaches the provider');
+  assert.deepEqual(await tool.execute({ q: 'x' }), { ok: true, args: { q: 'x' } });
+  const second = await direct.refresh(arr);
+  assert.equal(second.changed, false, 'an unchanged connection set does not churn the tool list');
+  assert.equal(arr.filter((t) => t.name.startsWith('mcp_')).length, first.count, 'refresh replaces, never duplicates');
+  direct.clear(arr);
+  assert.ok(!arr.some((t) => t.name.startsWith('mcp_')), 'clear removes them again');
+  assert.match(mcp.liveText(), /ready as mcp_/, 'the live state names the tools the model can call');
+  console.log('direct mcp tools ok');
 }
 console.log('connectors ok');
 process.exit(0);

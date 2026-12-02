@@ -52,18 +52,20 @@ does not support dynamic client registration”. Google Workspace entries requir
 
 **One client for the whole suite.** The same agentic Desktop-app client ID works for every card below: enable the
 MCP services and APIs you need once, add all their scopes to the consent screen, then paste that one client ID into
-each card. Jarvis remembers it per connection.
+the first Google card. Jarvis remembers it and fills it in for every other Google card, and silently repairs older
+Google connections (endpoint and client ID) at startup. The catalog uses Google's `/mcp/v1self` toolset for the
+nine servers that support it, so calls don't depend on form elicitation; People and Classroom keep `/mcp/v1`.
 
 | Card | Official endpoint | MCP service to enable |
 |---|---|---|
-| Google Drive | `https://drivemcp.googleapis.com/mcp/v1` | `drivemcp.googleapis.com` |
-| Gmail | `https://gmailmcp.googleapis.com/mcp/v1` | `gmailmcp.googleapis.com` |
-| Google Docs | `https://docsmcp.googleapis.com/mcp/v1` | `docsmcp.googleapis.com` |
-| Google Sheets | `https://sheetsmcp.googleapis.com/mcp/v1` | `sheetsmcp.googleapis.com` |
-| Google Slides | `https://slidesmcp.googleapis.com/mcp/v1` | `slidesmcp.googleapis.com` |
-| Google Calendar | `https://calendarmcp.googleapis.com/mcp/v1` | `calendarmcp.googleapis.com` |
-| Google Chat | `https://chatmcp.googleapis.com/mcp/v1` | `chatmcp.googleapis.com` |
-| Google Tasks | `https://tasksmcp.googleapis.com/mcp/v1` | `tasksmcp.googleapis.com` |
+| Google Drive | `https://drivemcp.googleapis.com/mcp/v1self` | `drivemcp.googleapis.com` |
+| Gmail | `https://gmailmcp.googleapis.com/mcp/v1self` | `gmailmcp.googleapis.com` |
+| Google Docs | `https://docsmcp.googleapis.com/mcp/v1self` | `docsmcp.googleapis.com` |
+| Google Sheets | `https://sheetsmcp.googleapis.com/mcp/v1self` | `sheetsmcp.googleapis.com` |
+| Google Slides | `https://slidesmcp.googleapis.com/mcp/v1self` | `slidesmcp.googleapis.com` |
+| Google Calendar | `https://calendarmcp.googleapis.com/mcp/v1self` | `calendarmcp.googleapis.com` |
+| Google Chat | `https://chatmcp.googleapis.com/mcp/v1self` | `chatmcp.googleapis.com` |
+| Google Tasks | `https://tasksmcp.googleapis.com/mcp/v1self` | `tasksmcp.googleapis.com` |
 | Google People | `https://people.googleapis.com/mcp/v1` | `people.googleapis.com` |
 | Google Classroom | `https://classroommcp.googleapis.com/mcp/v1` | Developer Preview only |
 | Google Universal Search | `https://workspacemcp.googleapis.com/mcp/v1` | Developer Preview only |
@@ -113,8 +115,10 @@ Docs: `docs.composio.dev/docs/composio-connect`.
   `import_from: 'gg' | 'claude-desktop'` copies servers already saved in GG Coder or Claude Desktop.
 
 Both routes end in `~/Jarvis/Data/mcp.json` (Claude Desktop's `{ "mcpServers": {} }` shape), with tokens replaced
-by `@jarvis-secret` markers. The tool set stays fixed: `connection_tools` lists a server's tools and
-`use_connection` calls one; read-only tools run straight away, the rest ask first.
+by `@jarvis-secret` markers. Connected apps' tools are also published as **first-class tools** named
+`mcp_<app>_<tool>` (for example `mcp_googledrive_search_files`), so Jarvis calls them directly instead of hunting
+through local files or shell commands. `connection_tools` and `use_connection` remain available for dynamic use;
+read-only tools run straight away, the rest ask first. The live state in each prompt names the tools that are ready.
 
 ## Safety
 

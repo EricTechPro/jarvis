@@ -987,7 +987,7 @@
   function connKeyForm(e, reconnect = false) {
     return el('div', { className: 'catkeys' },
       ...e.keys.map((k) => el('label', { className: 'catfield' },
-        el('span', {}, k.label, k.required ? null : el('small', {}, ' (optional)')),
+        el('span', {}, k.label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
         el('input', { className: 'px field', type: k.kind === 'oauth' ? 'text' : 'password', value: ui.conn.values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
           'aria-label': k.label, on: { input: (ev) => { ui.conn.values[k.field] = ev.target.value; } } }))),
       el('div', { className: 'row-btns' },
