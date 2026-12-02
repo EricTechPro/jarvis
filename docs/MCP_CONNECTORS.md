@@ -85,6 +85,14 @@ Sources: `developers.google.com/workspace/guides/configure-mcp-servers`,
 `developers.google.com/workspace/guides/mcp-server-tools`, and each product's “Configure … MCP server” guide linked
 from the card's **Docs** button.
 
+**Authorization options.** On a Google card, *Connect* opens a form with two methods: **Browser sign-in** (paste
+the client ID, then complete the flow in your browser — recommended) and **Access token** (paste a temporary bearer
+token, e.g. from `gcloud auth print-access-token`; it expires after about an hour). The form also has a **Create
+OAuth client** link that opens Google's Personal mode setup pre-filled for a Desktop app marked as an AI agent.
+Every connected remote app has an **Authorize** button in the Connections list, so you can sign in again at any time
+to refresh an expired token or grant new scopes; a server that needs sign-in shows **Sign in** instead. The access
+token is stored in the OS key store, never in `mcp.json`, and repairs never overwrite a token-auth connection.
+
 **GitHub** does not support DCR either and each host must register its own OAuth App. Its catalog card therefore
 asks for a **personal access token** instead: create a fine-grained token at `github.com/settings/personal-access-
 tokens`, grant only the permissions you want, and paste it. It is stored in the OS key store and sent as

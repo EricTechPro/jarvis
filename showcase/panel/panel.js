@@ -18,7 +18,7 @@
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
   const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set(),
     // The Connections tab's app library (a Composio-like directory of official MCP servers).
-    conn: { open: false, q: '', cat: 'All', keyFor: null, values: {} } };
+    conn: { open: false, q: '', cat: 'All', keyFor: null, values: {}, methods: {} } };
   let armTimer = 0;
   const disarm = () => { clearTimeout(armTimer); if (ui.arm) { ui.arm = null; return true; } return false; };
 
@@ -960,7 +960,7 @@
         el('span', { id: `lbl-mcp-${x.name}` }, el('span', { className: 'acct-name' }, x.name, x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
           el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where })),
         el('span', { className: 'row-btns' },
-          x.state === 'needs-login' ? link('Sign in', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Sign in to ${x.name}` }) : null,
+          x.remote ? link(x.state === 'needs-login' ? 'Sign in' : 'Authorize', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Authorize ${x.name} in your browser` }) : null,
           armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
             on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } }))));
@@ -978,20 +978,29 @@
 
   // The app library: searchable, filterable cards. The sidecar sends the entries as part of the panel state, so no
   // secrets ever reach this file; keys typed below go straight back as a panel_conn_connect message.
-  const sendConn = (id, values, reconnect = false) => {
+  const sendConn = (id, values, reconnect = false, method = 'browser') => {
     const clean = {};
     for (const [k, v] of Object.entries(values ?? {})) if (typeof v === 'string' && v.trim()) clean[k] = v.trim();
     ui.conn.keyFor = null; ui.conn.values = {};
-    send({ type: reconnect ? 'panel_conn_reconnect' : 'panel_conn_connect', id, values: clean });
+    send({ type: reconnect ? 'panel_conn_reconnect' : 'panel_conn_connect', id, values: clean, method });
   };
   function connKeyForm(e, reconnect = false) {
+    const method = e.tokenAuth ? (ui.conn.methods[e.id] ?? 'browser') : 'browser';
+    const field = (k, label = k.label) => el('label', { className: 'catfield' },
+      el('span', {}, label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
+      el('input', { className: 'px field', type: k.kind === 'oauth' ? 'text' : 'password', value: ui.conn.values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
+        'aria-label': label, on: { input: (ev) => { ui.conn.values[k.field] = ev.target.value; } } }));
     return el('div', { className: 'catkeys' },
-      ...e.keys.map((k) => el('label', { className: 'catfield' },
-        el('span', {}, k.label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
-        el('input', { className: 'px field', type: k.kind === 'oauth' ? 'text' : 'password', value: ui.conn.values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
-          'aria-label': k.label, on: { input: (ev) => { ui.conn.values[k.field] = ev.target.value; } } }))),
+      e.tokenAuth ? el('div', { className: 'catbar', role: 'group', 'aria-label': 'Authorization method' },
+        el('button', { className: `px btn mini${method === 'browser' ? ' on' : ''}`, type: 'button', textContent: 'Browser sign-in', 'aria-pressed': String(method === 'browser'), 'data-k': `authbrowser-${e.id}`,
+          on: { click: () => { ui.conn.methods[e.id] = 'browser'; refreshConn(); } } }),
+        el('button', { className: `px btn mini${method === 'token' ? ' on' : ''}`, type: 'button', textContent: 'Access token', 'aria-pressed': String(method === 'token'), 'data-k': `authtoken-${e.id}`,
+          on: { click: () => { ui.conn.methods[e.id] = 'token'; refreshConn(); } } })) : null,
+      method === 'token' ? field({ field: 'accessToken', label: 'Temporary access token', kind: 'header', required: true, placeholder: 'Bearer token — expires in about an hour' }, 'Temporary access token')
+        : e.keys.map((k) => field(k)),
+      method === 'browser' && e.authorizeUrl ? link('Create OAuth client', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `setup-${e.id}`, aria: `Open the ${e.name} OAuth client setup` }) : null,
       el('div', { className: 'row-btns' },
-        btn(reconnect ? 'Reconnect' : 'Connect', () => sendConn(e.id, ui.conn.values, reconnect), { kind: 'primary mini', k: `conngo-${e.id}` }),
+        btn(reconnect ? 'Reconnect' : (e.auth === 'oauth' && method === 'browser' ? 'Authorize in browser' : 'Connect'), () => sendConn(e.id, ui.conn.values, reconnect, method), { kind: 'primary mini', k: `conngo-${e.id}` }),
         link('Cancel', () => { ui.conn.keyFor = null; refreshConn(); }, { k: `conncancel-${e.id}` })));
   }
   function connCard(e) {
@@ -1012,9 +1021,10 @@
       e.note ? el('p', { className: 'catnote', textContent: e.note }) : null,
       el('div', { className: 'catfoot' },
         e.installed ? el('span', { className: 'catstate', textContent: note }) : el('small', { className: 'catstate', textContent: note }),
+        e.authorizeUrl ? link('Setup', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `setup-${e.id}`, aria: `Create an OAuth client for ${e.name}` }) : null,
         e.docs ? link('Docs', () => send({ type: 'open_link', url: e.docs }), { k: `doc-${e.id}`, aria: `Open the ${e.name} MCP docs` }) : null,
         broken ? btn('Reconnect', connect, { kind: 'primary mini', k: `conn-${e.id}`, aria: `Reconnect ${e.name}` })
-          : e.installed ? null : btn('Connect', connect, { kind: 'primary mini', k: `conn-${e.id}`, aria: `Connect ${e.name}` })),
+          : e.installed ? null : btn(e.auth === 'oauth' ? 'Authorize' : 'Connect', connect, { kind: 'primary mini', k: `conn-${e.id}`, aria: `Connect ${e.name}` })),
       open ? connKeyForm(e, broken) : null);
   }
   function catalogBrowser() {
@@ -1453,7 +1463,7 @@
         { id: 'github', name: 'GitHub', mark: 'GH', category: 'Engineering', blurb: 'Repositories, issues, pull requests, code search and Actions.', auth: 'key', local: false, docs: 'https://github.com/github/github-mcp-server#using-a-github-pat', keys: [{ field: 'Authorization', label: 'Personal access token', kind: 'header', required: true, bearer: true, placeholder: 'Fine-grained token from github.com/settings/personal-access-tokens' }], popular: true, installed: true, state: 'connected', toolCount: 23, error: null },
         { id: 'notion', name: 'Notion', mark: 'N', category: 'Productivity', blurb: 'Search your workspace; read, create and edit pages and databases.', auth: 'oauth', local: false, docs: 'https://developers.notion.com/docs/get-started-with-mcp', keys: [], popular: true, installed: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
         { id: 'linear', name: 'Linear', mark: 'L', category: 'Planning', blurb: 'Find and update issues, projects, cycles and comments.', auth: 'oauth', local: false, docs: 'https://linear.app/docs/mcp', keys: [], popular: true, installed: true, state: 'connected', toolCount: 23, error: null },
-        { id: 'googledrive', name: 'Google Drive', mark: 'GD', category: 'Productivity', blurb: 'Search Drive, read files and inspect metadata and permissions.', auth: 'oauth', local: false, docs: 'https://developers.google.com/workspace/drive/api/guides/configure-mcp-server', keys: [{ field: 'clientId', label: 'OAuth client ID', kind: 'oauth', required: true, placeholder: 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback' }], note: 'Google needs a Desktop-app OAuth client marked “Use this client for an AI-powered agent” with drive.readonly and drive.file scopes.', popular: true, installed: true, state: 'needs-key', toolCount: 0, error: 'needs OAuth client ID' },
+        { id: 'googledrive', name: 'Google Drive', mark: 'GD', category: 'Productivity', blurb: 'Search Drive, read files and inspect metadata and permissions.', auth: 'oauth', local: false, docs: 'https://developers.google.com/workspace/drive/api/guides/configure-mcp-server', keys: [{ field: 'clientId', label: 'OAuth client ID', kind: 'oauth', required: true, placeholder: 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback' }], tokenAuth: true, sharedClient: true, authorizeUrl: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true', note: 'Google needs a Desktop-app OAuth client marked “Use this client for an AI-powered agent” with drive.readonly and drive.file scopes.', popular: true, installed: true, state: 'needs-key', toolCount: 0, error: 'needs OAuth client ID' },
         { id: 'composio', name: 'Composio', mark: 'CO', category: 'Dev tools', blurb: 'Managed OAuth for 1500+ apps through one connection.', auth: 'key', local: false, docs: 'https://docs.composio.dev/docs/composio-connect', keys: [{ field: 'x-consumer-api-key', label: 'Composio consumer key', kind: 'header', required: true, placeholder: 'From your Composio Connect settings' }], popular: true, installed: false, state: 'new' },
         { id: 'context7', name: 'Context7', mark: 'C7', category: 'Dev tools', blurb: 'Up-to-date, version-specific documentation for libraries.', auth: 'key', local: false, docs: 'https://github.com/upstash/context7', keys: [{ field: 'Authorization', label: 'API key (optional)', kind: 'header', required: false, placeholder: 'Leave empty for the free anonymous tier' }], popular: true, installed: false, state: 'new' },
         { id: 'figma', name: 'Figma', mark: 'F', category: 'Design', blurb: 'Read design context from files and turn UI into editable layers.', auth: 'oauth', local: false, docs: 'https://developers.figma.com/docs/figma-mcp-server/', keys: [], popular: false, installed: false, state: 'new' },

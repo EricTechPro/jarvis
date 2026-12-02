@@ -170,6 +170,25 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   console.log('connectors safety ok');
 }
 
+// ---------- the alternative browser-less authorization: a temporary bearer token ----------
+{
+  const tokenMcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager });
+  const c = createConnectors({ mcp: tokenMcp, log: () => {} });
+  const r = await c.connect('googledrive', { accessToken: 'ya29.test' }, { method: 'token' });
+  assert.equal(r.entry.state, 'connected');
+  assert.deepEqual(probed.at(-1).headers, { Authorization: 'Bearer ya29.test' }, 'the token goes in the Authorization header');
+  const saved = fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8');
+  assert.ok(!saved.includes('ya29.test'), 'the token is never written to mcp.json');
+  assert.ok(tokenMcp.entry('googledrive').headers.Authorization, 'a secret marker is saved instead');
+  assert.equal(c.status().find((e) => e.id === 'googledrive').state, 'connected', 'token auth is not flagged as missing a client id');
+  const withClient = createConnectors({ mcp: tokenMcp, clientIdFor: () => 'shared-client.apps.googleusercontent.com', log: () => {} });
+  await withClient.repair();
+  assert.ok(!tokenMcp.entry('googledrive').oauth?.clientId, 'repair does not overwrite a token-auth connection');
+  await assert.rejects(c.connect('gdocs', {}, { method: 'token' }), /needs an access token/);
+  await tokenMcp.remove('googledrive');
+  console.log('token authorization ok');
+}
+
 // ---------- chat tools: browse the library, then connect by app id ----------
 {
   const c = createConnectors({ mcp, log: () => {} });
@@ -194,6 +213,13 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.match(driveOut, /^Connected googledrive:/);
   assert.deepEqual(probed.at(-1).oauth, { clientId: 'chat-client.apps.googleusercontent.com' });
   assert.equal(mcp.entry('googledrive').oauth.clientId, 'chat-client.apps.googleusercontent.com');
+
+  // The browser-less option in chat: a temporary token for a Google app.
+  asked = []; answers = ['yes'];
+  const tokenOut = await T.add_connection.execute({ app: 'gdocs', access_token: 'ya29.chat' });
+  assert.match(tokenOut, /^Connected gdocs:/);
+  assert.deepEqual(probed.at(-1).headers, { Authorization: 'Bearer ya29.chat' });
+  assert.ok(mcp.has('gdocs'));
 
   // A local app from the library asks for its path in chat and fills the {PLACEHOLDER} before connecting.
   asked = []; answers = ['yes', TMP];

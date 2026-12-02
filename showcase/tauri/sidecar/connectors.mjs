@@ -15,6 +15,8 @@ const K = (field, label, kind, into = field, extra = {}) => ({ field, label, kin
 // http://localhost:41999/oauth/callback, so that exact URI must be registered with the provider.
 export const OAUTH_REDIRECT = 'http://localhost:41999/oauth/callback';
 const isGoogleUrl = (url) => { try { return /googleapis\.com$/.test(new URL(url).hostname); } catch { return false; } };
+// Google's own "Personal mode" setup, pre-filled for a Desktop app (PKCE) marked as an AI-powered agent.
+const GOOGLE_SETUP = 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true';
 const OAUTH_ID = (required = false, hint = '') => K('clientId', 'OAuth client ID', 'oauth', 'clientId', {
   required,
   placeholder: hint || `Client ID registered with redirect ${OAUTH_REDIRECT}`,
@@ -114,6 +116,8 @@ export function publicEntry(e, s = {}) {
     url: e.url, command: e.command, args: e.args ? [...e.args] : undefined, transport: e.transport,
     where: e.url ?? [e.command, ...(e.args ?? [])].join(' '), docs: e.docs, keys: (e.keys ?? []).map(publicKey), popular: !!e.popular, note: e.note ?? null,
     sharedClient: isGoogleUrl(e.url),
+    tokenAuth: isGoogleUrl(e.url), // an access token can be used instead of the browser flow
+    authorizeUrl: isGoogleUrl(e.url) ? GOOGLE_SETUP : (e.authorizeUrl ?? null),
     state: s.state ?? (s.installed ? 'idle' : 'new'), installed: !!s.installed, toolCount: s.toolCount ?? 0, error: s.error ?? null };
 }
 
@@ -188,7 +192,7 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
       // Show it as needing that id, so the panel offers Reconnect instead of silently failing on each tool.
       const entry = s ? mcp.entry?.(e.id) : null;
       const provider = providerOf(e);
-      const haveId = !!(entry?.oauth?.clientId || (provider && clientIdFor(provider)));
+      const haveId = !!(entry?.oauth?.clientId || entry?.headers?.Authorization || (provider && clientIdFor(provider)));
       const missingClient = !!entry && !haveId && (e.keys ?? []).some((k) => k.kind === 'oauth' && k.required !== false);
       return publicEntry(e, s ? {
         installed: true, state: missingClient ? 'needs-key' : s.state,
@@ -196,20 +200,30 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
       } : {});
     });
   };
-  const connect = async (id, values = {}) => {
+  const connect = async (id, values = {}, opts = {}) => {
     const e = get(String(id ?? '').slice(0, 40));
     if (!e) throw new Error(`I don't know an app called ${String(id ?? '')}.`);
     if (mcp.has(e.id)) throw new Error(`${e.name} is already connected. Use its row below to change it.`);
     const provider = providerOf(e);
-    const given = { ...values };
-    if (provider && !given.clientId) {
-      const stored = clientIdFor(provider);
-      if (stored) given.clientId = stored;
-    }
-    const cfg = configFor(e, given);
-    if (provider && given.clientId && given.clientId !== clientIdFor(provider)) {
-      rememberClientId(provider, given.clientId);
-      log('oauth_client_saved', { provider });
+    let cfg;
+    if (opts.method === 'token' && provider === 'google') {
+      // Temporary access token instead of the browser flow: handy for a one-off check, but it expires in ~1h.
+      const token = String(values.accessToken ?? '').trim();
+      if (!token) throw new Error(`${e.name} needs an access token for this option.`);
+      cfg = { name: e.id, url: e.url, transport: e.transport, secretEnv: {},
+        secretHeaders: { Authorization: /^bearer\s/i.test(token) ? token : `Bearer ${token}` } };
+      log('connector_token_auth', { id: e.id });
+    } else {
+      const given = { ...values };
+      if (provider && !given.clientId) {
+        const stored = clientIdFor(provider);
+        if (stored) given.clientId = stored;
+      }
+      cfg = configFor(e, given);
+      if (provider && given.clientId && given.clientId !== clientIdFor(provider)) {
+        rememberClientId(provider, given.clientId);
+        log('oauth_client_saved', { provider });
+      }
     }
     const v = checkServer({ name: cfg.name, url: cfg.url, command: cfg.command, args: cfg.args });
     if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
@@ -242,15 +256,16 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
       const id = clientIdFor(provider);
       if (!id) continue;
       const saved = mcp.entry?.(e.id);
+      if (saved?.headers?.Authorization) continue; // token-auth connection: leave it alone
       if (saved?.oauth?.clientId === id && saved.url === e.url) continue;
       await mcp.patch?.(e.id, { ...(e.url ? { url: e.url } : {}), oauth: { clientId: id } });
       log('connector_repair', { id: e.id });
     }
   };
   /** Replace a saved connection that stopped working (typically: no OAuth client id), then connect afresh. */
-  const reconnect = async (id, values = {}) => {
+  const reconnect = async (id, values = {}, opts = {}) => {
     if (mcp.has(String(id))) await mcp.remove(String(id));
-    return connect(id, values);
+    return connect(id, values, opts);
   };
   return { list: (o) => list(o).map((e) => publicEntry(e)), get: (id) => publicEntry(get(id) ?? {}), categories, status, connect, reconnect, repair,
     redirectUrl: OAUTH_REDIRECT, configFor: (id, v) => configFor(get(id), v) };

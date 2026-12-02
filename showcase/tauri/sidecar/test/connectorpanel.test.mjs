@@ -66,7 +66,7 @@ field.dispatchEvent(new page.Event('input'));
 await tick(10);
 await click('[data-k="conngo-filesystem"]');
 const call = sent.filter((m) => m.type === 'panel_conn_connect' && m.id === 'filesystem').at(-1);
-assert.deepEqual(call, { type: 'panel_conn_connect', id: 'filesystem', values: { PATH: 'C:\\Users\\me\\Docs' } }, 'the key goes back in the message');
+assert.deepEqual(call, { type: 'panel_conn_connect', id: 'filesystem', values: { PATH: 'C:\\Users\\me\\Docs' }, method: 'browser' }, 'the key goes back in the message');
 
 // A connection saved without its OAuth client id offers Reconnect, with a plain-text client id field.
 await type('#conn-q', 'googledrive');
@@ -74,12 +74,27 @@ await click('[data-k="conn-googledrive"]');
 const clientField = $('.catkeys input');
 assert.ok(clientField, 'the OAuth client id form opened');
 assert.equal(clientField.type, 'text', 'a client id is public config, not masked like a token');
+assert.ok($('[data-k="authbrowser-googledrive"]') && $('[data-k="authtoken-googledrive"]'), 'both authorization methods are offered');
+assert.ok($('[data-k="setup-googledrive"]'), 'a link opens the Google OAuth client setup');
 clientField.value = 'client-456.apps.googleusercontent.com';
 clientField.dispatchEvent(new page.Event('input'));
 await tick(10);
 await click('[data-k="conngo-googledrive"]');
 assert.deepEqual(sent.filter((m) => m.type === 'panel_conn_reconnect').at(-1),
-  { type: 'panel_conn_reconnect', id: 'googledrive', values: { clientId: 'client-456.apps.googleusercontent.com' } }, 'reconnect sends the client id');
+  { type: 'panel_conn_reconnect', id: 'googledrive', values: { clientId: 'client-456.apps.googleusercontent.com' }, method: 'browser' }, 'reconnect sends the client id');
+
+// The alternative authorization option: paste a temporary access token instead of using the browser.
+await click('[data-k="conn-googledrive"]');
+await click('[data-k="authtoken-googledrive"]');
+const tokenField = $('.catkeys input');
+assert.ok(tokenField, 'the access-token field opened');
+assert.equal(tokenField.type, 'password', 'a token is masked');
+tokenField.value = 'ya29.temporary';
+tokenField.dispatchEvent(new page.Event('input'));
+await tick(10);
+await click('[data-k="conngo-googledrive"]');
+assert.deepEqual(sent.filter((m) => m.type === 'panel_conn_reconnect').at(-1),
+  { type: 'panel_conn_reconnect', id: 'googledrive', values: { accessToken: 'ya29.temporary' }, method: 'token' }, 'token authorization is sent as its own method');
 
 // The Docs link uses the checked open_link path, not an arbitrary navigation.
 await type('#conn-q', 'context7');

@@ -298,16 +298,17 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
     },
     {
       name: 'add_connection',
-      description: `Connect an app or service through its MCP server, when ${userName} asks ("connect my Linear", "hook up Notion"). Prefer "app": an id from connection_catalog (like linear, notion, github, slack, figma, context7); Jarvis knows its official address, command and keys, and fills them in for you. Without an app, first find the server yourself: search the web for "<service> MCP server", prefer the service's own remote https address over a package run on this computer, and use what its docs say. name: a short id (letters, digits, - or _). url: a remote server's address; or command + args for one that runs here (like npx -y @scope/server, uvx, docker). env_keys: names of keys or tokens it needs as environment variables (like NOTION_TOKEN); header_keys: headers it needs (like Authorization, with bearer: true to send "Bearer <key>"); oauth_client_id: for servers that refuse automatic client registration (Google Workspace especially), the ID of a pre-registered OAuth client with the right scopes and redirect http://localhost:41999/oauth/callback. For an app from the library, this is asked in chat when needed. Never ask for a key in your reply or put one in the call: this tool asks ${userName} for each in the chat input, and keeps it safely. It always asks them before connecting, shows the exact command or address, tests the server, and opens a browser sign-in when the server needs one. import_from: "gg" or "claude-desktop" lists the servers saved in GG Coder or Claude Desktop (leave name out); with name, it copies that one.`,
+      description: `Connect an app or service through its MCP server, when ${userName} asks ("connect my Linear", "hook up Notion"). Prefer "app": an id from connection_catalog (like linear, notion, github, slack, figma, context7); Jarvis knows its official address, command and keys, and fills them in for you. Without an app, first find the server yourself: search the web for "<service> MCP server", prefer the service's own remote https address over a package run on this computer, and use what its docs say. name: a short id (letters, digits, - or _). url: a remote server's address; or command + args for one that runs here (like npx -y @scope/server, uvx, docker). env_keys: names of keys or tokens it needs as environment variables (like NOTION_TOKEN); header_keys: headers it needs (like Authorization, with bearer: true to send "Bearer <key>"); oauth_client_id: for servers that refuse automatic client registration (Google Workspace especially), the ID of a pre-registered OAuth client with the right scopes and redirect http://localhost:41999/oauth/callback. For an app from the library, this is asked in chat when needed; access_token is the alternative for Google Workspace when the user has a temporary bearer token instead of a browser sign-in. Never ask for a key in your reply or put one in the call: this tool asks ${userName} for each in the chat input, and keeps it safely. It always asks them before connecting, shows the exact command or address, tests the server, and opens a browser sign-in when the server needs one. import_from: "gg" or "claude-desktop" lists the servers saved in GG Coder or Claude Desktop (leave name out); with name, it copies that one.`,
       parameters: z.object({
         app: z.string().max(32).optional(),
         name: z.string().max(32).optional(), url: z.string().max(500).optional(), command: z.string().max(200).optional(), args: z.array(z.string().max(500)).max(30).optional(),
         env_keys: z.array(z.string().max(60)).max(8).optional(), header_keys: z.array(z.string().max(60)).max(4).optional(), bearer: z.boolean().optional(),
         oauth_client_id: z.string().max(500).optional(),
+        access_token: z.string().max(2000).optional(),
         import_from: z.enum(['gg', 'claude-desktop']).optional(),
       }),
       timeoutMs: 6 * 60_000, executionMode: 'sequential',
-      execute: async ({ app, name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, oauth_client_id: oauthClientId, import_from: from }, ctx) => {
+      execute: async ({ app, name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, oauth_client_id: oauthClientId, access_token: accessToken, import_from: from }, ctx) => {
         const secretEnv = {}, secretHeaders = {}, argKeys = [], oauthKeys = [];
         let oauth = oauthClientId ? { clientId: oauthClientId } : null;
         if (app) {
@@ -316,7 +317,10 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
           if (!e) throw new Error(`I don't know an app called ${app}. Call connection_catalog to see the library.`);
           if (!name) name = e.id;
           if (!url && !command) { url = e.url; command = e.command; args = [...(e.args ?? [])]; }
-          if (e.keys?.length) {
+          if (accessToken && e.tokenAuth) {
+            // A temporary bearer token instead of the browser flow (Google Workspace: expires in about an hour).
+            secretHeaders.Authorization = /^bearer\s/i.test(accessToken) ? accessToken : `Bearer ${accessToken}`;
+          } else if (e.keys?.length) {
             for (const k of e.keys) {
               if (k.kind === 'arg') argKeys.push({ field: k.field, label: k.label });
               else if (k.kind === 'oauth') oauthKeys.push({ label: k.label, placeholder: k.placeholder });

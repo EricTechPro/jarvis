@@ -3016,8 +3016,9 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (typeof m.id === 'string') {
       // A catalog card in the Connections tab. A click is the consent; safety.mjs still screens the server.
       const values = m.values && typeof m.values === 'object' ? m.values : {};
+      const opts = { method: m.method === 'token' ? 'token' : 'browser' };
       const go = m.type === 'panel_conn_reconnect' ? connectors.reconnect : connectors.connect;
-      go.call(connectors, m.id.slice(0, 40), values)
+      go.call(connectors, m.id.slice(0, 40), values, opts)
         .then((r) => { agentStale = true; say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. Its tools are ready to use now.`); menu(); })
         .catch((e) => { logLine('connector_panel', { id: m.id, error: String(e?.message ?? e).slice(0, 200) }); panelNote(e.message ?? String(e), true); menu(); });
     }
