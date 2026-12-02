@@ -120,7 +120,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
 {
   // An old Google connection saved without a client ID lists tools but every call fails. It shows as needing
   // a key, Reconnect replaces it, and once a client ID is known it is reused and repairs old entries silently.
-  const driveMcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager });
+  const driveMcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager, hasToken: async () => true });
   await driveMcp.add({ name: 'googledrive', url: 'https://drivemcp.googleapis.com/mcp/v1' });
   const c = createConnectors({ mcp: driveMcp, log: () => {} });
   assert.equal(c.status().find((e) => e.id === 'googledrive').state, 'needs-key');
@@ -132,6 +132,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   await shared.repair();
   assert.equal(driveMcp.entry('googledrive').oauth.clientId, 'shared-client.apps.googleusercontent.com', 'repair adds the saved client id');
   assert.ok(driveMcp.entry('googledrive').url.endsWith('/mcp/v1self'), 'repair moves to the self-mode endpoint');
+  assert.equal(driveMcp.entry('googledrive').auth, 'oauth', 'repair marks the connection as OAuth so a missing token is detected');
   assert.equal(shared.status().find((e) => e.id === 'googledrive').state, 'connected');
 
   await driveMcp.remove('googledrive');
@@ -158,6 +159,22 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.equal(opened.length, 1, 'the browser was opened for sign-in');
   assert.equal(r.entry.id, 'notion');
   console.log('connectors sign-in ok');
+}
+{
+  // Google-style server: tools/list works without a token, so tool count alone must NOT mean "connected".
+  let has = false, opened = 0;
+  const authMcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager, hasToken: async () => has });
+  await authMcp.add({ name: 'gdocs', url: 'https://docsmcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'id.apps.googleusercontent.com' } });
+  const row = () => authMcp.status().find((s) => s.name === 'gdocs');
+  assert.equal(row().toolCount, 1, 'tools can be listed without authorization');
+  assert.equal(row().state, 'needs-login', 'but the connection is not authorized yet');
+  assert.match(authMcp.liveText(), /gdocs: needs sign-in/);
+  has = true; // simulate a successful browser sign-in storing a token
+  await authMcp.login('gdocs', () => opened++, { force: true });
+  assert.equal(opened, 1, 'the browser was opened');
+  assert.equal(row().state, 'connected', 'now it is really connected');
+  await authMcp.remove('gdocs');
+  console.log('mcp authorization state ok');
 }
 {
   // Safety and the actions switch still apply to a catalog click.
@@ -246,7 +263,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
 
   // Every tool on every connected server (not just Drive) must survive gg-agent's validation + execution path.
   const servers = mcp.status().filter((s) => s.state === 'connected').map((s) => s.name);
-  assert.ok(servers.length >= 5, `several servers connected: ${servers.join(', ')}`);
+  assert.ok(servers.length >= 3, `several servers connected: ${servers.join(', ')}`);
   const seen = new Set();
   for (const t of arr) {
     assert.ok(!seen.has(t.name), `unique name ${t.name}`); seen.add(t.name);

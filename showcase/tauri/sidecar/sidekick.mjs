@@ -2662,7 +2662,7 @@ async function onMenu(id, via) {
     const [, what, name] = id.split(':');
     if (!mcp.has(name)) return;
     const done = what === 'remove' ? mcp.remove(name).then(() => panelNote(`Removed ${name}.`))
-      : what === 'login' ? (say(`Opening ${name}'s sign-in in your browser.`, 'happy'), mcp.login(name, (u) => openUrl(u)).then(() => say(`${name} is connected.`, 'happy')))
+      : what === 'login' ? (say(`Opening ${name}'s sign-in in your browser.`, 'happy'), mcp.login(name, (u) => openUrl(u), { force: true }).then(() => say(`${name} is connected.`, 'happy')))
         : mcp.setEnabled(name, what === 'on');
     panel();
     await done.catch((e) => { logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) }); if (what === 'login') say(`${name}'s sign-in didn't finish: ${e.message}`, 'concerned'); else panelNote(`${name}: ${e.message}`, true); });

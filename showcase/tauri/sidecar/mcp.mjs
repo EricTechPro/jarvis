@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { getAppPaths } from '@kenkaiiii/gg-core';
 import { BLOCK, MCP_NAME, checkMcpServer } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
 
@@ -40,13 +41,25 @@ export function toConfig(name, e = {}) {
 export const whereOf = (e) => (e.url ? e.url : [e.command, ...(e.args ?? [])].join(' '));
 
 // manager: gg's MCPClientManager (a fake in tests). secrets: { get, set, delete } from secrets.mjs.
-export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {} } = {}) {
+export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, hasToken: hasTokenOpt = null } = {}) {
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey }
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager());
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
   const write = (j) => writeJson(file, j, { backup: true });
   const secretName = (server, key) => `mcp-${createHash('sha256').update(`${server}\0${key}`).digest('hex').slice(0, 16)}`;
+  // gg stores MCP OAuth tokens in ~/.gg/mcp-auth.json. Several servers (Google among them) list their tools
+  // even without a valid token, so "tools listed" is NOT proof of authorization: check the token store too.
+  const authFile = () => { try { return getAppPaths().mcpAuthFile; } catch { return path.join(os.homedir(), '.gg', 'mcp-auth.json'); } };
+  const authAll = () => { try { return JSON.parse(readFileSync(authFile(), 'utf8')); } catch { return { servers: {} }; } };
+  async function hasToken(name) { return hasTokenOpt ? !!(await hasTokenOpt(name)) : !!authAll().servers?.[name]?.tokens?.access_token; }
+  async function clearToken(name) {
+    const j = authAll();
+    if (!j.servers?.[name]) return false;
+    delete j.servers[name];
+    writeJson(authFile(), j);
+    return true;
+  }
 
   // The entry with its kept secrets filled in; `missing` names the ones the store doesn't have.
   async function resolved(name, entry) {
@@ -67,7 +80,10 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const { cfg, missing } = await resolved(name, entry);
     if (missing.length) { live.set(name, { ok: false, tools: [], needsKey: missing, error: `needs ${missing.join(', ')}` }); return live.get(name); }
     const [r] = await m.connectAllDetailed([cfg]);
-    live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: r?.error ?? null, requiresAuth: !!r?.requiresAuth });
+    // An OAuth server that allows anonymous tools/list still needs a browser sign-in before calls work.
+    const needsAuth = entry.auth === 'oauth' && !(await hasToken(name));
+    live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: r?.error ?? null,
+      requiresAuth: !!r?.requiresAuth || needsAuth });
     log('mcp_connect', { name, ok: !!r?.ok, tools: r?.toolCount ?? 0, error: r?.error ? String(r.error).slice(0, 160) : null });
     return live.get(name);
   }
@@ -90,12 +106,15 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
 
   /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret. */
-  async function add({ name, command, args = [], url, oauth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, transport }) {
+  async function add({ name, command, args = [], url, oauth = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, transport }) {
     const v = checkMcpServer({ name, command, args, url });
     if (v.level === BLOCK) throw new Error(v.reason);
     const entry = { ...(url ? { url, ...(transport ? { type: transport } : {}) } : { command, args: args.map(String) }), enabled: true };
     // A pre-registered OAuth client id (public, not a secret) lets servers that refuse dynamic registration work.
     if (oauth?.clientId) entry.oauth = { clientId: String(oauth.clientId).slice(0, 500) };
+    // Remember how this connection authenticates: a remote OAuth server can list tools without a token, and that
+    // must not be reported as "connected".
+    if (auth) entry.auth = auth;
     const e = { ...env }, h = { ...headers };
     for (const [k, val] of Object.entries(secretEnv)) { await secrets.set(secretName(name, `env:${k}`), String(val)); e[k] = SECRET_MARK; }
     for (const [k, val] of Object.entries(secretHeaders)) { await secrets.set(secretName(name, `headers:${k}`), String(val)); h[k] = SECRET_MARK; }
@@ -138,11 +157,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return connect(name, e);
   }
 
-  /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again. */
-  async function login(name, onUrl) {
+  /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again.
+   *  force: drop saved tokens first, so an old/stale record can't make gg skip the browser and silently reuse it. */
+  async function login(name, onUrl, { force = false } = {}) {
     const e = read().mcpServers[name];
     if (!e) throw new Error(`No connection called ${name}.`);
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
+    if (force) await clearToken(name);
     const { cfg } = await resolved(name, e);
     const r = await (await getManager()).login(cfg, onUrl);
     if (!r.ok) throw new Error(r.error || 'Sign-in didn\'t finish.');
@@ -153,7 +174,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   function status() {
     return Object.entries(read().mcpServers).map(([name, e]) => {
       const l = live.get(name), on = e.enabled !== false;
-      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.ok ? 'connected' : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : 'error';
+      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : l.ok ? 'connected' : 'error';
       return { name, remote: !!e.url, where: whereOf(e), enabled: on, state, toolCount: l?.ok ? l.tools.length : 0, error: l && !l.ok ? l.error : null };
     });
   }
@@ -204,6 +225,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   return { ready, probe, add, patch, remove, setEnabled, login, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name],
     entry: (name) => read().mcpServers[name] ?? null,
+    hasToken, clearToken,
     dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
 
@@ -310,10 +332,11 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
       timeoutMs: 6 * 60_000, executionMode: 'sequential',
       execute: async ({ app, name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, oauth_client_id: oauthClientId, access_token: accessToken, import_from: from }, ctx) => {
         const secretEnv = {}, secretHeaders = {}, argKeys = [], oauthKeys = [];
-        let oauth = oauthClientId ? { clientId: oauthClientId } : null;
+        let oauth = oauthClientId ? { clientId: oauthClientId } : null, appEntry = null;
         if (app) {
           if (!catalog) throw new Error('The connection library is not available right now. Give a url or command instead.');
           const e = catalog.get(app);
+          appEntry = e;
           if (!e) throw new Error(`I don't know an app called ${app}. Call connection_catalog to see the library.`);
           if (!name) name = e.id;
           if (!url && !command) { url = e.url; command = e.command; args = [...(e.args ?? [])]; }
@@ -368,9 +391,10 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
             : ' Check the server\'s docs and try again.';
           throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved.${hint}`);
         }
-        let r = await mcp.add({ name, command, args, url, oauth, secretEnv, secretHeaders });
-        if (r?.requiresAuth) {
-          r = await mcp.login(name, (u) => openUrl(u)).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can sign in on the Abilities page's Connections tab.`); });
+        let r = await mcp.add({ name, command, args, url, oauth, auth: appEntry?.auth ?? null, secretEnv, secretHeaders });
+        const wantsBrowser = !!appEntry && appEntry.auth === 'oauth' && !accessToken;
+        if (wantsBrowser || r?.requiresAuth) {
+          r = await mcp.login(name, (u) => openUrl(u), { force: wantsBrowser }).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can use “Authorize” on the Abilities page's Connections tab.`); });
         }
         if (!r?.ok) throw new Error(`${name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
         return `Connected ${name}: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}. Use connection_tools to see them. It shows on the Abilities page's Connections tab.`;

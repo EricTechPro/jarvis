@@ -90,8 +90,12 @@ the client ID, then complete the flow in your browser — recommended) and **Acc
 token, e.g. from `gcloud auth print-access-token`; it expires after about an hour). The form also has a **Create
 OAuth client** link that opens Google's Personal mode setup pre-filled for a Desktop app marked as an AI agent.
 Every connected remote app has an **Authorize** button in the Connections list, so you can sign in again at any time
-to refresh an expired token or grant new scopes; a server that needs sign-in shows **Sign in** instead. The access
-token is stored in the OS key store, never in `mcp.json`, and repairs never overwrite a token-auth connection.
+to refresh an expired token or grant new scopes; a server that needs sign-in shows **Sign in** instead. Pressing it
+clears gg's saved OAuth record first, so a stale token cannot silently skip the browser and leave a connection that
+looks fine but fails on every call. Google can list its tools without a token, so Jarvis now checks the token store
+and shows **Needs sign-in** until the browser flow has actually completed — tool count alone is never reported as
+"connected". A fresh OAuth connection from the panel or chat always opens the browser. The access token is stored in
+the OS key store, never in `mcp.json`, and repairs never overwrite a token-auth connection.
 
 **GitHub** does not support DCR either and each host must register its own OAuth App. Its catalog card therefore
 asks for a **personal access token** instead: create a fine-grained token at `github.com/settings/personal-access-

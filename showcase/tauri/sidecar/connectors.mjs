@@ -237,11 +237,14 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
         : (e.keys?.length ? ` ${e.name} needs its own token for sign-in; the Docs link says how to create one.` : ` ${e.name} needs an OAuth app registered with the service; see its Docs link.`)) : ' Check its docs and try again.';
       throw new Error(`Couldn't reach ${e.name}: ${probe.error ?? 'no answer'}. Nothing was saved.${hint}`);
     }
-    let r = await mcp.add(cfg);
-    if (r?.requiresAuth) {
-      log('connector_login', { id: e.id });
-      r = await mcp.login(e.id, (u) => openUrl(u)).catch((err) => {
-        throw new Error(`${e.name} is saved, but the browser sign-in didn't finish (${err.message}). Use “Sign in” on its row in Connections.`);
+    let r = await mcp.add({ ...cfg, auth: opts.method === 'token' ? 'token' : e.auth });
+    // A remote OAuth server can list tools without a token. Open the browser unless we're sure a valid token
+    // is stored; force it so a stale gg record can't silently skip the flow and leave a broken "connected" app.
+    const browser = e.auth === 'oauth' && opts.method !== 'token';
+    if (browser && (r?.requiresAuth || !mcp.hasToken || !(await mcp.hasToken(e.id)))) {
+      log('connector_login', { id: e.id, force: true });
+      r = await mcp.login(e.id, (u) => openUrl(u), { force: true }).catch((err) => {
+        throw new Error(`${e.name} is saved, but the browser sign-in didn't finish (${err.message}). Use “Authorize” on its row in Connections.`);
       });
     }
     if (!r?.ok) throw new Error(`${e.name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
@@ -257,8 +260,8 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
       if (!id) continue;
       const saved = mcp.entry?.(e.id);
       if (saved?.headers?.Authorization) continue; // token-auth connection: leave it alone
-      if (saved?.oauth?.clientId === id && saved.url === e.url) continue;
-      await mcp.patch?.(e.id, { ...(e.url ? { url: e.url } : {}), oauth: { clientId: id } });
+      if (saved?.oauth?.clientId === id && saved.url === e.url && saved.auth === e.auth) continue;
+      await mcp.patch?.(e.id, { ...(e.url ? { url: e.url } : {}), oauth: { clientId: id }, auth: e.auth });
       log('connector_repair', { id: e.id });
     }
   };
