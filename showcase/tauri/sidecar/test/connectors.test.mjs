@@ -217,6 +217,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.ok(tool, `tool named ${name}`);
   assert.match(tool.description, /github: ping.*instead of local files or commands/, 'description tells the model to use it');
   assert.deepEqual(tool.rawInputSchema, { type: 'object' }, 'JSON schema reaches the provider');
+  assert.deepEqual(tool.parameters.parse({ q: 'x' }), { q: 'x' }, 'gg-agent can validate call arguments');
   assert.deepEqual(await tool.execute({ q: 'x' }), { ok: true, args: { q: 'x' } });
   const second = await direct.refresh(arr);
   assert.equal(second.changed, false, 'an unchanged connection set does not churn the tool list');
