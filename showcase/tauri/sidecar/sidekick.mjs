@@ -66,6 +66,7 @@ import { detailsText, explain } from './errors.mjs';
 import { aboutJarvis } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
+import { createConnectors } from './connectors.mjs';
 import { createLiveBrain } from './livebrain.mjs';
 import { guardTools } from './loopguard.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
@@ -725,11 +726,17 @@ const agents = createAgents({
   },
 });
 tools.push(...agents.tools);
-// Connections (mcp.mjs): apps and services through their MCP servers, added only by asking Jarvis. Connected the
-// first time one is needed (or a moment after launch, when some are saved).
+// Connections (mcp.mjs): apps and services through their MCP servers, added by asking Jarvis or from the panel's
+// Connections tab. Connected the first time one is needed (or a moment after launch, when some are saved).
 const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
+// The app library (connectors.mjs): a curated, Composio-like directory of official MCP servers. Clicking one in
+// the panel uses the same safety checks and secret store as asking in chat.
+const connectors = createConnectors({
+  mcp, allowActions: () => !!config.allowActions, openUrl: (u) => openUrl(u),
+  log: (kind, data) => logLine(kind, data),
+});
 tools.push(...createMcpTools({
-  mcp, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openUrl(u),
+  mcp, catalog: connectors, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openUrl(u),
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
 }));
@@ -2331,6 +2338,8 @@ function panelState() {
     facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text })),
     jobs: listJobs().map(jobRow),
     connections: mcp.status(),
+    // The app library shown in the Connections tab: each entry with its state, but no keys or tokens.
+    connectorCatalog: connectors.status(),
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description, readonly: !!k.readonly })), learnSkills: config.learnSkills !== false,
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
@@ -2986,6 +2995,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
+  } else if (m.type === 'panel_conn_connect' || m.type === 'panel_conn_reconnect') {
+    if (typeof m.id === 'string') {
+      // A catalog card in the Connections tab. A click is the consent; safety.mjs still screens the server.
+      const values = m.values && typeof m.values === 'object' ? m.values : {};
+      const go = m.type === 'panel_conn_reconnect' ? connectors.reconnect : connectors.connect;
+      go.call(connectors, m.id.slice(0, 40), values)
+        .then((r) => { say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. It's on the Connections tab.`); menu(); })
+        .catch((e) => { logLine('connector_panel', { id: m.id, error: String(e?.message ?? e).slice(0, 200) }); panelNote(e.message ?? String(e), true); menu(); });
+    }
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {

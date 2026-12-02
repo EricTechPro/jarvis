@@ -1,0 +1,226 @@
+// A small app directory, in the spirit of Composio's connector library: a curated list of services with their
+// official MCP servers, so connecting one is a click in the panel (or "connect my <app>" in chat) instead of
+// hunting for a URL, command and key names. Nothing here runs on its own: every server is checked by safety.mjs
+// (checkMcpServer), probed, then saved by mcp.mjs with its keys in the secret store, never in mcp.json.
+//
+// Entries are plain data. To add one, append to CATALOG below; see docs/MCP_CONNECTORS.md.
+import { BLOCK, checkMcpServer } from './safety.mjs';
+
+// kind: 'env' (environment variable), 'header' (HTTP header), 'arg' (a {PLACEHOLDER} in args) or 'oauth'
+// (a pre-registered OAuth client id, saved in the connection's `oauth` block, NOT a secret).
+// `into` is the actual env name / header name / placeholder; `field` is the form field id sent by the panel.
+const K = (field, label, kind, into = field, extra = {}) => ({ field, label, kind, into, ...extra });
+// gg's MCP client registers OAuth clients dynamically by default. Servers whose auth server refuses DCR
+// (Google Workspace, Slack, Figma, …) work when a client id is supplied: its redirect URI is fixed at
+// http://localhost:41999/oauth/callback, so that exact URI must be registered with the provider.
+export const OAUTH_REDIRECT = 'http://localhost:41999/oauth/callback';
+const OAUTH_ID = (required = false, hint = '') => K('clientId', 'OAuth client ID', 'oauth', 'clientId', {
+  required,
+  placeholder: hint || `Client ID registered with redirect ${OAUTH_REDIRECT}`,
+});
+
+export const CATEGORIES = ['Engineering', 'Planning', 'Communication', 'Productivity', 'Design', 'Data', 'Dev tools', 'AI', 'Business', 'Local'];
+
+/**
+ * id is also the connection name, so keep it short (MCP_NAME: letters, digits, - and _).
+ * url = a remote (Streamable HTTP) server. command + args = a server started on this computer.
+ * auth: 'oauth' (browser sign-in), 'key' (paste a token), 'none' (open).
+ */
+export const CATALOG = Object.freeze([
+  // ---------- remote, sign in with the service's own account ----------
+  // GitHub's auth server has no dynamic client registration, so a Jarvis-style client can't do its browser
+  // sign-in: GitHub's own docs require each host to register an OAuth App. A personal access token in the
+  // Authorization header is the supported way for a general MCP client. See docs/MCP_CONNECTORS.md.
+  { id: 'github', name: 'GitHub', mark: 'GH', category: 'Engineering', blurb: 'Repositories, issues, pull requests, code search and Actions.', auth: 'key', url: 'https://api.githubcopilot.com/mcp/', transport: 'http', docs: 'https://github.com/github/github-mcp-server#using-a-github-pat', tags: ['code', 'repos', 'prs'], popular: true,
+    keys: [K('Authorization', 'Personal access token', 'header', 'Authorization', { bearer: true, placeholder: 'Fine-grained token from github.com/settings/personal-access-tokens' })] },
+  { id: 'notion', name: 'Notion', mark: 'N', category: 'Productivity', blurb: 'Search your workspace; read, create and edit pages and databases.', auth: 'oauth', url: 'https://mcp.notion.com/mcp', transport: 'http', docs: 'https://developers.notion.com/docs/get-started-with-mcp', tags: ['notes', 'wiki', 'docs'], popular: true, keys: [OAUTH_ID()] },
+  { id: 'linear', name: 'Linear', mark: 'L', category: 'Planning', blurb: 'Find and update issues, projects, cycles and comments.', auth: 'oauth', url: 'https://mcp.linear.app/mcp', transport: 'http', docs: 'https://linear.app/docs/mcp', tags: ['issues', 'projects'], popular: true, keys: [OAUTH_ID()] },
+  { id: 'slack', name: 'Slack', mark: 'S', category: 'Communication', blurb: 'Search channels and messages, read canvases and work with files.', auth: 'oauth', url: 'https://mcp.slack.com/mcp', transport: 'http', docs: 'https://docs.slack.dev/mcp/', tags: ['chat', 'messages'], popular: true, keys: [OAUTH_ID()], note: 'Slack does not support automatic registration: a published or internal Slack app must be registered, and an admin may need to approve it.' },
+  { id: 'sentry', name: 'Sentry', mark: 'SE', category: 'Engineering', blurb: 'Search errors, read performance data and triage issues.', auth: 'oauth', url: 'https://mcp.sentry.dev/mcp', transport: 'http', docs: 'https://docs.sentry.io/product/sentry-mcp/', tags: ['errors', 'monitoring'], popular: true, keys: [OAUTH_ID()] },
+  { id: 'atlassian', name: 'Atlassian', mark: 'A', category: 'Planning', blurb: 'Jira, Confluence, Bitbucket and Compass in one connection.', auth: 'oauth', url: 'https://mcp.atlassian.com/v2/mcp', transport: 'http', docs: 'https://github.com/atlassian/atlassian-mcp-server', tags: ['jira', 'confluence'], keys: [OAUTH_ID()] },
+  { id: 'asana', name: 'Asana', mark: 'AS', category: 'Planning', blurb: 'Work with tasks, projects and the Asana Work Graph.', auth: 'oauth', url: 'https://mcp.asana.com/v2/mcp', transport: 'http', docs: 'https://developers.asana.com/docs/asana-mcp', tags: ['tasks', 'projects'], keys: [OAUTH_ID()] },
+  { id: 'stripe', name: 'Stripe', mark: 'ST', category: 'Business', blurb: 'Payments, customers and subscriptions, plus Stripe docs.', auth: 'oauth', url: 'https://mcp.stripe.com', transport: 'http', docs: 'https://docs.stripe.com/mcp', tags: ['payments', 'billing'], keys: [OAUTH_ID()] },
+  { id: 'supabase', name: 'Supabase', mark: 'SB', category: 'Data', blurb: 'Explore databases, run queries and manage a Supabase project.', auth: 'oauth', url: 'https://mcp.supabase.com/mcp', transport: 'http', docs: 'https://supabase.com/docs/guides/getting-started/mcp', tags: ['database', 'postgres'], keys: [OAUTH_ID()] },
+  { id: 'figma', name: 'Figma', mark: 'F', category: 'Design', blurb: 'Read design context from files and turn UI into editable layers.', auth: 'oauth', url: 'https://mcp.figma.com/mcp', transport: 'http', docs: 'https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/', tags: ['design', 'ui'], keys: [OAUTH_ID()], note: 'Figma only allows approved MCP clients; if sign-in is refused, use Composio instead.' },
+  { id: 'box', name: 'Box', mark: 'B', category: 'Productivity', blurb: 'Search and work with files stored in Box.', auth: 'oauth', url: 'https://mcp.box.com', transport: 'http', docs: 'https://developer.box.com/guides/mcp-server/', tags: ['files', 'storage'], keys: [OAUTH_ID()] },
+  { id: 'cloudflare', name: 'Cloudflare', mark: 'CF', category: 'Dev tools', blurb: 'Workers, R2, DNS and the rest of the Cloudflare API.', auth: 'oauth', url: 'https://mcp.cloudflare.com/mcp', transport: 'http', docs: 'https://developers.cloudflare.com/ai-gateway/mcp-server/', tags: ['workers', 'dns'], keys: [OAUTH_ID()] },
+  { id: 'huggingface', name: 'Hugging Face', mark: 'HF', category: 'AI', blurb: 'Models, datasets and spaces from your Hugging Face account.', auth: 'oauth', url: 'https://huggingface.co/mcp', transport: 'http', docs: 'https://huggingface.co/docs/mcp', tags: ['models', 'datasets'], keys: [OAUTH_ID()] },
+  // Google Workspace MCP servers deliberately do not support dynamic registration. Google's own docs require an
+  // "AI-powered agent" OAuth client of type Desktop app (PKCE, no secret) with the redirect below and the
+  // product's scopes enabled. See docs/MCP_CONNECTORS.md for the exact console steps.
+  { id: 'googledrive', name: 'Google Drive', mark: 'GD', category: 'Productivity', blurb: 'Search Drive, read files and inspect metadata and permissions.', auth: 'oauth', url: 'https://drivemcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/drive/api/guides/configure-mcp-server', tags: ['files', 'google'], popular: true,
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')],
+    note: 'Google needs a Desktop-app OAuth client marked “Use this client for an AI-powered agent”, with drive.readonly and drive.file scopes, and the Jarvis redirect URI registered.' },
+  { id: 'gmail', name: 'Gmail', mark: 'GM', category: 'Productivity', blurb: 'Read, search and send mail from your Gmail account.', auth: 'oauth', url: 'https://gmailmcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/guides/configure-mcp-servers', tags: ['mail', 'google'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')] },
+  { id: 'gdocs', name: 'Google Docs', mark: 'DO', category: 'Productivity', blurb: 'Read and edit documents in Google Docs.', auth: 'oauth', url: 'https://docsmcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/docs/api/guides/configure-mcp-server', tags: ['docs', 'google'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')] },
+  { id: 'gsheets', name: 'Google Sheets', mark: 'SH', category: 'Productivity', blurb: 'Read and work with spreadsheets in Google Sheets.', auth: 'oauth', url: 'https://sheetsmcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/guides/configure-mcp-servers', tags: ['sheets', 'google'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')] },
+  { id: 'gcalendar', name: 'Google Calendar', mark: 'CA', category: 'Productivity', blurb: 'Read and manage events on your Google Calendar.', auth: 'oauth', url: 'https://calendarmcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server', tags: ['calendar', 'google'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')] },
+  { id: 'gslides', name: 'Google Slides', mark: 'SL', category: 'Productivity', blurb: 'Read presentations and slides, and apply batch edits.', auth: 'oauth', url: 'https://slidesmcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/slides/api/guides/configure-mcp-server', tags: ['slides', 'presentations', 'google'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')] },
+  { id: 'gchat', name: 'Google Chat', mark: 'GC', category: 'Communication', blurb: 'Search spaces and messages, list members and send messages.', auth: 'oauth', url: 'https://chatmcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/chat/api/guides/configure-mcp-server', tags: ['chat', 'messages', 'google'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')],
+    note: 'Reading works with the OAuth client; sending needs a Google Chat app configured in the same Cloud project.' },
+  { id: 'gtasks', name: 'Google Tasks', mark: 'TK', category: 'Productivity', blurb: 'List, create and update tasks and task lists.', auth: 'oauth', url: 'https://tasksmcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/tasks/guides/configure-mcp-server', tags: ['tasks', 'reminders', 'google'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')],
+    note: 'Enable tasksmcp.googleapis.com in your Google Cloud project (no separate Tasks API needed).' },
+  { id: 'gpeople', name: 'Google People', mark: 'P', category: 'Productivity', blurb: 'Your profile, personal contacts and the Workspace directory.', auth: 'oauth', url: 'https://people.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/people/v1/configure-mcp-server', tags: ['contacts', 'directory', 'google'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')],
+    note: 'People serves MCP directly on people.googleapis.com; directory search needs a Workspace account.' },
+  // Developer Preview: they only work after enrolling in the Google Workspace Developer Preview Program.
+  { id: 'gclassroom', name: 'Google Classroom', mark: 'CL', category: 'Productivity', blurb: 'Courses, coursework and students in Google Classroom.', auth: 'oauth', url: 'https://classroommcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/classroom/guides/mcp/configure-mcp-server', tags: ['classroom', 'courses', 'google', 'preview'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')],
+    note: 'Developer Preview: join the Google Workspace Developer Preview Program and enable the Classroom MCP service first.' },
+  { id: 'guniversal', name: 'Google Universal Search', mark: 'US', category: 'Productivity', blurb: 'Search across Gmail, Drive and other Workspace data in one place.', auth: 'oauth', url: 'https://workspacemcp.googleapis.com/mcp/v1', transport: 'http', docs: 'https://developers.google.com/workspace/guides/universal-search-mcp', tags: ['search', 'workspace', 'google', 'preview'],
+    keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')],
+    note: 'Developer Preview: join the Google Workspace Developer Preview Program and enable the Universal Search MCP service first.' },
+  // Composio runs OAuth itself for 1500+ apps, behind one consumer key: a way out for servers that only allow
+  // allow-listed clients (Slack, Figma) or need a confidential OAuth client Jarvis can't hold.
+  { id: 'composio', name: 'Composio', mark: 'CO', category: 'Dev tools', blurb: 'Managed OAuth for 1500+ apps through one connection; connect apps from chat.', auth: 'key', url: 'https://connect.composio.dev/mcp', transport: 'http', docs: 'https://docs.composio.dev/docs/composio-connect', tags: ['oauth', 'apps', 'managed'], popular: true,
+    keys: [K('x-consumer-api-key', 'Composio consumer key', 'header', 'x-consumer-api-key', { placeholder: 'From your Composio Connect settings' })],
+    note: 'Connect individual apps afterwards with the COMPOSIO_MANAGE_CONNECTIONS tool; Jarvis can search and call their tools.' },
+  // ---------- remote, no key needed ----------
+  { id: 'deepwiki', name: 'DeepWiki', mark: 'DW', category: 'AI', blurb: 'Ask questions about public code repositories.', auth: 'none', url: 'https://mcp.deepwiki.com/mcp', transport: 'http', docs: 'https://docs.devin.ai/work-with-devin/deepwiki-mcp', tags: ['code', 'docs'] },
+  { id: 'context7', name: 'Context7', mark: 'C7', category: 'Dev tools', blurb: 'Up-to-date, version-specific documentation for libraries.', auth: 'key', url: 'https://mcp.context7.com/mcp', transport: 'http', docs: 'https://github.com/upstash/context7', tags: ['docs', 'libraries'], popular: true,
+    keys: [K('Authorization', 'API key (optional)', 'header', 'Authorization', { bearer: true, required: false, placeholder: 'Leave empty for the free anonymous tier' })] },
+  // ---------- local servers, started on this computer (need Allow File Edits & Commands) ----------
+  { id: 'filesystem', name: 'Filesystem', mark: 'FS', category: 'Local', blurb: 'Read and write files in a folder you choose.', auth: 'key', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '{{PATH}}'], docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem', tags: ['files'], popular: true,
+    keys: [K('PATH', 'Folder it may access', 'arg', 'PATH', { placeholder: 'C:\\Users\\you\\Documents' })] },
+  { id: 'memory', name: 'Memory', mark: 'M', category: 'Local', blurb: 'A knowledge graph that persists between conversations.', auth: 'none', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'], docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory', tags: ['memory', 'notes'] },
+  { id: 'gitlocal', name: 'Git (local)', mark: 'G', category: 'Local', blurb: 'Read, search and work with a Git repository on this computer.', auth: 'key', command: 'uvx', args: ['mcp-server-git', '--repository', '{{PATH}}'], docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/git', tags: ['git', 'code'],
+    keys: [K('PATH', 'Path to the repository', 'arg', 'PATH', { placeholder: 'C:\\Users\\you\\Projects\\my-repo' })] },
+  { id: 'sequentialthinking', name: 'Sequential thinking', mark: 'ST', category: 'Local', blurb: 'Structured, step-by-step reasoning for hard problems.', auth: 'none', command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequentialthinking'], docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking', tags: ['reasoning'] },
+  { id: 'fetch', name: 'Fetch', mark: 'W', category: 'Local', blurb: 'Fetch a web page and turn it into text that reads well.', auth: 'none', command: 'uvx', args: ['mcp-server-fetch'], docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/fetch', tags: ['web', 'reading'] },
+  { id: 'time', name: 'Time', mark: 'T', category: 'Local', blurb: 'Current time and time-zone conversion.', auth: 'none', command: 'uvx', args: ['mcp-server-time'], docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/time', tags: ['time'] },
+  { id: 'everything', name: 'Everything', mark: 'E', category: 'Local', blurb: 'Reference server with tools, prompts and resources: good for testing.', auth: 'none', command: 'npx', args: ['-y', '@modelcontextprotocol/server-everything'], docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/everything', tags: ['test', 'reference'] },
+  { id: 'playwright', name: 'Playwright', mark: 'PW', category: 'Dev tools', blurb: 'Browser automation: open pages, click, fill and screenshot.', auth: 'none', command: 'npx', args: ['-y', '@playwright/mcp@latest'], docs: 'https://github.com/microsoft/playwright-mcp', tags: ['browser', 'testing'] },
+  { id: 'bravesearch', name: 'Brave Search', mark: 'BR', category: 'Dev tools', blurb: 'Web and local search through Brave’s Search API.', auth: 'key', command: 'npx', args: ['-y', '@brave/brave-search-mcp-server'], docs: 'https://github.com/brave/brave-search-mcp-server', tags: ['search', 'web'],
+    keys: [K('BRAVE_API_KEY', 'Brave Search API key', 'env', 'BRAVE_API_KEY', { placeholder: 'Get one at brave.com/search/api' })] },
+  { id: 'githublocal', name: 'GitHub (local)', mark: 'GH', category: 'Local', blurb: 'The GitHub server run on this computer with your own token.', auth: 'key', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], docs: 'https://github.com/modelcontextprotocol/servers-archived/tree/main/src/github', tags: ['git', 'code'],
+    keys: [K('GITHUB_PERSONAL_ACCESS_TOKEN', 'Personal access token', 'env', 'GITHUB_PERSONAL_ACCESS_TOKEN')] },
+  { id: 'postgres', name: 'PostgreSQL', mark: 'PG', category: 'Data', blurb: 'Read-only SQL against a PostgreSQL database.', auth: 'key', command: 'npx', args: ['-y', '@modelcontextprotocol/server-postgres', '{{URL}}'], docs: 'https://github.com/modelcontextprotocol/servers-archived/tree/main/src/postgres', tags: ['sql', 'database'],
+    keys: [K('URL', 'Connection address', 'arg', 'URL', { placeholder: 'postgresql://user:password@localhost:5432/db' })] },
+]);
+
+const publicKey = (k) => ({ field: k.field, label: k.label, kind: k.kind, required: k.required !== false, placeholder: k.placeholder ?? '', bearer: !!k.bearer });
+/** The shape sent to the panel: no secrets, only what's needed to draw a card. */
+export function publicEntry(e, s = {}) {
+  return { id: e.id, name: e.name, mark: e.mark, category: e.category, blurb: e.blurb, auth: e.auth, local: !e.url,
+    // The address/command are public metadata (no tokens); chat's add_connection uses them when given an app id.
+    url: e.url, command: e.command, args: e.args ? [...e.args] : undefined, transport: e.transport,
+    where: e.url ?? [e.command, ...(e.args ?? [])].join(' '), docs: e.docs, keys: (e.keys ?? []).map(publicKey), popular: !!e.popular, note: e.note ?? null,
+    state: s.state ?? (s.installed ? 'idle' : 'new'), installed: !!s.installed, toolCount: s.toolCount ?? 0, error: s.error ?? null };
+}
+
+export function get(id) { return CATALOG.find((e) => e.id === id) ?? null; }
+export function categories() { return [...CATEGORIES]; }
+
+/** Search by name, id, category or tag. `popular: true` narrows to the shortlist. */
+export function list({ q = '', category = '', popular = false, limit = 200 } = {}) {
+  const words = String(q).toLowerCase().trim().split(/\s+/).filter(Boolean);
+  return CATALOG.filter((e) => {
+    if (popular && !e.popular) return false;
+    if (category && category !== 'All' && category !== 'Popular' && e.category !== category) return false;
+    if (category === 'Popular' && !e.popular) return false;
+    if (!words.length) return true;
+    const hay = `${e.name} ${e.id} ${e.category} ${e.blurb} ${(e.tags ?? []).join(' ')}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  }).slice(0, Math.max(1, Math.min(500, limit | 0 || 200)));
+}
+
+/** The values from a panel form, trimmed and bounded: secrets are still only put in mcp.add's secret fields. */
+function cleanValues(values) {
+  const out = {};
+  for (const [k, v] of Object.entries(values ?? {})) {
+    if (typeof v !== 'string' && typeof v !== 'number') continue;
+    const s = String(v).trim();
+    if (s) out[k.slice(0, 60)] = s.slice(0, 2000);
+  }
+  return out;
+}
+
+/** Build mcp.add's argument object from a catalog entry, filling {PLACEHOLDER}s in args. */
+export function configFor(entry, values = {}) {
+  const e = typeof entry === 'string' ? get(entry) : entry;
+  if (!e) throw new Error(`That app isn't in the catalog.`);
+  const v = cleanValues(values);
+  const cfg = { name: e.id };
+  if (e.url) { cfg.url = e.url; if (e.transport) cfg.transport = e.transport; }
+  else {
+    cfg.command = e.command;
+    cfg.args = (e.args ?? []).map((a) => String(a).replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, f) => v[f] ?? ''));
+  }
+  const secretEnv = {}, secretHeaders = {};
+  let oauth = null;
+  for (const k of e.keys ?? []) {
+    const val = v[k.field] ?? '';
+    if (!val) { if (k.required !== false) throw new Error(`${e.name} needs ${k.label}.`); continue; }
+    if (k.kind === 'header') secretHeaders[k.into] = k.bearer && !/^bearer\s/i.test(val) ? `Bearer ${val}` : val;
+    else if (k.kind === 'env') secretEnv[k.into] = val;
+    // A pre-registered client id is public configuration, not a secret: gg's MCP client passes it to the OAuth
+    // provider instead of trying dynamic client registration.
+    else if (k.kind === 'oauth') oauth = { clientId: val };
+    // 'arg' placeholders were filled above; the value is not kept as a secret (it's a path or an address in args).
+  }
+  return { ...cfg, ...(oauth ? { oauth } : {}), secretEnv, secretHeaders };
+}
+
+/**
+ * mcp: the existing connection manager. connect() probes first, saves only on success, then opens a browser
+ * sign-in when the server asks for OAuth. A click in the panel is the consent; safety still blocks bad servers
+ * and command servers are gated by Allow File Edits & Commands, just as they are in chat.
+ */
+export function createConnectors({ mcp, checkServer = checkMcpServer, allowActions = () => true, openUrl = () => {}, log = () => {} } = {}) {
+  const status = () => {
+    const saved = new Map(mcp.status().map((s) => [s.name, s]));
+    return CATALOG.map((e) => {
+      const s = saved.get(e.id);
+      // A connection saved before its provider needed an OAuth client id can list tools but every call fails.
+      // Show it as needing that id, so the panel offers Reconnect instead of silently failing on each tool.
+      const entry = s ? mcp.entry?.(e.id) : null;
+      const missingClient = !!entry && !entry.oauth?.clientId && (e.keys ?? []).some((k) => k.kind === 'oauth' && k.required !== false);
+      return publicEntry(e, s ? {
+        installed: true, state: missingClient ? 'needs-key' : s.state,
+        toolCount: missingClient ? 0 : s.toolCount, error: missingClient ? 'needs OAuth client ID' : s.error,
+      } : {});
+    });
+  };
+  const connect = async (id, values = {}) => {
+    const e = get(String(id ?? '').slice(0, 40));
+    if (!e) throw new Error(`I don't know an app called ${String(id ?? '')}.`);
+    if (mcp.has(e.id)) throw new Error(`${e.name} is already connected. Use its row below to change it.`);
+    const cfg = configFor(e, values);
+    const v = checkServer({ name: cfg.name, url: cfg.url, command: cfg.command, args: cfg.args });
+    if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
+    if (!cfg.url && !allowActions()) throw new Error(`${e.name} runs as a command on this computer. Turn on “Allow File Edits & Commands” on the General page, or connect a remote service instead.`);
+    const probe = await mcp.probe({ name: cfg.name, command: cfg.command, args: cfg.args, url: cfg.url, oauth: cfg.oauth, env: cfg.secretEnv, headers: cfg.secretHeaders });
+    if (!probe.ok && !probe.requiresAuth) {
+      const dcr = /dynamic client registration/i.test(String(probe.error ?? ''));
+      const wants = (e.keys ?? []).find((k) => k.kind === 'oauth');
+      const hint = dcr ? (wants
+        ? ` ${e.name} doesn't allow automatic app registration: create an OAuth client for it (see the Docs link and the field hint), then paste its client ID here.`
+        : (e.keys?.length ? ` ${e.name} needs its own token for sign-in; the Docs link says how to create one.` : ` ${e.name} needs an OAuth app registered with the service; see its Docs link.`)) : ' Check its docs and try again.';
+      throw new Error(`Couldn't reach ${e.name}: ${probe.error ?? 'no answer'}. Nothing was saved.${hint}`);
+    }
+    let r = await mcp.add(cfg);
+    if (r?.requiresAuth) {
+      log('connector_login', { id: e.id });
+      r = await mcp.login(e.id, (u) => openUrl(u)).catch((err) => {
+        throw new Error(`${e.name} is saved, but the browser sign-in didn't finish (${err.message}). Use “Sign in” on its row in Connections.`);
+      });
+    }
+    if (!r?.ok) throw new Error(`${e.name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
+    log('connector_connect', { id: e.id, tools: r.tools?.length ?? 0 });
+    return { ...r, entry: publicEntry(e, { installed: true, state: 'connected', toolCount: r.tools?.length ?? 0 }) };
+  };
+  /** Replace a saved connection that stopped working (typically: no OAuth client id), then connect afresh. */
+  const reconnect = async (id, values = {}) => {
+    if (mcp.has(String(id))) await mcp.remove(String(id));
+    return connect(id, values);
+  };
+  return { list: (o) => list(o).map((e) => publicEntry(e)), get: (id) => publicEntry(get(id) ?? {}), categories, status, connect, reconnect,
+    redirectUrl: OAUTH_REDIRECT, configFor: (id, v) => configFor(get(id), v) };
+}

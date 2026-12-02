@@ -1,0 +1,161 @@
+# Connections: an app library for MCP servers
+
+Jarvis could already use MCP servers, but adding one meant knowing its address, command and key names, or asking
+Jarvis to go and find them. The app library keeps a curated list of services with their **official** MCP servers so
+connecting one is a click — in the panel or in a sentence.
+
+## Use it
+
+### In the panel
+
+1. Open the panel → **Abilities** → **Connections**.
+2. Press **Browse app library**.
+3. Search (for example “issues”, “files”, “docs”) or pick a category / **Popular**.
+4. On a card, press **Connect**:
+   - **Browser sign-in** (OAuth): Jarvis saves the server and opens your browser to sign in. If the service refuses
+     automatic client registration, the card asks for an **OAuth client ID** first (see below).
+   - **Needs a key**: a small form asks for a token, path or client ID. Tokens/paths go straight into the secret
+     store (Keychain on macOS, keyring on Linux, Windows key store); a client ID is public configuration and is
+     stored in the connection entry, never in chat.
+   - **No key needed**: it connects straight away.
+   - **Docs** opens the service's own MCP documentation.
+5. The service appears in the connected list below, where you can switch it off, sign in again or remove it
+   (removing also deletes its saved tokens). A connection saved before it needed a client ID shows *Needs a key
+   (OAuth client ID)*; press **Reconnect** on its card to replace it.
+
+Local servers (`npx`, `uvx`) run a program on your computer, so they need **Allow File Edits & Commands** on the
+General page. Remote servers only need an https address and work with that setting off.
+
+### OAuth that refuses dynamic registration
+
+Jarvis's MCP client can register an OAuth client automatically (DCR). Many providers do not allow that. For those,
+the catalog accepts a **pre-registered OAuth client ID**: the client is created in the provider's console, and
+Jarvis uses it with PKCE (no client secret needed) at this fixed redirect URI:
+
+```
+http://localhost:41999/oauth/callback
+```
+
+Every OAuth card has an optional client ID field. Fill it when sign-in fails with “Incompatible auth server:
+does not support dynamic client registration”. Google Workspace entries require it.
+
+**Google Drive / Gmail / Docs / Sheets / Calendar (official docs):**
+
+1. In Google Cloud, use **Personal mode onboarding** (`Google Auth Platform → Get started` / personal setup) or
+   create the project manually. Enable the relevant APIs and MCP services (`drivemcp.googleapis.com`, etc.).
+2. Create an OAuth client of type **Desktop app** (desktop/mobile flows use PKCE, so no client secret is needed).
+3. Add `http://localhost:41999/oauth/callback` as an authorized redirect URI.
+4. Tick **Use this client for an AI-powered agent** (Google rejects MCP calls from clients not marked agentic).
+5. On the consent screen, enable the product's scopes. For Drive: `googleapis.com/auth/drive.readonly` and
+   `googleapis.com/auth/drive.file`. For the other Workspace products, see their “Configure … MCP server” guides.
+6. Copy the **Client ID** into the card's *OAuth client ID* field and press Connect; finish the browser sign-in.
+
+**One client for the whole suite.** The same agentic Desktop-app client ID works for every card below: enable the
+MCP services and APIs you need once, add all their scopes to the consent screen, then paste that one client ID into
+each card. Jarvis remembers it per connection.
+
+| Card | Official endpoint | MCP service to enable |
+|---|---|---|
+| Google Drive | `https://drivemcp.googleapis.com/mcp/v1` | `drivemcp.googleapis.com` |
+| Gmail | `https://gmailmcp.googleapis.com/mcp/v1` | `gmailmcp.googleapis.com` |
+| Google Docs | `https://docsmcp.googleapis.com/mcp/v1` | `docsmcp.googleapis.com` |
+| Google Sheets | `https://sheetsmcp.googleapis.com/mcp/v1` | `sheetsmcp.googleapis.com` |
+| Google Slides | `https://slidesmcp.googleapis.com/mcp/v1` | `slidesmcp.googleapis.com` |
+| Google Calendar | `https://calendarmcp.googleapis.com/mcp/v1` | `calendarmcp.googleapis.com` |
+| Google Chat | `https://chatmcp.googleapis.com/mcp/v1` | `chatmcp.googleapis.com` |
+| Google Tasks | `https://tasksmcp.googleapis.com/mcp/v1` | `tasksmcp.googleapis.com` |
+| Google People | `https://people.googleapis.com/mcp/v1` | `people.googleapis.com` |
+| Google Classroom | `https://classroommcp.googleapis.com/mcp/v1` | Developer Preview only |
+| Google Universal Search | `https://workspacemcp.googleapis.com/mcp/v1` | Developer Preview only |
+
+All nine generally available servers are listed in `developers.google.com/workspace/guides/mcp-server-tools`, which
+also documents the scopes per product (for example Drive: `drive.readonly` + `drive.file`; Gmail: `gmail.readonly`,
+`gmail.compose`, `gmail.modify`, plus `gmail.settings.basic` for `create_filter`; Calendar: `calendar.calendarlist.
+readonly`, `calendar.events.freebusy`, `calendar.events.readonly`, `calendar.events`). Classroom and Universal Search
+need enrollment in the Google Workspace Developer Preview Program; their cards say so.
+
+Notes: Chat write actions (`send_message`) also need a configured Google Chat app in the Cloud project. Tasks only
+needs `tasksmcp.googleapis.com`, not a separate Tasks API. People has no self-mode endpoint. If Jarvis is asked to do
+a sensitive action, Google's approval flow (`/mcp/v1` form elicitation) may limit what can be confirmed from the
+chat; read and search tools work normally.
+
+Sources: `developers.google.com/workspace/guides/configure-mcp-servers`,
+`developers.google.com/workspace/guides/mcp-server-tools`, and each product's “Configure … MCP server” guide linked
+from the card's **Docs** button.
+
+**GitHub** does not support DCR either and each host must register its own OAuth App. Its catalog card therefore
+asks for a **personal access token** instead: create a fine-grained token at `github.com/settings/personal-access-
+tokens`, grant only the permissions you want, and paste it. It is stored in the OS key store and sent as
+`Authorization: Bearer …`.
+
+**Slack and Figma** only allow approved/registered MCP clients; a client ID may not be enough. Their cards say so,
+and **Composio** below is the reliable route for them.
+
+### Composio (managed OAuth)
+
+The catalog has a **Composio** connection using the official generic endpoint `https://connect.composio.dev/mcp`
+with an `x-consumer-api-key` header. One connection handles OAuth for 1500+ apps:
+
+1. Get a consumer key from your Composio Connect settings and put it in the card.
+2. Ask Jarvis to `COMPOSIO_MANAGE_CONNECTIONS` to connect the apps you want, then use `COMPOSIO_SEARCH_TOOLS` and
+   `COMPOSIO_MULTI_EXECUTE_TOOL` (or just ask in plain language).
+
+Docs: `docs.composio.dev/docs/composio-connect`.
+
+### In conversation
+
+- “what can you connect to?” → `connection_catalog` lists the library, with an `id` for each app.
+- “connect my Linear”, “hook up Notion”, “add Context7” → `add_connection` with `app: linear` fills in the official
+  server, asks before connecting, asks for keys in the chat input (masked), tests the server and opens a browser
+  sign-in when needed. For Google and other DCR-less servers it asks for the OAuth client ID in the open, or you
+  can pass `oauth_client_id` directly.
+- `add_connection` still accepts a hand-written `url` / `command` + `args`, and
+  `import_from: 'gg' | 'claude-desktop'` copies servers already saved in GG Coder or Claude Desktop.
+
+Both routes end in `~/Jarvis/Data/mcp.json` (Claude Desktop's `{ "mcpServers": {} }` shape), with tokens replaced
+by `@jarvis-secret` markers. The tool set stays fixed: `connection_tools` lists a server's tools and
+`use_connection` calls one; read-only tools run straight away, the rest ask first.
+
+## Safety
+
+Nothing in the library bypasses the checks that already existed:
+
+- `checkMcpServer` (`safety.mjs`) screens every entry before it is saved: https URLs only (plain http only on this
+  computer), no passwords in addresses, no shells, inline code or shell symbols in commands.
+- Every server is **probed** first; if it doesn't answer, nothing is written.
+- OAuth still uses the browser flow, now with a pre-registered client ID where needed; a failed sign-in leaves a
+  “Sign in” / “Reconnect” row so you can retry from the panel.
+- Tool calls are screened by `checkMcpCall`; write-style tools ask for permission per call.
+- The panel never receives tokens: the sidecar sends only names, addresses, categories, states and public config.
+
+## Add or change a catalog entry
+
+Entries live in `showcase/tauri/sidecar/connectors.mjs` in `CATALOG`. Each one is plain data:
+
+```js
+{
+  id: 'github', name: 'GitHub', mark: 'GH', category: 'Engineering',
+  blurb: 'Repositories, issues…', auth: 'oauth',  // 'oauth' | 'key' | 'none'
+  url: 'https://api.githubcopilot.com/mcp/', transport: 'http',
+  // or: command: 'npx', args: ['-y', '@scope/server', '{{PATH}}'],
+  keys: [K('clientId', 'OAuth client ID', 'oauth', 'clientId', { required: true })],
+  docs: 'https://github.com/github/github-mcp-server', tags: ['code'], popular: true,
+  note: 'Shown on the card when there is a manual step.',
+}
+```
+
+A key is `K(field, label, kind, into, extra)`:
+
+- `kind: 'env'` → secret store, passed as an environment variable.
+- `kind: 'header'` → secret store, sent as an HTTP header; `bearer: true` adds `Bearer `.
+- `kind: 'arg'` → replaces `{{INTO}}` in `args` (a path/address; an argument in `mcp.json`, not a secret).
+- `kind: 'oauth'` → a pre-registered client ID saved in the entry's `oauth` block (public, not a secret).
+- `required: false` makes the field optional (Context7's anonymous tier; optional OAuth IDs for DCR-capable servers).
+
+`OAUTH_REDIRECT` is the fixed callback URI the client uses; a provider's registered client must include it. Then run
+`npm test` in `showcase/tauri/sidecar`. `test/connectors.test.mjs` checks ids, transports, placeholders, optional
+keys, OAuth client IDs, reconnect, safety, sign-in and chat tools; `test/connectorpanel.test.mjs` drives the real
+panel DOM. A new entry appears in the panel automatically: the sidecar sends the whole catalog in the panel state.
+
+Prefer a service's own hosted server over a package you have to run, and link its own docs. Endpoints and auth
+rules change: update the entry from the official docs rather than teaching the model a workaround.

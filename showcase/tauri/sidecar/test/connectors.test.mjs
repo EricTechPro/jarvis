@@ -1,0 +1,192 @@
+// The app library: a curated catalog of MCP servers, one-click connect from the panel, and the chat tools that
+// use it. Fakes only: no network, no real keys, no browser. Run with npm test.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-connectors-test-'));
+process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.JARVIS_DATA_DIR;
+process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
+
+const { CATALOG, CATEGORIES, OAUTH_REDIRECT, categories, configFor, createConnectors, get, list, publicEntry } = await import('../connectors.mjs');
+const { createMcp, createMcpTools } = await import('../mcp.mjs');
+const { MCP_NAME, checkMcpCall } = await import('../safety.mjs');
+const { DIR, flushWrites } = await import('../store.mjs');
+
+// ---------- the catalog itself ----------
+{
+  assert.ok(CATALOG.length >= 20, 'a whole series of servers');
+  const ids = new Set();
+  for (const e of CATALOG) {
+    assert.ok(MCP_NAME.test(e.id), `valid id: ${e.id}`);
+    assert.ok(!ids.has(e.id), `unique id: ${e.id}`); ids.add(e.id);
+    assert.ok(!!e.url !== !!e.command, `one transport: ${e.id}`);
+    if (e.command) assert.ok(e.args?.length, `args: ${e.id}`);
+    assert.ok(['oauth', 'key', 'none'].includes(e.auth), `auth: ${e.id}`);
+    assert.ok(e.docs?.startsWith('https://'), `docs: ${e.id}`);
+    const keys = new Set();
+    for (const k of e.keys ?? []) {
+      assert.ok(!keys.has(k.field), `unique key field: ${e.id}/${k.field}`); keys.add(k.field);
+      if (k.kind === 'arg') assert.ok((e.args ?? []).some((a) => a.includes(`{{${k.into}}}`)), `placeholder exists: ${e.id}/${k.into}`);
+    }
+  }
+  assert.deepEqual(categories(), CATEGORIES);
+  assert.ok(get('github')?.popular && get('notion')?.name === 'Notion');
+  assert.equal(get('nope'), null);
+  assert.ok(list({ q: 'issues' }).some((e) => e.id === 'linear'));
+  assert.ok(list({ category: 'Local' }).every((e) => !e.url));
+  assert.ok(list({ popular: true }).every((e) => e.popular));
+  assert.ok(list({ q: 'zzzz-not-an-app' }).length === 0);
+  assert.ok(publicEntry(get('github'), { installed: true, state: 'connected', toolCount: 3 }).installed);
+  assert.ok(!JSON.stringify(publicEntry(get('context7'))).includes('secret'), 'no secrets in panel data');
+  console.log('connectors catalog ok');
+}
+
+// ---------- building an mcp.add config from a card ----------
+{
+  // GitHub's sign-in server has no dynamic client registration: the card asks for a PAT as a bearer header.
+  assert.equal(get('github').auth, 'key');
+  assert.deepEqual(configFor('github', { Authorization: 'ghp_secret' }).secretHeaders, { Authorization: 'Bearer ghp_secret' });
+  assert.throws(() => configFor('github', {}), /needs Personal access token/);
+  const gh = configFor('github', { Authorization: 'ghp_secret' });
+  assert.equal(gh.url, 'https://api.githubcopilot.com/mcp/');
+  assert.equal(gh.transport, 'http');
+
+  const anon = configFor('context7', { Authorization: '' });
+  assert.deepEqual(anon.secretHeaders, {}, 'an optional key left empty is skipped');
+  const keyed = configFor('context7', { Authorization: 'c7-secret' });
+  assert.deepEqual(keyed.secretHeaders, { Authorization: 'Bearer c7-secret' }, 'a token goes in as a bearer header');
+  const withBearer = configFor('context7', { Authorization: 'Bearer c7-secret' });
+  assert.equal(withBearer.secretHeaders.Authorization, 'Bearer c7-secret', 'no double Bearer');
+
+  const fsCfg = configFor('filesystem', { PATH: ' C:\\Users\\me\\Docs ' });
+  assert.deepEqual(fsCfg.args, ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\Users\\me\\Docs']);
+  const env = configFor('bravesearch', { BRAVE_API_KEY: 'brave-secret' });
+  assert.deepEqual(env.secretEnv, { BRAVE_API_KEY: 'brave-secret' });
+  assert.throws(() => configFor('filesystem', {}), /needs Folder it may access/);
+  assert.throws(() => configFor('nope', {}), /isn't in the catalog/);
+
+  // Google's OAuth client id is public config, not a secret: gg uses it instead of dynamic registration.
+  assert.equal(OAUTH_REDIRECT, 'http://localhost:41999/oauth/callback');
+  const drive = configFor('googledrive', { clientId: 'client-123.apps.googleusercontent.com' });
+  assert.deepEqual(drive.oauth, { clientId: 'client-123.apps.googleusercontent.com' });
+  assert.deepEqual(drive.secretHeaders, {});
+  assert.deepEqual(configFor('composio', { 'x-consumer-api-key': 'consumer-secret' }).secretHeaders, { 'x-consumer-api-key': 'consumer-secret' });
+  assert.throws(() => configFor('googledrive', {}), /needs OAuth client ID/);
+  // The whole Google Workspace suite, from the official "Supported products" list (9 GA + 2 preview).
+  const GOOGLE = ['googledrive', 'gmail', 'gdocs', 'gsheets', 'gslides', 'gcalendar', 'gchat', 'gtasks', 'gpeople', 'gclassroom', 'guniversal'];
+  for (const id of GOOGLE) {
+    const e = get(id);
+    assert.ok(e?.url?.startsWith('https://') && e.url.endsWith('/mcp/v1'), `${id}: official /mcp/v1 endpoint`);
+    assert.ok(e.keys.some((k) => k.kind === 'oauth' && k.required), `${id} needs a client id`);
+    assert.match(e.docs, /developers\.google\.com/, `${id}: official docs`);
+    assert.ok(e.tags.includes('google'), `${id}: findable as Google`);
+  }
+  assert.ok(list({ q: 'google' }).length >= GOOGLE.length, 'all Google servers turn up in search');
+  assert.ok(list({ category: 'Communication' }).some((e) => e.id === 'gchat'), 'Chat is in Communication');
+  console.log('connectors config ok');
+}
+
+// ---------- connect from the panel, through the real mcp manager with a fake client ----------
+const kept = new Map();
+const secrets = { get: async (k) => kept.get(k) ?? null, set: async (k, v) => { kept.set(k, v); }, delete: async (k) => { kept.delete(k); } };
+let authNeeded = false, probed = [], opened = [];
+const manager = {
+  connectAllDetailed: async (cfgs) => cfgs.map((c) => ({ ok: !authNeeded, requiresAuth: authNeeded, tools: [{ name: `mcp__${c.name}__ping`, description: 'ping', rawInputSchema: { type: 'object' } }] })),
+  probe: async (cfg) => { probed.push(cfg); return { ok: true, toolCount: 2 }; },
+  disconnect: async () => {},
+  login: async (cfg, onUrl) => { onUrl('https://example.com/signin'); authNeeded = false; return { ok: true }; },
+  dispose: async () => {},
+};
+const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager });
+
+{
+  const c = createConnectors({ mcp, log: () => {} });
+  const r = await c.connect('github', { Authorization: 'ghp_test' });
+  assert.equal(r.entry.name, 'GitHub');
+  assert.deepEqual(probed.at(-1).headers, { Authorization: 'Bearer ghp_test' }, 'the token is sent as a bearer header, never written to mcp.json');
+  assert.equal(r.tools.length, 1);
+  assert.equal(probed.at(-1).url, 'https://api.githubcopilot.com/mcp/');
+  await flushWrites();
+  const savedFile = fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8');
+  assert.ok(JSON.parse(savedFile).mcpServers.github, 'saved to mcp.json');
+  assert.ok(!savedFile.includes('ghp_test'), 'no token in mcp.json');
+  assert.equal(c.status().find((e) => e.id === 'github').state, 'connected');
+  assert.equal(c.status().find((e) => e.id === 'notion').state, 'new');
+  await assert.rejects(c.connect('github', {}), /already connected/);
+  console.log('connectors connect ok');
+}
+{
+  // An old Google connection saved without a client ID lists tools but every call fails. It shows as needing
+  // a key, and Reconnect replaces it with one that carries the pre-registered client id.
+  const driveMcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager });
+  await driveMcp.add({ name: 'googledrive', url: 'https://drivemcp.googleapis.com/mcp/v1' });
+  const c = createConnectors({ mcp: driveMcp, log: () => {} });
+  assert.equal(c.status().find((e) => e.id === 'googledrive').state, 'needs-key');
+  assert.equal(c.status().find((e) => e.id === 'googledrive').error, 'needs OAuth client ID');
+  const r = await c.reconnect('googledrive', { clientId: 'client-new.apps.googleusercontent.com' });
+  assert.equal(r.entry.state, 'connected');
+  assert.equal(driveMcp.entry('googledrive').oauth.clientId, 'client-new.apps.googleusercontent.com');
+  assert.deepEqual(probed.at(-1).oauth, { clientId: 'client-new.apps.googleusercontent.com' }, 'the client id reaches the MCP client');
+  assert.equal(c.status().find((e) => e.id === 'googledrive').state, 'connected');
+  await driveMcp.remove('googledrive'); // same mcp.json as `mcp`; leave it clean for the chat tests
+  console.log('connectors oauth client id ok');
+}
+{
+  // OAuth: a successful sign-in reconnects, and the browser link goes through the injected opener.
+  authNeeded = true; opened = [];
+  const c = createConnectors({ mcp, openUrl: (u) => opened.push(u), log: () => {} });
+  const r = await c.connect('notion', {});
+  assert.equal(opened.length, 1, 'the browser was opened for sign-in');
+  assert.equal(r.entry.id, 'notion');
+  console.log('connectors sign-in ok');
+}
+{
+  // Safety and the actions switch still apply to a catalog click.
+  await assert.rejects(createConnectors({ mcp, checkServer: () => ({ level: 'block', reason: 'nope' }) }).connect('memory', {}), /Blocked for safety: nope/);
+  await assert.rejects(createConnectors({ mcp, allowActions: () => false }).connect('filesystem', { PATH: TMP }), /Allow File Edits & Commands/);
+  const deadMcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager: { ...manager, probe: async () => ({ ok: false, error: 'not answering' }) } });
+  const down = createConnectors({ mcp: deadMcp, log: () => {} });
+  await assert.rejects(down.connect('memory', {}), /Couldn't reach Memory[\s\S]*Nothing was saved/);
+  assert.equal(deadMcp.has('memory'), false, 'nothing saved when the probe fails');
+  console.log('connectors safety ok');
+}
+
+// ---------- chat tools: browse the library, then connect by app id ----------
+{
+  const c = createConnectors({ mcp, log: () => {} });
+  let asked = [], answers = ['yes'];
+  const ask = async (o) => { asked.push(o); return answers.shift() ?? null; };
+  const T = Object.fromEntries(createMcpTools({ mcp, catalog: c, ask, isYes: (v) => /^yes/i.test(v ?? ''), userName: 'Ken', checkCall: checkMcpCall }).map((t) => [t.name, t]));
+
+  const found = await T.connection_catalog.execute({ query: 'search', category: 'Dev tools' });
+  assert.match(found, /bravesearch|context7|playwright/);
+  assert.match(found, /information about the apps/);
+  assert.match(await T.connection_catalog.execute({ query: 'nothing-matches' }), /Nothing in the library matches/);
+
+  answers = ['yes'];
+  const out = await T.add_connection.execute({ app: 'context7' });
+  assert.match(out, /^Connected context7:/);
+  assert.match(asked.at(-1).placeholder ?? '', /^Connect context7\?/);
+  assert.ok(mcp.has('context7'));
+
+  // In chat the pre-registered client id can be given directly, so DCR-less servers work in one step.
+  asked = []; answers = ['yes'];
+  const driveOut = await T.add_connection.execute({ app: 'googledrive', oauth_client_id: 'chat-client.apps.googleusercontent.com' });
+  assert.match(driveOut, /^Connected googledrive:/);
+  assert.deepEqual(probed.at(-1).oauth, { clientId: 'chat-client.apps.googleusercontent.com' });
+  assert.equal(mcp.entry('googledrive').oauth.clientId, 'chat-client.apps.googleusercontent.com');
+
+  // A local app from the library asks for its path in chat and fills the {PLACEHOLDER} before connecting.
+  asked = []; answers = ['yes', TMP];
+  const local = await T.add_connection.execute({ app: 'filesystem' });
+  assert.match(local, /^Connected filesystem:/);
+  assert.equal(asked[1].mask, true, 'the path is asked in the masked input');
+  assert.ok(mcp.has('filesystem'));
+  await flushWrites();
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.filesystem.args, ['-y', '@modelcontextprotocol/server-filesystem', TMP]);
+  console.log('connectors chat tools ok');
+}
+console.log('connectors ok');
+process.exit(0);

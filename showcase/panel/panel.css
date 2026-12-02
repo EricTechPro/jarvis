@@ -376,3 +376,34 @@ html, body { height: 100%; background: transparent; }
 
 /* Arabic and Hebrew in a list (dir=auto on the text): the Arabic font first, for its own word spacing. */
 .item .text:dir(rtl) { font-family: "Jarvis Arabic RTL", var(--mono); }
+
+/* ---------- Connections: the app library ---------- */
+/* A scrollable strip of app cards; the connected list below keeps its room. */
+.catalog { display: grid; gap: var(--step); min-height: 0; max-height: 48vh; padding: 2px 0; overflow-y: auto; scrollbar-width: thin; }
+.catbar { display: flex; flex-wrap: wrap; gap: 6px; }
+.catbar .btn { padding: 4px 8px; font-size: var(--t-small); color: var(--ink-3); }
+.catbar .btn[aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.catgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; align-content: start; }
+.catcard {
+  display: grid; gap: 6px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+}
+.catcard.open { border-color: var(--accent); }
+.cattop { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.catmark {
+  flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 5px;
+  font: 700 var(--t-small)/1 var(--mono); letter-spacing: -0.03em; color: var(--accent-ink, var(--panel)); background: var(--accent);
+}
+.catname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.catcat { margin-inline-start: auto; color: var(--ink-3); white-space: nowrap; }
+.catblurb { margin: 0; font-size: var(--t-small); line-height: 1.4; color: var(--ink-2); text-wrap: pretty; }
+.catnote { margin: 0; font-size: var(--t-small); line-height: 1.4; color: var(--accent); text-wrap: pretty; }
+.catfoot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.catstate { color: var(--ink-3); margin-inline-end: auto; }
+.catfoot .link { padding: 0; }
+.catgrid .btn.primary { color: var(--accent-ink, var(--panel)); background: var(--accent); border-color: var(--accent); }
+.catkeys { display: grid; gap: 6px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.catfield { display: grid; gap: 4px; min-width: 0; font-size: var(--t-small); color: var(--ink-2); }
+.catfield small { color: var(--ink-3); }
+.catkeys .px.field { width: 100%; min-width: 0; }
+@media (max-width: 420px) { .catgrid { grid-template-columns: minmax(0, 1fr); } }

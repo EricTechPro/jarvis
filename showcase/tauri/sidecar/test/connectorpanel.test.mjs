@@ -1,0 +1,89 @@
+// The Connections tab's app library, with the real panel/index.html + panel.js in a linkedom DOM, in browser
+// preview mode (sample data): open the library, filter it, click a card with no keys, then one with a key form.
+// No browser, no network, no app. Run: npm test
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { parseHTML } from 'linkedom';
+
+const ROOT = new URL('../../../panel/', import.meta.url);
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const html = fs.readFileSync(new URL('index.html', ROOT), 'utf8').replace(/<script[\s\S]*?<\/script>/g, '');
+const w = parseHTML(html);
+const noop = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => 0 : k === 'then' ? undefined : noop), apply: () => noop, construct: () => noop });
+const sent = [];
+const capture = (...a) => { const s = a.map(String).join(' '); const m = s.match(/^\[preview\] would send (.*)$/); if (m) sent.push(JSON.parse(m[1])); };
+const page = {
+  matchMedia: () => ({ matches: true, addEventListener() {} }), innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, Jarvis: noop,
+  requestAnimationFrame: () => 0, cancelAnimationFrame() {}, performance, Date, Math, JSON, Promise, Map, Set, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams,
+  location: { search: '?tab=abilities' }, navigator: { platform: 'MacIntel', userAgent: 'Macintosh' },
+  console: { log: capture, info() {}, warn() {}, error() {}, debug() {} },
+  fetch: () => Promise.resolve({ json: () => ({ updates: [] }) }), CSS: { escape: (s) => String(s).replace(/["\\]/g, '\\$&') },
+  getComputedStyle: () => ({ rowGap: '0', getPropertyValue: () => '' }),
+  document: w.document,
+};
+for (const k of ['Event', 'CustomEvent', 'KeyboardEvent', 'MouseEvent', 'Node', 'HTMLElement']) if (k in w.window) page[k] = w.window[k];
+page.window = page; page.self = page;
+page.addEventListener = () => {}; page.removeEventListener = () => {};
+w.window.HTMLCanvasElement.prototype.getContext = () => noop;
+w.window.HTMLElement.prototype.focus = function () {};
+w.window.HTMLElement.prototype.getClientRects = () => [];
+w.window.HTMLElement.prototype.getBoundingClientRect = () => ({ top: 0, left: 0, width: 10, height: 10, right: 10, bottom: 10 });
+w.window.HTMLElement.prototype.animate = () => ({ finished: Promise.resolve(), cancel() {} });
+vm.runInContext(fs.readFileSync(new URL('panel.js', ROOT), 'utf8'), vm.createContext(page));
+await tick(20);
+
+const $ = (q) => w.document.querySelector(q);
+const $$ = (q) => [...w.document.querySelectorAll(q)];
+const click = async (q) => { const n = $(q); assert.ok(n, `found ${q}`); n.dispatchEvent(new page.Event('click')); await tick(20); };
+const type = async (q, value) => { const n = $(q); assert.ok(n, `found ${q}`); n.value = value; n.dispatchEvent(new page.Event('input')); await tick(20); };
+
+assert.ok($('[data-k="tab-connections"]'), 'the Abilities page is open');
+await click('[data-k="tab-connections"]');
+assert.ok(!$('.catcard'), 'the library starts closed');
+await click('[data-k="conn-browse"]');
+assert.ok($$('.catcard').length >= 7, 'the app cards are there');
+assert.ok($('[data-k="conn-context7"]'), 'a new app has a Connect card');
+assert.ok($$('.catbar .btn').length >= 4, 'category chips');
+
+// Search redraws just the library and keeps its input.
+await type('#conn-q', 'figma');
+assert.equal($$('.catcard').length, 1, 'search narrows the cards');
+assert.match($('.catcard').textContent, /Figma/);
+assert.equal($('#conn-q').value, 'figma', 'the search field keeps its value');
+
+// A card with no keys connects on one click.
+await click('[data-k="conn-figma"]');
+assert.ok(sent.some((m) => m.type === 'panel_conn_connect' && m.id === 'figma' && Object.keys(m.values).length === 0), 'one-click connect');
+
+// A card with a required field opens a key form, and sends the value when connected.
+await type('#conn-q', 'filesystem');
+await click('[data-k="conn-filesystem"]');
+const field = $('.catkeys input');
+assert.ok(field, 'the key form opened');
+field.value = 'C:\\Users\\me\\Docs';
+field.dispatchEvent(new page.Event('input'));
+await tick(10);
+await click('[data-k="conngo-filesystem"]');
+const call = sent.filter((m) => m.type === 'panel_conn_connect' && m.id === 'filesystem').at(-1);
+assert.deepEqual(call, { type: 'panel_conn_connect', id: 'filesystem', values: { PATH: 'C:\\Users\\me\\Docs' } }, 'the key goes back in the message');
+
+// A connection saved without its OAuth client id offers Reconnect, with a plain-text client id field.
+await type('#conn-q', 'googledrive');
+await click('[data-k="conn-googledrive"]');
+const clientField = $('.catkeys input');
+assert.ok(clientField, 'the OAuth client id form opened');
+assert.equal(clientField.type, 'text', 'a client id is public config, not masked like a token');
+clientField.value = 'client-456.apps.googleusercontent.com';
+clientField.dispatchEvent(new page.Event('input'));
+await tick(10);
+await click('[data-k="conngo-googledrive"]');
+assert.deepEqual(sent.filter((m) => m.type === 'panel_conn_reconnect').at(-1),
+  { type: 'panel_conn_reconnect', id: 'googledrive', values: { clientId: 'client-456.apps.googleusercontent.com' } }, 'reconnect sends the client id');
+
+// The Docs link uses the checked open_link path, not an arbitrary navigation.
+await type('#conn-q', 'context7');
+await click('[data-k="doc-context7"]');
+assert.ok(sent.some((m) => m.type === 'open_link' && /context7/.test(m.url)), 'docs open through open_link');
+console.log('connectorpanel: library, search and connect ok');
+process.exit(0); // the Home page's clock would keep the process running
