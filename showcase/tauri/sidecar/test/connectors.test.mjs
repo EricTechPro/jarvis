@@ -217,14 +217,27 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.ok(tool, `tool named ${name}`);
   assert.match(tool.description, /github: ping.*instead of local files or commands/, 'description tells the model to use it');
   assert.deepEqual(tool.rawInputSchema, { type: 'object' }, 'JSON schema reaches the provider');
-  assert.deepEqual(tool.parameters.parse({ q: 'x' }), { q: 'x' }, 'gg-agent can validate call arguments');
-  assert.deepEqual(await tool.execute({ q: 'x' }), { ok: true, args: { q: 'x' } });
+
+  // Every tool on every connected server (not just Drive) must survive gg-agent's validation + execution path.
+  const servers = mcp.status().filter((s) => s.state === 'connected').map((s) => s.name);
+  assert.ok(servers.length >= 5, `several servers connected: ${servers.join(', ')}`);
+  const seen = new Set();
+  for (const t of arr) {
+    assert.ok(!seen.has(t.name), `unique name ${t.name}`); seen.add(t.name);
+    assert.match(t.name, /^[A-Za-z0-9_-]+$/, `${t.name}: provider-safe tool name`);
+    assert.ok(t.parameters && typeof t.parameters.parse === 'function', `${t.name}: zod parameters present`);
+    assert.deepEqual(t.parameters.parse({ q: 'x' }), { q: 'x' }, `${t.name}: gg-agent validates arguments`);
+    assert.ok(t.rawInputSchema && typeof t.rawInputSchema === 'object', `${t.name}: JSON schema reaches the provider`);
+    assert.deepEqual(await t.execute({ q: 'x' }), { ok: true, args: { q: 'x' } }, `${t.name}: executes without a parse error`);
+  }
+  for (const s of servers) assert.ok(arr.some((t) => t.name.startsWith(`mcp_${s}_`)), `${s}: tools published`);
   const second = await direct.refresh(arr);
   assert.equal(second.changed, false, 'an unchanged connection set does not churn the tool list');
   assert.equal(arr.filter((t) => t.name.startsWith('mcp_')).length, first.count, 'refresh replaces, never duplicates');
   direct.clear(arr);
   assert.ok(!arr.some((t) => t.name.startsWith('mcp_')), 'clear removes them again');
-  assert.match(mcp.liveText(), /ready as mcp_/, 'the live state names the tools the model can call');
+  const live = mcp.liveText();
+  for (const s of servers) assert.ok(live.includes(`- ${s}: connected`) && live.includes(`mcp_${s}_`), `${s}: live state names its tools`);
   console.log('direct mcp tools ok');
 }
 console.log('connectors ok');
