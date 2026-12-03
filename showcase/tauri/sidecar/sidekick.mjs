@@ -2704,7 +2704,10 @@ async function onMenu(id, via) {
     await done.catch((e) => {
       logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) });
       const msg = String(e?.message ?? e);
-      if (what === 'login' && /client secret|invalid_client/i.test(msg)) {
+      if (what === 'login' && /403|forbidden/i.test(msg)) {
+        panelNote(`${name}: Google nega l'accesso (403). In Google Cloud abilita il servizio MCP del prodotto e spunta “Use this client for an AI-powered agent” sull'OAuth client.`, true);
+        say(`${name} is blocked by Google: check the MCP service and the agentic OAuth client flag.`, 'concerned');
+      } else if (what === 'login' && /client secret|invalid_client/i.test(msg)) {
         panelNote(`${name}: Client ID e client secret non corrispondono. Ricopiali dallo stesso client in Google Cloud (pulsanti Client ID e Client secret).`, true);
         say(`${name}'s sign-in didn't finish: the client ID and secret don't match.`, 'concerned');
       } else if (what === 'login') say(`${name}'s sign-in didn't finish: ${msg}`, 'concerned');
