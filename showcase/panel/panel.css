@@ -382,6 +382,14 @@ html, body { height: 100%; background: transparent; }
 .note.bad { color: var(--danger); }
 .note[hidden] { display: none; }
 
+/* The connection setup strip: outside the paged list, so its inputs and buttons are never clipped. */
+.connsetup { flex: none; max-height: 42vh; overflow-y: auto; padding: 10px 0; border-top: 1px solid var(--line); }
+.connsetup[hidden] { display: none; }
+.setuphead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.setuphead > span { min-width: 0; font: 700 var(--t-body)/1.3 var(--mono); }
+.connsetup .catkeys { border-top: 0; padding-top: 0; }
+.connsetup .catfield { max-width: 42em; }
+
 @media (prefers-reduced-motion: reduce) {
   .frame.opening, .frame.shutting, .pane.enter > *, .pane.enter .list > li, .navi.ping, .list > li.leaving, .note, .arm[aria-pressed="true"] > .yes { animation: none; }
   .navi, .arm > span, .tab, .ibtn, .ibtn > span { transition: none; }

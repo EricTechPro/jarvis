@@ -969,10 +969,9 @@
         x.error ? el('div', { className: 'acct-error', textContent: x.error, title: x.error }) : null,
         el('div', { className: 'acct-actions' },
           entry ? btn(open ? 'Close setup' : x.state === 'connected' ? 'Reauthorize' : 'Setup', () => {
-            ui.conn.setupFor = open ? null : x.name; ui.conn.setupValues = {}; render(`setup:${x.name}`);
+            ui.conn.setupFor = open ? null : x.name; ui.conn.setupValues = {}; renderConnSetup(); render(`setup:${x.name}`);
           }, { kind: 'primary mini', k: `setup:${x.name}`, aria: `Set up ${x.name}` }) : null,
-          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`)),
-        open && entry ? connKeyForm(entry, true, ui.conn.setupValues) : null);
+          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`)));
     }, { label: 'Connections', empty: 'No apps connected yet.' });
     return {
       body: [
@@ -991,6 +990,7 @@
     const clean = {};
     for (const [k, v] of Object.entries(values ?? {})) if (typeof v === 'string' && v.trim()) clean[k] = v.trim();
     ui.conn.keyFor = null; ui.conn.values = {}; ui.conn.setupFor = null; ui.conn.setupValues = {};
+    renderConnSetup();
     send({ type: reconnect ? 'panel_conn_reconnect' : 'panel_conn_connect', id, values: clean, method });
   };
   function connKeyForm(e, reconnect = false, values = ui.conn.values, tag = e.id) {
@@ -1011,6 +1011,18 @@
       el('div', { className: 'row-btns' },
         btn(reconnect ? 'Save and authorize' : (e.auth === 'oauth' && method === 'browser' ? 'Authorize in browser' : 'Connect'), () => sendConn(e.id, values, reconnect, method), { kind: 'primary mini', k: `conngo-${tag}` }),
         link('Cancel', () => { ui.conn.keyFor = null; ui.conn.setupFor = null; refreshConn(); }, { k: `conncancel-${tag}` })));
+  }
+  // The setup form lives outside the paged list: a tall form inside a paged row gets clipped and its button
+  // becomes unreachable. This strip sits above the footer and is always in view.
+  function renderConnSetup() {
+    const box = $('connsetup');
+    if (!box) return;
+    const entry = ui.conn.setupFor ? (state.connectorCatalog ?? []).find((e) => e.id === ui.conn.setupFor) : null;
+    if (!entry) { box.hidden = true; box.replaceChildren(); return; }
+    box.replaceChildren(el('div', { className: 'setuphead' }, el('span', { textContent: `Set up ${entry.name}` }),
+      link('Close', () => { ui.conn.setupFor = null; renderConnSetup(); }, { k: 'setup-close' })),
+      connKeyForm(entry, true, ui.conn.setupValues));
+    box.hidden = false;
   }
   function connCard(e) {
     const open = ui.conn.keyFor === e.id;
@@ -1066,6 +1078,7 @@
       if (n) { n.focus(); try { n.setSelectionRange(focus.start, focus.end); } catch {} }
     }
     fit();
+    renderConnSetup();
   }
   // What I may do, and when I start.
   function generalPage() {
@@ -1415,6 +1428,7 @@
       const first = !state; state = m.state;
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
+      renderConnSetup();
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
