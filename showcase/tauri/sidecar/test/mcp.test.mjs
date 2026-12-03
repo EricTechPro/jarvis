@@ -71,6 +71,13 @@ await mcp.login('linear', (u) => { opened = u; }, { force: true });
 assert.equal(loginConfig.headers.Authorization, 'Bearer jarvis-force-auth', 'forced login forces an auth challenge');
 await assert.rejects(mcp.login('notes', () => {}), /runs on this computer/);
 
+// A confidential (Web application) OAuth client keeps its secret in the OS key store and gg's client info.
+await mcp.add({ name: 'gdocs', url: 'https://docsmcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'web-id' }, oauthSecret: 'web-secret' });
+await mcp.login('gdocs', () => {}, { force: true });
+const authFile = path.join(TMP, '.gg', 'mcp-auth.json');
+assert.equal(JSON.parse(fs.readFileSync(authFile, 'utf8')).servers.gdocs.clientInformation.client_secret, 'web-secret', 'the token exchange can use the secret');
+assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('web-secret'), 'the secret never reaches mcp.json');
+
 // Probing reports a failure without saving anything; unsafe servers are refused before anything runs.
 assert.deepEqual(await mcp.probe({ name: 'broken', command: 'broken-mcp' }), { ok: false, toolCount: 0, error: 'spawn ENOENT', requiresAuth: false });
 assert.equal(mcp.has('broken'), false);

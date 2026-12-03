@@ -40,6 +40,7 @@ const type = async (q, value) => { const n = $(q); assert.ok(n, `found ${q}`); n
 
 assert.ok($('[data-k="tab-connections"]'), 'the Abilities page is open');
 await click('[data-k="tab-connections"]');
+assert.ok($('[data-k="mcp:secret:notion"]'), 'a saved OAuth app offers the client-secret option');
 assert.ok(!$('.catcard'), 'the library starts closed');
 await click('[data-k="conn-browse"]');
 assert.ok($$('.catcard').length >= 7, 'the app cards are there');

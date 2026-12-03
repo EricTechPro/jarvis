@@ -101,6 +101,13 @@ and shows **Needs sign-in** until the browser flow has actually completed — to
 "connected". A fresh OAuth connection from the panel or chat always opens the browser. The access token is stored in
 the OS key store, never in `mcp.json`, and repairs never overwrite a token-auth connection.
 
+**Client secret (Web application clients).** Google's Personal mode setup link creates a **Desktop app** client,
+which uses PKCE and needs no secret. If you already have a **Web application** client, Google's token endpoint
+requires its `client_secret`: paste it in the *OAuth client secret* field of the card, or use **Client secret** on
+the connection's row in the list. It is kept in the OS key store, seeded into gg's OAuth client info only for the
+token exchange, and never written to `mcp.json` or shown in the panel state. If Google says
+`invalid client secret missing`, this is the fix; otherwise create a Desktop app client with the **Setup** link.
+
 **GitHub** does not support DCR either and each host must register its own OAuth App. Its catalog card therefore
 asks for a **personal access token** instead: create a fine-grained token at `github.com/settings/personal-access-
 tokens`, grant only the permissions you want, and paste it. It is stored in the OS key store and sent as

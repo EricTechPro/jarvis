@@ -960,6 +960,8 @@
         el('span', { id: `lbl-mcp-${x.name}` }, el('span', { className: 'acct-name' }, x.name, x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
           el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where })),
         el('span', { className: 'row-btns' },
+          (state.connectorCatalog ?? []).some((e) => e.id === x.name && e.auth === 'oauth')
+            ? link('Client secret', () => act(`mcp:secret:${x.name}`, true), { k: `mcp:secret:${x.name}`, aria: `Set the OAuth client secret for ${x.name}` }) : null,
           x.remote ? link(x.state === 'needs-login' ? 'Sign in' : 'Authorize', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Authorize ${x.name} in your browser` }) : null,
           armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,

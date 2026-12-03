@@ -60,6 +60,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     delete j.servers[name];
     // The atomic temp+rename used for mcp.json hits EPERM on this Windows file (it is held open by gg);
     // a direct write is what gg's own OAuth store uses and works reliably here.
+    await fs.mkdir(path.dirname(authFile()), { recursive: true, mode: 0o700 });
     await fs.writeFile(authFile(), JSON.stringify(j, null, 2), { mode: 0o600 });
     return true;
   }
@@ -109,7 +110,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
 
   /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret. */
-  async function add({ name, command, args = [], url, oauth = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, transport }) {
+  async function add({ name, command, args = [], url, oauth = null, oauthSecret = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, transport }) {
     const v = checkMcpServer({ name, command, args, url });
     if (v.level === BLOCK) throw new Error(v.reason);
     const entry = { ...(url ? { url, ...(transport ? { type: transport } : {}) } : { command, args: args.map(String) }), enabled: true };
@@ -118,6 +119,9 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     // Remember how this connection authenticates: a remote OAuth server can list tools without a token, and that
     // must not be reported as "connected".
     if (auth) entry.auth = auth;
+    // A confidential OAuth client's secret is kept in the OS key store, never in mcp.json or the prompt state.
+    if (oauthSecret) await secrets.set(secretName(name, 'oauth:clientSecret'), String(oauthSecret).slice(0, 2000));
+
     const e = { ...env }, h = { ...headers };
     for (const [k, val] of Object.entries(secretEnv)) { await secrets.set(secretName(name, `env:${k}`), String(val)); e[k] = SECRET_MARK; }
     for (const [k, val] of Object.entries(secretHeaders)) { await secrets.set(secretName(name, `headers:${k}`), String(val)); h[k] = SECRET_MARK; }
@@ -128,6 +132,12 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     await write(j);
     await ready();
     return connect(name, entry);
+  }
+
+  /** Set the client secret of an already-saved connection (kept in the OS key store). */
+  async function setClientSecret(name, value) {
+    if (!read().mcpServers[name]) throw new Error(`No connection called ${name}.`);
+    await secrets.set(secretName(name, 'oauth:clientSecret'), String(value ?? '').slice(0, 2000));
   }
 
   /** Change saved non-secret fields (e.g. add an OAuth client id) without dropping the connection. */
@@ -168,6 +178,16 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
     if (force) await clearToken(name);
     const { cfg } = await resolved(name, e);
+    // A Web-application OAuth client is confidential: seed gg's store with its secret so the token exchange
+    // uses client_secret_basic/post instead of PKCE alone (Google answers "invalid client secret missing").
+    const clientSecret = await secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null);
+    if (clientSecret && cfg.oauth?.clientId) {
+      const j = authAll();
+      j.servers[name] = { ...(j.servers[name] ?? {}),
+        clientInformation: { ...(j.servers[name]?.clientInformation ?? {}), client_id: cfg.oauth.clientId, client_secret: clientSecret } };
+      await fs.mkdir(path.dirname(authFile()), { recursive: true, mode: 0o700 });
+    await fs.writeFile(authFile(), JSON.stringify(j, null, 2), { mode: 0o600 });
+    }
     // Google and similar servers happily list tools with no token, so gg's login can finish without ever
     // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
     // SDK through its normal authorization redirect. Once tokens are saved, the SDK overrides this header.
@@ -232,7 +252,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   return { ready, probe, add, patch, remove, setEnabled, login, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name],
     entry: (name) => read().mcpServers[name] ?? null,
-    hasToken, clearToken,
+    setClientSecret, hasToken, clearToken,
     dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
 
@@ -327,17 +347,18 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
     },
     {
       name: 'add_connection',
-      description: `Connect an app or service through its MCP server, when ${userName} asks ("connect my Linear", "hook up Notion"). Prefer "app": an id from connection_catalog (like linear, notion, github, slack, figma, context7); Jarvis knows its official address, command and keys, and fills them in for you. Without an app, first find the server yourself: search the web for "<service> MCP server", prefer the service's own remote https address over a package run on this computer, and use what its docs say. name: a short id (letters, digits, - or _). url: a remote server's address; or command + args for one that runs here (like npx -y @scope/server, uvx, docker). env_keys: names of keys or tokens it needs as environment variables (like NOTION_TOKEN); header_keys: headers it needs (like Authorization, with bearer: true to send "Bearer <key>"); oauth_client_id: for servers that refuse automatic client registration (Google Workspace especially), the ID of a pre-registered OAuth client with the right scopes and redirect http://localhost:41999/oauth/callback. For an app from the library, this is asked in chat when needed; access_token is the alternative for Google Workspace when the user has a temporary bearer token instead of a browser sign-in. Never ask for a key in your reply or put one in the call: this tool asks ${userName} for each in the chat input, and keeps it safely. It always asks them before connecting, shows the exact command or address, tests the server, and opens a browser sign-in when the server needs one. import_from: "gg" or "claude-desktop" lists the servers saved in GG Coder or Claude Desktop (leave name out); with name, it copies that one.`,
+      description: `Connect an app or service through its MCP server, when ${userName} asks ("connect my Linear", "hook up Notion"). Prefer "app": an id from connection_catalog (like linear, notion, github, slack, figma, context7); Jarvis knows its official address, command and keys, and fills them in for you. Without an app, first find the server yourself: search the web for "<service> MCP server", prefer the service's own remote https address over a package run on this computer, and use what its docs say. name: a short id (letters, digits, - or _). url: a remote server's address; or command + args for one that runs here (like npx -y @scope/server, uvx, docker). env_keys: names of keys or tokens it needs as environment variables (like NOTION_TOKEN); header_keys: headers it needs (like Authorization, with bearer: true to send "Bearer <key>"); oauth_client_id: for servers that refuse automatic client registration (Google Workspace especially), the ID of a pre-registered OAuth client with the right scopes and redirect http://localhost:41999/oauth/callback; oauth_client_secret is only for Web-application clients that require it (kept in the key store). For an app from the library, this is asked in chat when needed; access_token is the alternative for Google Workspace when the user has a temporary bearer token instead of a browser sign-in. Never ask for a key in your reply or put one in the call: this tool asks ${userName} for each in the chat input, and keeps it safely. It always asks them before connecting, shows the exact command or address, tests the server, and opens a browser sign-in when the server needs one. import_from: "gg" or "claude-desktop" lists the servers saved in GG Coder or Claude Desktop (leave name out); with name, it copies that one.`,
       parameters: z.object({
         app: z.string().max(32).optional(),
         name: z.string().max(32).optional(), url: z.string().max(500).optional(), command: z.string().max(200).optional(), args: z.array(z.string().max(500)).max(30).optional(),
         env_keys: z.array(z.string().max(60)).max(8).optional(), header_keys: z.array(z.string().max(60)).max(4).optional(), bearer: z.boolean().optional(),
         oauth_client_id: z.string().max(500).optional(),
+        oauth_client_secret: z.string().max(2000).optional(),
         access_token: z.string().max(2000).optional(),
         import_from: z.enum(['gg', 'claude-desktop']).optional(),
       }),
       timeoutMs: 6 * 60_000, executionMode: 'sequential',
-      execute: async ({ app, name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, oauth_client_id: oauthClientId, access_token: accessToken, import_from: from }, ctx) => {
+      execute: async ({ app, name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, oauth_client_id: oauthClientId, oauth_client_secret: oauthSecret, access_token: accessToken, import_from: from }, ctx) => {
         const secretEnv = {}, secretHeaders = {}, argKeys = [], oauthKeys = [];
         let oauth = oauthClientId ? { clientId: oauthClientId } : null, appEntry = null;
         if (app) {
@@ -398,7 +419,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
             : ' Check the server\'s docs and try again.';
           throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved.${hint}`);
         }
-        let r = await mcp.add({ name, command, args, url, oauth, auth: appEntry?.auth ?? null, secretEnv, secretHeaders });
+        let r = await mcp.add({ name, command, args, url, oauth, oauthSecret, auth: appEntry?.auth ?? null, secretEnv, secretHeaders });
         const wantsBrowser = !!appEntry && appEntry.auth === 'oauth' && !accessToken;
         if (wantsBrowser || r?.requiresAuth) {
           r = await mcp.login(name, (u) => openUrl(u), { force: wantsBrowser }).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can use “Authorize” on the Abilities page's Connections tab.`); });

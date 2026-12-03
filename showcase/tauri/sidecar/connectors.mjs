@@ -114,7 +114,9 @@ export function publicEntry(e, s = {}) {
   return { id: e.id, name: e.name, mark: e.mark, category: e.category, blurb: e.blurb, auth: e.auth, local: !e.url,
     // The address/command are public metadata (no tokens); chat's add_connection uses them when given an app id.
     url: e.url, command: e.command, args: e.args ? [...e.args] : undefined, transport: e.transport,
-    where: e.url ?? [e.command, ...(e.args ?? [])].join(' '), docs: e.docs, keys: (e.keys ?? []).map(publicKey), popular: !!e.popular, note: e.note ?? null,
+    where: e.url ?? [e.command, ...(e.args ?? [])].join(' '), docs: e.docs,
+    keys: [...(e.keys ?? []).map(publicKey), ...(isGoogleUrl(e.url) ? [publicKey({ field: 'clientSecret', label: 'OAuth client secret', kind: 'oauthsecret', required: false, placeholder: 'Only for Web application clients; leave empty for a Desktop app client' })] : [])],
+    popular: !!e.popular, note: e.note ?? null,
     sharedClient: isGoogleUrl(e.url),
     tokenAuth: isGoogleUrl(e.url), // an access token can be used instead of the browser flow
     authorizeUrl: isGoogleUrl(e.url) ? GOOGLE_SETUP : (e.authorizeUrl ?? null),
@@ -160,7 +162,7 @@ export function configFor(entry, values = {}) {
     cfg.args = (e.args ?? []).map((a) => String(a).replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, f) => v[f] ?? ''));
   }
   const secretEnv = {}, secretHeaders = {};
-  let oauth = null;
+  let oauth = null, oauthSecret = null;
   for (const k of e.keys ?? []) {
     const val = v[k.field] ?? '';
     if (!val) { if (k.required !== false) throw new Error(`${e.name} needs ${k.label}.`); continue; }
@@ -169,9 +171,12 @@ export function configFor(entry, values = {}) {
     // A pre-registered client id is public configuration, not a secret: gg's MCP client passes it to the OAuth
     // provider instead of trying dynamic client registration.
     else if (k.kind === 'oauth') oauth = { clientId: val };
+    else if (k.kind === 'oauthsecret') oauthSecret = val;
     // 'arg' placeholders were filled above; the value is not kept as a secret (it's a path or an address in args).
   }
-  return { ...cfg, ...(oauth ? { oauth } : {}), secretEnv, secretHeaders };
+  // Google's Web-application clients need their secret at the token endpoint; Desktop clients don't have one.
+  if (isGoogleUrl(e.url) && v.clientSecret) oauthSecret = v.clientSecret;
+  return { ...cfg, ...(oauth ? { oauth } : {}), ...(oauthSecret ? { oauthSecret } : {}), secretEnv, secretHeaders };
 }
 
 /**
