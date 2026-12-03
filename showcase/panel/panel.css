@@ -155,6 +155,9 @@ html, body { height: 100%; background: transparent; }
 .acct-head > small.late { color: var(--danger); }
 .acct-head > .switch { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .acct-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; }
+.acct-error { min-width: 0; font-size: var(--t-small); line-height: 1.35; color: var(--ink-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acct .catkeys { margin: 4px 0 2px; }
 .acct-actions .link, .acct-actions .btn { white-space: nowrap; }
 .acct .note { white-space: normal; }
 /* A block that opens in place (panel.js grows it in): lays its rows out like the group around it. */

@@ -18,7 +18,7 @@
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
   const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set(),
     // The Connections tab's app library (a Composio-like directory of official MCP servers).
-    conn: { open: false, q: '', cat: 'All', keyFor: null, values: {}, methods: {} } };
+    conn: { open: false, q: '', cat: 'All', keyFor: null, values: {}, methods: {}, setupFor: null, setupValues: {} } };
   let armTimer = 0;
   const disarm = () => { clearTimeout(armTimer); if (ui.arm) { ui.arm = null; return true; } return false; };
 
@@ -950,19 +950,15 @@
   }
   // Apps and services I use through their MCP servers. The library above is a small Composio-like directory:
   // pick an app, sign in or paste its key, and it joins the list below, where it can be switched off or removed.
-  const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`, 'needs-login': () => 'Sign-in needed', 'needs-key': (x) => `Needs a key${x.error ? ` (${x.error.replace(/^needs /, '')})` : ''}`,
-    error: (x) => `Not working: ${x.error ?? 'no answer'}`, off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
+  const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`,
+    'needs-login': () => 'Setup needed', 'needs-key': () => 'Setup needed', error: () => 'Setup needed',
+    off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
   function connectionsTab() {
     const list = state.connections ?? [];
     const { box, nav } = paged('connections', list, (x) => {
       const bad = x.state === 'error' || x.state === 'needs-key' || x.state === 'needs-login';
-      const oauth = (state.connectorCatalog ?? []).some((e) => e.id === x.name && e.auth === 'oauth');
-      const actions = [
-        oauth ? link('Client ID', () => act(`mcp:clientid:${x.name}`, true), { k: `mcp:clientid:${x.name}`, aria: `Set the OAuth client ID for ${x.name}` }) : null,
-        oauth ? link('Client secret', () => act(`mcp:secret:${x.name}`, true), { k: `mcp:secret:${x.name}`, aria: `Set the OAuth client secret for ${x.name}` }) : null,
-        x.remote ? link(x.state === 'needs-login' ? 'Sign in' : 'Authorize', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Authorize ${x.name} in your browser` }) : null,
-        armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
-      ].filter(Boolean);
+      const entry = (state.connectorCatalog ?? []).find((e) => e.id === x.name);
+      const open = ui.conn.setupFor === x.name;
       return el('li', { className: `acct${bad ? ' bad' : ''}` },
         el('div', { className: 'acct-head' },
           el('span', { id: `lbl-mcp-${x.name}`, className: 'acct-name' }, x.name,
@@ -970,7 +966,13 @@
           el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where }),
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
             on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } })),
-        el('div', { className: 'acct-actions' }, ...actions));
+        x.error ? el('div', { className: 'acct-error', textContent: x.error, title: x.error }) : null,
+        el('div', { className: 'acct-actions' },
+          entry ? btn(open ? 'Close setup' : x.state === 'connected' ? 'Reauthorize' : 'Setup', () => {
+            ui.conn.setupFor = open ? null : x.name; ui.conn.setupValues = {}; render(`setup:${x.name}`);
+          }, { kind: 'primary mini', k: `setup:${x.name}`, aria: `Set up ${x.name}` }) : null,
+          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`)),
+        open && entry ? connKeyForm(entry, true, ui.conn.setupValues) : null);
     }, { label: 'Connections', empty: 'No apps connected yet.' });
     return {
       body: [
@@ -988,27 +990,27 @@
   const sendConn = (id, values, reconnect = false, method = 'browser') => {
     const clean = {};
     for (const [k, v] of Object.entries(values ?? {})) if (typeof v === 'string' && v.trim()) clean[k] = v.trim();
-    ui.conn.keyFor = null; ui.conn.values = {};
+    ui.conn.keyFor = null; ui.conn.values = {}; ui.conn.setupFor = null; ui.conn.setupValues = {};
     send({ type: reconnect ? 'panel_conn_reconnect' : 'panel_conn_connect', id, values: clean, method });
   };
-  function connKeyForm(e, reconnect = false) {
+  function connKeyForm(e, reconnect = false, values = ui.conn.values, tag = e.id) {
     const method = e.tokenAuth ? (ui.conn.methods[e.id] ?? 'browser') : 'browser';
     const field = (k, label = k.label) => el('label', { className: 'catfield' },
       el('span', {}, label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
-      el('input', { className: 'px field', type: k.kind === 'oauth' ? 'text' : 'password', value: ui.conn.values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
-        'aria-label': label, on: { input: (ev) => { ui.conn.values[k.field] = ev.target.value; } } }));
+      el('input', { className: 'px field', type: k.kind === 'oauth' || k.kind === 'oauthsecret' && method === 'token' ? 'text' : 'password', value: values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
+        'aria-label': label, on: { input: (ev) => { values[k.field] = ev.target.value; } } }));
     return el('div', { className: 'catkeys' },
       e.tokenAuth ? el('div', { className: 'catbar', role: 'group', 'aria-label': 'Authorization method' },
-        el('button', { className: `px btn mini${method === 'browser' ? ' on' : ''}`, type: 'button', textContent: 'Browser sign-in', 'aria-pressed': String(method === 'browser'), 'data-k': `authbrowser-${e.id}`,
+        el('button', { className: `px btn mini${method === 'browser' ? ' on' : ''}`, type: 'button', textContent: 'Browser sign-in', 'aria-pressed': String(method === 'browser'), 'data-k': `authbrowser-${tag}`,
           on: { click: () => { ui.conn.methods[e.id] = 'browser'; refreshConn(); } } }),
-        el('button', { className: `px btn mini${method === 'token' ? ' on' : ''}`, type: 'button', textContent: 'Access token', 'aria-pressed': String(method === 'token'), 'data-k': `authtoken-${e.id}`,
+        el('button', { className: `px btn mini${method === 'token' ? ' on' : ''}`, type: 'button', textContent: 'Access token', 'aria-pressed': String(method === 'token'), 'data-k': `authtoken-${tag}`,
           on: { click: () => { ui.conn.methods[e.id] = 'token'; refreshConn(); } } })) : null,
       method === 'token' ? field({ field: 'accessToken', label: 'Temporary access token', kind: 'header', required: true, placeholder: 'Bearer token — expires in about an hour' }, 'Temporary access token')
         : e.keys.map((k) => field(k)),
-      method === 'browser' && e.authorizeUrl ? link('Create OAuth client', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `setup-${e.id}`, aria: `Open the ${e.name} OAuth client setup` }) : null,
+      method === 'browser' && e.authorizeUrl ? link('Create OAuth client', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `oauthsetup-${tag}`, aria: `Open the ${e.name} OAuth client setup` }) : null,
       el('div', { className: 'row-btns' },
-        btn(reconnect ? 'Reconnect' : (e.auth === 'oauth' && method === 'browser' ? 'Authorize in browser' : 'Connect'), () => sendConn(e.id, ui.conn.values, reconnect, method), { kind: 'primary mini', k: `conngo-${e.id}` }),
-        link('Cancel', () => { ui.conn.keyFor = null; refreshConn(); }, { k: `conncancel-${e.id}` })));
+        btn(reconnect ? 'Save and authorize' : (e.auth === 'oauth' && method === 'browser' ? 'Authorize in browser' : 'Connect'), () => sendConn(e.id, values, reconnect, method), { kind: 'primary mini', k: `conngo-${tag}` }),
+        link('Cancel', () => { ui.conn.keyFor = null; ui.conn.setupFor = null; refreshConn(); }, { k: `conncancel-${tag}` })));
   }
   function connCard(e) {
     const open = ui.conn.keyFor === e.id;

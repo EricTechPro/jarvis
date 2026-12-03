@@ -40,8 +40,10 @@ const type = async (q, value) => { const n = $(q); assert.ok(n, `found ${q}`); n
 
 assert.ok($('[data-k="tab-connections"]'), 'the Abilities page is open');
 await click('[data-k="tab-connections"]');
-assert.ok($('[data-k="mcp:secret:notion"]'), 'a saved OAuth app offers the client-secret option');
-assert.ok($('[data-k="mcp:clientid:notion"]'), 'and the client-id option');
+assert.ok($('[data-k="setup:notion"]'), 'a saved connection has one Setup button');
+await click('[data-k="setup:notion"]');
+assert.ok($('[data-k="conngo-notion"]'), 'Setup opens one form with all the authorization fields');
+await click('[data-k="conncancel-notion"]');
 assert.ok(!$('.catcard'), 'the library starts closed');
 await click('[data-k="conn-browse"]');
 assert.ok($$('.catcard').length >= 7, 'the app cards are there');
@@ -77,7 +79,7 @@ const clientField = $('.catkeys input');
 assert.ok(clientField, 'the OAuth client id form opened');
 assert.equal(clientField.type, 'text', 'a client id is public config, not masked like a token');
 assert.ok($('[data-k="authbrowser-googledrive"]') && $('[data-k="authtoken-googledrive"]'), 'both authorization methods are offered');
-assert.ok($('[data-k="setup-googledrive"]'), 'a link opens the Google OAuth client setup');
+assert.ok($('[data-k="oauthsetup-googledrive"]'), 'a link opens the Google OAuth client setup');
 clientField.value = 'client-456.apps.googleusercontent.com';
 clientField.dispatchEvent(new page.Event('input'));
 await tick(10);
