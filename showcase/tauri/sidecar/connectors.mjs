@@ -225,6 +225,7 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
         if (stored) given.clientId = stored;
       }
       cfg = configFor(e, given);
+      if (provider && cfg.oauthSecret) await mcp.setProviderSecret?.(provider, cfg.oauthSecret);
       if (provider && given.clientId && given.clientId !== clientIdFor(provider)) {
         rememberClientId(provider, given.clientId);
         log('oauth_client_saved', { provider });

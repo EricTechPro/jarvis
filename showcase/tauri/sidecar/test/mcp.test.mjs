@@ -78,6 +78,15 @@ const authFile = path.join(TMP, '.gg', 'mcp-auth.json');
 assert.equal(JSON.parse(fs.readFileSync(authFile, 'utf8')).servers.gdocs.clientInformation.client_secret, 'web-secret', 'the token exchange can use the secret');
 assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('web-secret'), 'the secret never reaches mcp.json');
 
+// One Google client secret serves every Workspace connection; a second click reuses the in-flight login.
+await mcp.setProviderSecret('google', 'provider-secret');
+await mcp.add({ name: 'googledrive', url: 'https://drivemcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'web-id' } });
+await mcp.login('googledrive', () => {}, { force: true });
+assert.equal(JSON.parse(fs.readFileSync(authFile, 'utf8')).servers.googledrive.clientInformation.client_secret, 'provider-secret', 'provider secret is reused');
+const p1 = mcp.login('gdocs', () => {}, { force: true }), p2 = mcp.login('gdocs', () => {}, { force: true });
+assert.equal(p1, p2, 'concurrent sign-in clicks share one flow');
+await p1;
+
 // Probing reports a failure without saving anything; unsafe servers are refused before anything runs.
 assert.deepEqual(await mcp.probe({ name: 'broken', command: 'broken-mcp' }), { ok: false, toolCount: 0, error: 'spawn ENOENT', requiresAuth: false });
 assert.equal(mcp.has('broken'), false);

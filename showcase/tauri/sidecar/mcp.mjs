@@ -44,6 +44,7 @@ export const whereOf = (e) => (e.url ? e.url : [e.command, ...(e.args ?? [])].jo
 // manager: gg's MCPClientManager (a fake in tests). secrets: { get, set, delete } from secrets.mjs.
 export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, hasToken: hasTokenOpt = null } = {}) {
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey }
+  const logins = new Map(); // name → in-flight sign-in, so a second click can't clear the first one's PKCE state
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager());
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
@@ -57,7 +58,11 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   async function clearToken(name) {
     const j = authAll();
     if (!j.servers?.[name]) return false;
-    delete j.servers[name];
+    // Keep the registered client (id/secret/issuer): only the old grant and the old PKCE attempt go away.
+    // Deleting the whole record used to race with gg writing a new code verifier and break sign-in.
+    delete j.servers[name].tokens;
+    delete j.servers[name].state;
+    delete j.servers[name].codeVerifier;
     // The atomic temp+rename used for mcp.json hits EPERM on this Windows file (it is held open by gg);
     // a direct write is what gg's own OAuth store uses and works reliably here.
     await fs.mkdir(path.dirname(authFile()), { recursive: true, mode: 0o700 });
@@ -137,7 +142,15 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   /** Set the client secret of an already-saved connection (kept in the OS key store). */
   async function setClientSecret(name, value) {
     if (!read().mcpServers[name]) throw new Error(`No connection called ${name}.`);
-    await secrets.set(secretName(name, 'oauth:clientSecret'), String(value ?? '').slice(0, 2000));
+    const v = String(value ?? '').slice(0, 2000);
+    await secrets.set(secretName(name, 'oauth:clientSecret'), v);
+    const e = read().mcpServers[name];
+    if (e?.url) { try { if (new URL(e.url).hostname.endsWith('googleapis.com')) await secrets.set('provider-google-oauth:clientSecret', v); } catch {} }
+  }
+  /** One client secret can serve every Google Workspace connection. */
+  async function setProviderSecret(provider, value) {
+    if (!provider) return;
+    await secrets.set(`provider-${String(provider).slice(0, 40)}-oauth:clientSecret`, String(value ?? '').slice(0, 2000));
   }
 
   /** Change saved non-secret fields (e.g. add an OAuth client id) without dropping the connection. */
@@ -172,7 +185,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again.
    *  force: drop saved tokens first, so an old/stale record can't make gg skip the browser and silently reuse it. */
-  async function login(name, onUrl, { force = false } = {}) {
+  function login(name, onUrl, opts = {}) {
+    if (logins.has(name)) return logins.get(name);
+    const p = doLogin(name, onUrl, opts).finally(() => logins.delete(name));
+    logins.set(name, p);
+    return p;
+  }
+  async function doLogin(name, onUrl, { force = false } = {}) {
     const e = read().mcpServers[name];
     if (!e) throw new Error(`No connection called ${name}.`);
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
@@ -180,7 +199,9 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const { cfg } = await resolved(name, e);
     // A Web-application OAuth client is confidential: seed gg's store with its secret so the token exchange
     // uses client_secret_basic/post instead of PKCE alone (Google answers "invalid client secret missing").
-    const clientSecret = await secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null);
+    const google = (() => { try { return new URL(e.url).hostname.endsWith('googleapis.com'); } catch { return false; } })();
+    const clientSecret = (await secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null))
+      || (google ? await secrets.get('provider-google-oauth:clientSecret').catch(() => null) : null);
     if (clientSecret && cfg.oauth?.clientId) {
       const j = authAll();
       j.servers[name] = { ...(j.servers[name] ?? {}),
@@ -252,7 +273,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   return { ready, probe, add, patch, remove, setEnabled, login, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name],
     entry: (name) => read().mcpServers[name] ?? null,
-    setClientSecret, hasToken, clearToken,
+    setClientSecret, setProviderSecret, hasToken, clearToken,
     dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
 
