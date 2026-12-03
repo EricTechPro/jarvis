@@ -2671,7 +2671,7 @@ async function onMenu(id, via) {
   }
   // A confidential OAuth client (Google Web application) needs its secret for the token exchange.
   else if (/^mcp:secret:[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
-    const name = id.slice(10);
+    const name = id.slice('mcp:secret:'.length);
     if (!mcp.has(name)) return;
     const val = await ask({ prompt: `Paste the OAuth client secret for ${name} (kept in your key store)`, placeholder: 'Client secret', mask: true });
     if (val == null || !String(val).trim()) return;
