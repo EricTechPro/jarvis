@@ -82,6 +82,7 @@ assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('web-sec
 
 // One Google client secret serves every Workspace connection; a second click reuses the in-flight login.
 await mcp.setProviderSecret('google', 'provider-secret');
+for (const k of kept.keys()) assert.match(k, /^[a-z0-9-]{1,40}$/, `valid key-store name: ${k}`);
 await mcp.add({ name: 'googledrive', url: 'https://drivemcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'web-id' } });
 await mcp.login('googledrive', () => {}, { force: true });
 assert.equal(JSON.parse(fs.readFileSync(authFile, 'utf8')).servers.googledrive.clientInformation.client_secret, 'provider-secret', 'provider secret is reused');

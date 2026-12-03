@@ -50,6 +50,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
   const write = (j) => writeJson(file, j, { backup: true });
   const secretName = (server, key) => `mcp-${createHash('sha256').update(`${server}\0${key}`).digest('hex').slice(0, 16)}`;
+  // The OS key store only accepts [a-z0-9-], so provider-wide keys are hashed like per-server keys.
+  const providerSecretName = (provider) => secretName(`provider-${String(provider).slice(0, 40)}`, 'oauth-client-secret');
   // gg stores MCP OAuth tokens in ~/.gg/mcp-auth.json. Several servers (Google among them) list their tools
   // even without a valid token, so "tools listed" is NOT proof of authorization: check the token store too.
   const authFile = () => { try { return getAppPaths().mcpAuthFile; } catch { return path.join(os.homedir(), '.gg', 'mcp-auth.json'); } };
@@ -153,12 +155,12 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const v = String(value ?? '').slice(0, 2000);
     await secrets.set(secretName(name, 'oauth:clientSecret'), v);
     const e = read().mcpServers[name];
-    if (e?.url) { try { if (new URL(e.url).hostname.endsWith('googleapis.com')) await secrets.set('provider-google-oauth:clientSecret', v); } catch {} }
+    if (e?.url) { try { if (new URL(e.url).hostname.endsWith('googleapis.com')) await secrets.set(providerSecretName('google'), v); } catch {} }
   }
   /** One client secret can serve every Google Workspace connection. */
   async function setProviderSecret(provider, value) {
     if (!provider) return;
-    await secrets.set(`provider-${String(provider).slice(0, 40)}-oauth:clientSecret`, String(value ?? '').slice(0, 2000));
+    await secrets.set(providerSecretName(provider), String(value ?? '').slice(0, 2000));
   }
 
   /** Change saved non-secret fields (e.g. add an OAuth client id) without dropping the connection. */
@@ -209,7 +211,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     // uses client_secret_basic/post instead of PKCE alone (Google answers "invalid client secret missing").
     const google = (() => { try { return new URL(e.url).hostname.endsWith('googleapis.com'); } catch { return false; } })();
     const clientSecret = (await secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null))
-      || (google ? await secrets.get('provider-google-oauth:clientSecret').catch(() => null) : null);
+      || (google ? await secrets.get(providerSecretName('google')).catch(() => null) : null);
     if (clientSecret && cfg.oauth?.clientId) {
       const j = authAll();
       j.servers[name] = { ...(j.servers[name] ?? {}),
