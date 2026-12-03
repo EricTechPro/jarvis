@@ -147,6 +147,7 @@ html, body { height: 100%; background: transparent; }
 .pagebox { flex: 1; min-height: 0; overflow: hidden; }
 /* An account: its row, and its key field under it while that's open. */
 .acct { display: grid; gap: 6px; padding: 4px 0; }
+.acct .row-btns { flex-wrap: wrap; gap: 8px; }
 .acct .note { white-space: normal; }
 /* A block that opens in place (panel.js grows it in): lays its rows out like the group around it. */
 .reveal { display: grid; gap: var(--step); min-width: 0; }

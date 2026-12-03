@@ -115,6 +115,7 @@ assert.match(mcpSrc, /search the web for "<service> MCP server", prefer the serv
 assert.ok(!/^Connections: /m.test(side), 'no second copy of it in the prompt');
 assert.match(side, /- Connected apps: their tools are already in your tool list as mcp_<app>_<tool>/, 'the live state lists the connections');
 assert.match(side, /id\.slice\('mcp:secret:'\.length\)/, 'client-secret action parses the connection name');
+assert.match(side, /id\.slice\('mcp:clientid:'\.length\)/, 'client-id action parses the connection name');
 assert.match(side, /A skill is installed with install_skill, never add_connection\./, 'a skill is not a connection');
 assert.match(tools, /Given only a name \("the frontend-design skill"\), search the web for it/, 'install_skill says how to find one by name');
 // A how-to in an app on screen is drawn, never listed, in both reply styles (it used to be both "steps" and "drawn").

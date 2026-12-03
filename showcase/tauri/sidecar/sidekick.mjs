@@ -2669,6 +2669,19 @@ async function onMenu(id, via) {
     else if (k.readonly) panelNote(`“${k.name}” is from your second brain folder; change it there.`, true);
     else { await deleteSkill(slug); panelNote(`Removed the skill “${k.name}”.`); menu(); }
   }
+  // Correct the client ID and secret together: they must come from the same OAuth client in Google Cloud.
+  else if (/^mcp:clientid:[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
+    const name = id.slice('mcp:clientid:'.length);
+    if (!mcp.has(name)) return;
+    const val = await ask({ prompt: `Paste the OAuth client ID for ${name} (from the same Google Cloud client as the secret)`, placeholder: '…apps.googleusercontent.com' });
+    if (val == null || !String(val).trim()) return;
+    const id2 = String(val).trim().slice(0, 500);
+    await mcp.patch(name, { oauth: { ...(mcp.entry(name)?.oauth ?? {}), clientId: id2 } });
+    config.oauthClients = { ...(config.oauthClients ?? {}), google: id2 }; saveConfig();
+    panelNote(`Saved the new ${name} client ID. Sign in again…`);
+    await mcp.login(name, (u) => openAuthUrl(name, u), { force: true });
+    panel(); menu();
+  }
   // A confidential OAuth client (Google Web application) needs its secret for the token exchange.
   else if (/^mcp:secret:[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
     const name = id.slice('mcp:secret:'.length);
@@ -2688,7 +2701,15 @@ async function onMenu(id, via) {
       : what === 'login' ? mcp.login(name, (u) => openAuthUrl(name, u), { force: true }).then(() => say(`${name} is connected.`, 'happy'))
         : mcp.setEnabled(name, what === 'on');
     panel();
-    await done.catch((e) => { logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) }); if (what === 'login') say(`${name}'s sign-in didn't finish: ${e.message}`, 'concerned'); else panelNote(`${name}: ${e.message}`, true); });
+    await done.catch((e) => {
+      logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) });
+      const msg = String(e?.message ?? e);
+      if (what === 'login' && /client secret|invalid_client/i.test(msg)) {
+        panelNote(`${name}: Client ID e client secret non corrispondono. Ricopiali dallo stesso client in Google Cloud (pulsanti Client ID e Client secret).`, true);
+        say(`${name}'s sign-in didn't finish: the client ID and secret don't match.`, 'concerned');
+      } else if (what === 'login') say(`${name}'s sign-in didn't finish: ${msg}`, 'concerned');
+      else panelNote(`${name}: ${msg}`, true);
+    });
     menu();
   }
   else if (id === 'askconnect') await typeToAsk({ value: 'Connect my ' });

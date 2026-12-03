@@ -950,7 +950,7 @@
   }
   // Apps and services I use through their MCP servers. The library above is a small Composio-like directory:
   // pick an app, sign in or paste its key, and it joins the list below, where it can be switched off or removed.
-  const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`, 'needs-login': () => 'Needs sign-in', 'needs-key': (x) => `Needs a key${x.error ? ` (${x.error.replace(/^needs /, '')})` : ''}`,
+  const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`, 'needs-login': () => 'Sign-in needed', 'needs-key': (x) => `Needs a key${x.error ? ` (${x.error.replace(/^needs /, '')})` : ''}`,
     error: (x) => `Not working: ${x.error ?? 'no answer'}`, off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
   function connectionsTab() {
     const list = state.connections ?? [];
@@ -961,7 +961,9 @@
           el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where })),
         el('span', { className: 'row-btns' },
           (state.connectorCatalog ?? []).some((e) => e.id === x.name && e.auth === 'oauth')
-            ? link('Client secret', () => act(`mcp:secret:${x.name}`, true), { k: `mcp:secret:${x.name}`, aria: `Set the OAuth client secret for ${x.name}` }) : null,
+            ? el('span', { className: 'row-btns' },
+              link('Client ID', () => act(`mcp:clientid:${x.name}`, true), { k: `mcp:clientid:${x.name}`, aria: `Set the OAuth client ID for ${x.name}` }),
+              link('Client secret', () => act(`mcp:secret:${x.name}`, true), { k: `mcp:secret:${x.name}`, aria: `Set the OAuth client secret for ${x.name}` })) : null,
           x.remote ? link(x.state === 'needs-login' ? 'Sign in' : 'Authorize', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Authorize ${x.name} in your browser` }) : null,
           armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,

@@ -109,7 +109,10 @@ token exchange, and never written to `mcp.json` or shown in the panel state. If 
 `invalid client secret missing`, this is the fix; otherwise create a Desktop app client with the **Setup** link.
 The secret is remembered once per provider, so after entering it on one Google card it is reused by all the others.
 Only one sign-in per connection runs at a time: pressing *Sign in* twice while the browser is open now reuses the
-same flow instead of clearing its PKCE state.
+same flow instead of clearing its PKCE state. If Google answers `invalid_client: The provided client secret is
+invalid`, the ID and secret came from different OAuth clients: use **Client ID** and **Client secret** on the
+connection's row to paste both from the same client in Google Auth Platform → Clients. The panel explains this
+inline after the error.
 
 **GitHub** does not support DCR either and each host must register its own OAuth App. Its catalog card therefore
 asks for a **personal access token** instead: create a fine-grained token at `github.com/settings/personal-access-
