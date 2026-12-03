@@ -92,7 +92,9 @@ OAuth client** link that opens Google's Personal mode setup pre-filled for a Des
 Every connected remote app has an **Authorize** button in the Connections list, so you can sign in again at any time
 to refresh an expired token or grant new scopes; a server that needs sign-in shows **Sign in** instead. Pressing it
 clears gg's saved OAuth record first, so a stale token cannot silently skip the browser and leave a connection that
-looks fine but fails on every call. The real authorization URL is logged (`mcp_auth_url`) and, while the panel is
+looks fine but fails on every call. It also sends an intentionally invalid bearer for the initial challenge: Google
+answers 401 and the MCP SDK runs its normal authorization redirect, instead of short-circuiting because tools can be
+listed anonymously. Once the code is exchanged, the real token replaces the challenge header. The real authorization URL is logged (`mcp_auth_url`) and, while the panel is
 open, shown as an **Open sign-in page** link at the bottom: if Windows doesn't launch the browser, use that link
 (or copy the URL from the log) to complete the flow. Google can list its tools without a token, so Jarvis now checks the token store
 and shows **Needs sign-in** until the browser flow has actually completed — tool count alone is never reported as

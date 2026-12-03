@@ -5,6 +5,7 @@
 // Every call still goes through safety.mjs (checkMcpServer to add, checkMcpCall to use) in tools.mjs.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -57,7 +58,9 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const j = authAll();
     if (!j.servers?.[name]) return false;
     delete j.servers[name];
-    writeJson(authFile(), j);
+    // The atomic temp+rename used for mcp.json hits EPERM on this Windows file (it is held open by gg);
+    // a direct write is what gg's own OAuth store uses and works reliably here.
+    await fs.writeFile(authFile(), JSON.stringify(j, null, 2), { mode: 0o600 });
     return true;
   }
 
@@ -165,7 +168,11 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
     if (force) await clearToken(name);
     const { cfg } = await resolved(name, e);
-    const r = await (await getManager()).login(cfg, onUrl);
+    // Google and similar servers happily list tools with no token, so gg's login can finish without ever
+    // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
+    // SDK through its normal authorization redirect. Once tokens are saved, the SDK overrides this header.
+    const loginCfg = force ? { ...cfg, headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : cfg;
+    const r = await (await getManager()).login(loginCfg, onUrl);
     if (!r.ok) throw new Error(r.error || 'Sign-in didn\'t finish.');
     return connect(name, e);
   }

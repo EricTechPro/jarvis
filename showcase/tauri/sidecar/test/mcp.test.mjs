@@ -14,7 +14,7 @@ const { DIR, flushWrites } = await import('../store.mjs');
 
 // A fake gg client: "notes" has two tools, "linear" needs sign-in until login, "broken" never connects.
 const calls = [];
-let signedIn = false;
+let signedIn = false, loginConfig = null;
 const tool = (server, name, annotations) => ({ name: `mcp__${server}__${name}`, description: `${name} things`, rawInputSchema: { type: 'object' }, annotations, execute: async (args) => `ran ${name} ${JSON.stringify(args)}` });
 const fake = {
   async connectAllDetailed(cfgs) {
@@ -27,7 +27,7 @@ const fake = {
     });
   },
   async probe(c) { calls.push(['probe', c.name]); return c.name === 'broken' ? { ok: false, toolCount: 0, error: 'spawn ENOENT' } : { ok: true, toolCount: 2 }; },
-  async login(c, onUrl) { onUrl('https://linear.app/oauth?x=1'); signedIn = true; return { ok: true, toolCount: 1 }; },
+  async login(c, onUrl) { loginConfig = c; onUrl('https://linear.app/oauth?x=1'); signedIn = true; return { ok: true, toolCount: 1 }; },
   async disconnect(name) { calls.push(['disconnect', name]); },
 };
 const kept = new Map();
@@ -65,6 +65,10 @@ let opened = '';
 await mcp.login('linear', (u) => { opened = u; });
 assert.equal(opened, 'https://linear.app/oauth?x=1');
 assert.equal(mcp.status().find((s) => s.name === 'linear').state, 'connected');
+// A forced login challenges the server with an intentionally invalid bearer, so servers that list tools
+// anonymously (Google) still get a 401 and actually open the browser.
+await mcp.login('linear', (u) => { opened = u; }, { force: true });
+assert.equal(loginConfig.headers.Authorization, 'Bearer jarvis-force-auth', 'forced login forces an auth challenge');
 await assert.rejects(mcp.login('notes', () => {}), /runs on this computer/);
 
 // Probing reports a failure without saving anything; unsafe servers are refused before anything runs.
