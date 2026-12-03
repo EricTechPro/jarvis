@@ -53,7 +53,7 @@ export const CATALOG = Object.freeze([
   // product's scopes enabled. See docs/MCP_CONNECTORS.md for the exact console steps.
   { id: 'googledrive', name: 'Google Drive', mark: 'GD', category: 'Productivity', blurb: 'Search Drive, read files and inspect metadata and permissions.', auth: 'oauth', url: 'https://drivemcp.googleapis.com/mcp/v1self', transport: 'http', docs: 'https://developers.google.com/workspace/drive/api/guides/configure-mcp-server', tags: ['files', 'google'], popular: true,
     keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')],
-    note: 'Google needs a Desktop-app OAuth client marked “Use this client for an AI-powered agent”, with drive.readonly and drive.file scopes, and the Jarvis redirect URI registered.' },
+    note: 'Google needs an agentic Desktop-app OAuth client with drive.readonly and drive.file scopes.' },
   { id: 'gmail', name: 'Gmail', mark: 'GM', category: 'Productivity', blurb: 'Read, search and send mail from your Gmail account.', auth: 'oauth', url: 'https://gmailmcp.googleapis.com/mcp/v1self', transport: 'http', docs: 'https://developers.google.com/workspace/guides/configure-mcp-servers', tags: ['mail', 'google'],
     keys: [OAUTH_ID(true, 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback')] },
   { id: 'gdocs', name: 'Google Docs', mark: 'DO', category: 'Productivity', blurb: 'Read and edit documents in Google Docs.', auth: 'oauth', url: 'https://docsmcp.googleapis.com/mcp/v1self', transport: 'http', docs: 'https://developers.google.com/workspace/docs/api/guides/configure-mcp-server', tags: ['docs', 'google'],

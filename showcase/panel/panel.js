@@ -956,18 +956,21 @@
     const list = state.connections ?? [];
     const { box, nav } = paged('connections', list, (x) => {
       const bad = x.state === 'error' || x.state === 'needs-key' || x.state === 'needs-login';
-      return el('li', { className: 'acct' }, el('div', { className: 'setting' },
-        el('span', { id: `lbl-mcp-${x.name}` }, el('span', { className: 'acct-name' }, x.name, x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
-          el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where })),
-        el('span', { className: 'row-btns' },
-          (state.connectorCatalog ?? []).some((e) => e.id === x.name && e.auth === 'oauth')
-            ? el('span', { className: 'row-btns' },
-              link('Client ID', () => act(`mcp:clientid:${x.name}`, true), { k: `mcp:clientid:${x.name}`, aria: `Set the OAuth client ID for ${x.name}` }),
-              link('Client secret', () => act(`mcp:secret:${x.name}`, true), { k: `mcp:secret:${x.name}`, aria: `Set the OAuth client secret for ${x.name}` })) : null,
-          x.remote ? link(x.state === 'needs-login' ? 'Sign in' : 'Authorize', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Authorize ${x.name} in your browser` }) : null,
-          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
+      const oauth = (state.connectorCatalog ?? []).some((e) => e.id === x.name && e.auth === 'oauth');
+      const actions = [
+        oauth ? link('Client ID', () => act(`mcp:clientid:${x.name}`, true), { k: `mcp:clientid:${x.name}`, aria: `Set the OAuth client ID for ${x.name}` }) : null,
+        oauth ? link('Client secret', () => act(`mcp:secret:${x.name}`, true), { k: `mcp:secret:${x.name}`, aria: `Set the OAuth client secret for ${x.name}` }) : null,
+        x.remote ? link(x.state === 'needs-login' ? 'Sign in' : 'Authorize', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Authorize ${x.name} in your browser` }) : null,
+        armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
+      ].filter(Boolean);
+      return el('li', { className: `acct${bad ? ' bad' : ''}` },
+        el('div', { className: 'acct-head' },
+          el('span', { id: `lbl-mcp-${x.name}`, className: 'acct-name' }, x.name,
+            x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
+          el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where }),
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
-            on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } }))));
+            on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } })),
+        el('div', { className: 'acct-actions' }, ...actions));
     }, { label: 'Connections', empty: 'No apps connected yet.' });
     return {
       body: [
@@ -1476,7 +1479,7 @@
         { id: 'github', name: 'GitHub', mark: 'GH', category: 'Engineering', blurb: 'Repositories, issues, pull requests, code search and Actions.', auth: 'key', local: false, docs: 'https://github.com/github/github-mcp-server#using-a-github-pat', keys: [{ field: 'Authorization', label: 'Personal access token', kind: 'header', required: true, bearer: true, placeholder: 'Fine-grained token from github.com/settings/personal-access-tokens' }], popular: true, installed: true, state: 'connected', toolCount: 23, error: null },
         { id: 'notion', name: 'Notion', mark: 'N', category: 'Productivity', blurb: 'Search your workspace; read, create and edit pages and databases.', auth: 'oauth', local: false, docs: 'https://developers.notion.com/docs/get-started-with-mcp', keys: [], popular: true, installed: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
         { id: 'linear', name: 'Linear', mark: 'L', category: 'Planning', blurb: 'Find and update issues, projects, cycles and comments.', auth: 'oauth', local: false, docs: 'https://linear.app/docs/mcp', keys: [], popular: true, installed: true, state: 'connected', toolCount: 23, error: null },
-        { id: 'googledrive', name: 'Google Drive', mark: 'GD', category: 'Productivity', blurb: 'Search Drive, read files and inspect metadata and permissions.', auth: 'oauth', local: false, docs: 'https://developers.google.com/workspace/drive/api/guides/configure-mcp-server', keys: [{ field: 'clientId', label: 'OAuth client ID', kind: 'oauth', required: true, placeholder: 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback' }], tokenAuth: true, sharedClient: true, authorizeUrl: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true', note: 'Google needs a Desktop-app OAuth client marked “Use this client for an AI-powered agent” with drive.readonly and drive.file scopes.', popular: true, installed: true, state: 'needs-key', toolCount: 0, error: 'needs OAuth client ID' },
+        { id: 'googledrive', name: 'Google Drive', mark: 'GD', category: 'Productivity', blurb: 'Search Drive, read files and inspect metadata and permissions.', auth: 'oauth', local: false, docs: 'https://developers.google.com/workspace/drive/api/guides/configure-mcp-server', keys: [{ field: 'clientId', label: 'OAuth client ID', kind: 'oauth', required: true, placeholder: 'Desktop-app client ID from Google Auth Platform; redirect http://localhost:41999/oauth/callback' }], tokenAuth: true, sharedClient: true, authorizeUrl: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true', note: 'Google needs an agentic Desktop-app OAuth client with drive.readonly and drive.file scopes.', popular: true, installed: true, state: 'needs-key', toolCount: 0, error: 'needs OAuth client ID' },
         { id: 'composio', name: 'Composio', mark: 'CO', category: 'Dev tools', blurb: 'Managed OAuth for 1500+ apps through one connection.', auth: 'key', local: false, docs: 'https://docs.composio.dev/docs/composio-connect', keys: [{ field: 'x-consumer-api-key', label: 'Composio consumer key', kind: 'header', required: true, placeholder: 'From your Composio Connect settings' }], popular: true, installed: false, state: 'new' },
         { id: 'context7', name: 'Context7', mark: 'C7', category: 'Dev tools', blurb: 'Up-to-date, version-specific documentation for libraries.', auth: 'key', local: false, docs: 'https://github.com/upstash/context7', keys: [{ field: 'Authorization', label: 'API key (optional)', kind: 'header', required: false, placeholder: 'Leave empty for the free anonymous tier' }], popular: true, installed: false, state: 'new' },
         { id: 'figma', name: 'Figma', mark: 'F', category: 'Design', blurb: 'Read design context from files and turn UI into editable layers.', auth: 'oauth', local: false, docs: 'https://developers.figma.com/docs/figma-mcp-server/', keys: [], popular: false, installed: false, state: 'new' },
