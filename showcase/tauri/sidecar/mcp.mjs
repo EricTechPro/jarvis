@@ -289,6 +289,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   return { ready, probe, add, patch, remove, setEnabled, login, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name],
     entry: (name) => read().mcpServers[name] ?? null,
     setClientSecret, setProviderSecret, hasToken, clearToken,
+    accessToken: async (name) => authAll().servers?.[name]?.tokens?.access_token ?? null,
     dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
 

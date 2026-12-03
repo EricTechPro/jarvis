@@ -1845,6 +1845,21 @@ function openAuthUrl(name, url) {
   } catch (e) { logLine('mcp_auth_open_failed', { name, error: String(e?.message ?? e).slice(0, 200) }); }
 }
 
+/** Ask the MCP server itself why it refused the token: Google's body names the missing Cloud setting. */
+async function mcpRefusal(name) {
+  const e = mcp.entry(name);
+  const token = await mcp.accessToken(name).catch(() => null);
+  if (!e?.url || !token) return null;
+  try {
+    const r = await fetch(e.url, { method: 'POST', headers: {
+      Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+    }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+    const body = (await r.text()).slice(0, 600);
+    logLine('mcp_diagnostic', { name, status: r.status, body });
+    return { status: r.status, body };
+  } catch (err) { logLine('mcp_diagnostic', { name, error: String(err?.message ?? err).slice(0, 200) }); return null; }
+}
+
 // ---------- replies: text only, or voice and text ----------
 // A new look brings its voice: it greets you in it (its "One sec." beats are made again).
 function setLook(l) {
@@ -2701,12 +2716,13 @@ async function onMenu(id, via) {
       : what === 'login' ? mcp.hasToken(name).then((ok) => mcp.login(name, (u) => openAuthUrl(name, u), { force: !ok })).then(() => say(`${name} is connected.`, 'happy'))
         : mcp.setEnabled(name, what === 'on');
     panel();
-    await done.catch((e) => {
+    await done.catch(async (e) => {
       logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) });
       const msg = String(e?.message ?? e);
       if (what === 'login' && /403|forbidden/i.test(msg)) {
-        panelNote(`${name}: Google nega l'accesso (403). In Google Cloud abilita il servizio MCP del prodotto e spunta “Use this client for an AI-powered agent” sull'OAuth client.`, true);
-        say(`${name} is blocked by Google: check the MCP service and the agentic OAuth client flag.`, 'concerned');
+        const d = await mcpRefusal(name);
+        panelNote(`${name}: Google nega l'accesso (403)${d?.body ? `: ${d.body.replace(/\s+/g, ' ').slice(0, 220)}` : '. Controlla il servizio MCP e il flag “AI-powered agent” del client.'}`, true);
+        say(`${name} is blocked by Google. The exact reason is in the panel.`, 'concerned');
       } else if (what === 'login' && /client secret|invalid_client/i.test(msg)) {
         panelNote(`${name}: Client ID e client secret non corrispondono. Ricopiali dallo stesso client in Google Cloud (pulsanti Client ID e Client secret).`, true);
         say(`${name}'s sign-in didn't finish: the client ID and secret don't match.`, 'concerned');
