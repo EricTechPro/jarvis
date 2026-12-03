@@ -980,7 +980,9 @@
         ui.conn.open ? catalogBrowser() : null,
         el('div', { className: 'group paged' }, box),
       ].filter(Boolean),
-      foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),
+      foot: foot(el('span', { className: 'row-btns' },
+        btn('Verify all', () => act('mcp:verify'), { k: 'mcp:verify', aria: 'Check every connection and every tool' }),
+        btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' })), nav),
     };
   }
 

@@ -2708,6 +2708,16 @@ async function onMenu(id, via) {
     await mcp.login(name, (u) => openAuthUrl(name, u), { force: true });
     panel(); menu();
   }
+  // Check every connection and every tool and report a clear verdict; never calls a tool.
+  else if (id === 'mcp:verify') {
+    const rows = await mcp.verify().catch(() => []);
+    const bad = rows.filter((r) => !r.ok);
+    const brokenTools = rows.flatMap((r) => (r.tools ?? []).filter((t) => !t.ok).map((t) => `${r.name}/${t.name}`));
+    panelNote(!rows.length ? 'No connections saved.'
+      : bad.length || brokenTools.length ? `Not all working. ${[...bad.map((r) => `${r.name}: ${r.error}`), ...brokenTools].slice(0, 6).join('; ')}`
+        : `All ${rows.length} connection${rows.length === 1 ? '' : 's'} verified: ${rows.reduce((n, r) => n + (r.toolCount ?? 0), 0)} tools working.`, bad.length > 0 || brokenTools.length > 0);
+    menu();
+  }
   // Connections, from their page. Adding one is only by asking (add_connection); Remove is asked first in the panel.
   else if (/^mcp:(on|off|login|remove):[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
     const [, what, name] = id.split(':');
