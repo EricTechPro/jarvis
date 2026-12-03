@@ -732,7 +732,7 @@ const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
 // The app library (connectors.mjs): a curated, Composio-like directory of official MCP servers. Clicking one in
 // the panel uses the same safety checks and secret store as asking in chat.
 const connectors = createConnectors({
-  mcp, allowActions: () => !!config.allowActions, openUrl: (u) => openUrl(u),
+  mcp, allowActions: () => !!config.allowActions, openUrl: (u) => openAuthUrl('OAuth sign-in', u),
   clientIdFor: (provider) => config.oauthClients?.[provider] ?? '',
   rememberClientId: (provider, id) => {
     config.oauthClients = { ...(config.oauthClients ?? {}), [provider]: id };
@@ -741,7 +741,7 @@ const connectors = createConnectors({
   log: (kind, data) => logLine(kind, data),
 });
 tools.push(...createMcpTools({
-  mcp, catalog: connectors, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openUrl(u),
+  mcp, catalog: connectors, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openAuthUrl('Connection', u),
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
 }));
@@ -1832,6 +1832,18 @@ function openUrl(url) {
   const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
   execFile(cmd, args, () => {});
 }
+/** OAuth sign-in: open the browser AND keep a clickable fallback in the panel, since Start-Process can fail
+ *  silently on Windows and a flow with no callback leaves the connection stuck at "needs sign-in". */
+function openAuthUrl(name, url) {
+  const u = String(url);
+  logLine('mcp_auth_url', { name, url: u.slice(0, 1500) });
+  say(`Opening ${name}'s sign-in in your browser. If nothing opens, the link is in the panel.`, 'happy');
+  if (panelOpen) send({ type: 'panel', msg: { kind: 'auth_url', name, url: u } });
+  try {
+    if (process.platform === 'win32') winOpen(u).catch((e) => logLine('mcp_auth_open_failed', { name, error: String(e?.message ?? e).slice(0, 200) }));
+    else openUrl(u);
+  } catch (e) { logLine('mcp_auth_open_failed', { name, error: String(e?.message ?? e).slice(0, 200) }); }
+}
 
 // ---------- replies: text only, or voice and text ----------
 // A new look brings its voice: it greets you in it (its "One sec." beats are made again).
@@ -2662,7 +2674,7 @@ async function onMenu(id, via) {
     const [, what, name] = id.split(':');
     if (!mcp.has(name)) return;
     const done = what === 'remove' ? mcp.remove(name).then(() => panelNote(`Removed ${name}.`))
-      : what === 'login' ? (say(`Opening ${name}'s sign-in in your browser.`, 'happy'), mcp.login(name, (u) => openUrl(u), { force: true }).then(() => say(`${name} is connected.`, 'happy')))
+      : what === 'login' ? mcp.login(name, (u) => openAuthUrl(name, u), { force: true }).then(() => say(`${name} is connected.`, 'happy'))
         : mcp.setEnabled(name, what === 'on');
     panel();
     await done.catch((e) => { logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) }); if (what === 'login') say(`${name}'s sign-in didn't finish: ${e.message}`, 'concerned'); else panelNote(`${name}: ${e.message}`, true); });

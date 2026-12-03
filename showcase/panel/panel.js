@@ -1289,6 +1289,14 @@
     n.removeAttribute('title'); n.className = `note${bad ? ' bad' : ''}`; n.hidden = false;
     clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, copy ? 20000 : bad ? 9000 : 5000);
   }
+  // The browser sometimes doesn't open on Windows. Keep the real authorization URL as a clickable fallback.
+  function authLink(name, url) {
+    const n = $('note');
+    n.replaceChildren(el('span', { textContent: `${name}: open the sign-in page here if no browser appeared.` }),
+      link('Open sign-in page', () => send({ type: 'open_link', url }), { k: 'note-auth', aria: `Open the ${name} sign-in page` }));
+    n.removeAttribute('title'); n.className = 'note'; n.hidden = false;
+    clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, 120000);
+  }
 
   // ---------------------------------------------------------------- sidebar and keys
   const TABS = Object.keys(PANES);
@@ -1401,6 +1409,7 @@
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
+    else if (m.kind === 'auth_url') authLink(m.name, m.url);
     else if (m.kind === 'brain') onBrain(m);
     else if (m.kind === 'copied' && m.which === 'problem') note(m.ok ? 'Copied the error details. Paste them into your report.' : "Couldn't copy the error details. Try Save diagnostics.", !m.ok);
     else if (m.kind === 'copied') {

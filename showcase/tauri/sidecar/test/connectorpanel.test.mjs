@@ -100,5 +100,12 @@ assert.deepEqual(sent.filter((m) => m.type === 'panel_conn_reconnect').at(-1),
 await type('#conn-q', 'context7');
 await click('[data-k="doc-context7"]');
 assert.ok(sent.some((m) => m.type === 'open_link' && /context7/.test(m.url)), 'docs open through open_link');
+
+// If the system browser doesn't open, the sidecar sends the real OAuth URL as a clickable fallback.
+page.__panel({ kind: 'auth_url', name: 'Google Docs', url: 'https://accounts.google.com/o/oauth2/auth?client_id=abc' });
+assert.ok($('[data-k="note-auth"]'), 'the sign-in fallback link is shown');
+await click('[data-k="note-auth"]');
+assert.ok(sent.some((m) => m.type === 'open_link' && m.url === 'https://accounts.google.com/o/oauth2/auth?client_id=abc'),
+  'the fallback opens through the checked open_link path');
 console.log('connectorpanel: library, search and connect ok');
 process.exit(0); // the Home page's clock would keep the process running
