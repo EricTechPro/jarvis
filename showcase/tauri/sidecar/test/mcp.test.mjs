@@ -75,7 +75,9 @@ await assert.rejects(mcp.login('notes', () => {}), /runs on this computer/);
 await mcp.add({ name: 'gdocs', url: 'https://docsmcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'web-id' }, oauthSecret: 'web-secret' });
 await mcp.login('gdocs', () => {}, { force: true });
 const authFile = path.join(TMP, '.gg', 'mcp-auth.json');
-assert.equal(JSON.parse(fs.readFileSync(authFile, 'utf8')).servers.gdocs.clientInformation.client_secret, 'web-secret', 'the token exchange can use the secret');
+const seeded = JSON.parse(fs.readFileSync(authFile, 'utf8')).servers.gdocs.clientInformation;
+assert.equal(seeded.client_secret, 'web-secret', 'the token exchange can use the secret');
+assert.equal(seeded.token_endpoint_auth_method, 'client_secret_post', 'client id and secret go in the token request body');
 assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('web-secret'), 'the secret never reaches mcp.json');
 
 // One Google client secret serves every Workspace connection; a second click reuses the in-flight login.

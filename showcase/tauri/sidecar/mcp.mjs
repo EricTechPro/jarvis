@@ -205,7 +205,9 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (clientSecret && cfg.oauth?.clientId) {
       const j = authAll();
       j.servers[name] = { ...(j.servers[name] ?? {}),
-        clientInformation: { ...(j.servers[name]?.clientInformation ?? {}), client_id: cfg.oauth.clientId, client_secret: clientSecret } };
+        clientInformation: { ...(j.servers[name]?.clientInformation ?? {}), client_id: cfg.oauth.clientId, client_secret: clientSecret,
+          // Google could not determine the client ID when the SDK chose Basic auth; post puts id + secret in the body.
+          token_endpoint_auth_method: 'client_secret_post' } };
       await fs.mkdir(path.dirname(authFile()), { recursive: true, mode: 0o700 });
     await fs.writeFile(authFile(), JSON.stringify(j, null, 2), { mode: 0o600 });
     }
