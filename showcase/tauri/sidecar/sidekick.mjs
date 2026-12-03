@@ -2698,7 +2698,7 @@ async function onMenu(id, via) {
     const [, what, name] = id.split(':');
     if (!mcp.has(name)) return;
     const done = what === 'remove' ? mcp.remove(name).then(() => panelNote(`Removed ${name}.`))
-      : what === 'login' ? mcp.login(name, (u) => openAuthUrl(name, u), { force: true }).then(() => say(`${name} is connected.`, 'happy'))
+      : what === 'login' ? mcp.hasToken(name).then((ok) => mcp.login(name, (u) => openAuthUrl(name, u), { force: !ok })).then(() => say(`${name} is connected.`, 'happy'))
         : mcp.setEnabled(name, what === 'on');
     panel();
     await done.catch((e) => {

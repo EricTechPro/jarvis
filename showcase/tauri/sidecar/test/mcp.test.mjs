@@ -89,6 +89,15 @@ const p1 = mcp.login('gdocs', () => {}, { force: true }), p2 = mcp.login('gdocs'
 assert.equal(p1, p2, 'concurrent sign-in clicks share one flow');
 await p1;
 
+// A browser flow can store a token while the panel is open: status must reflect it without a reconnect.
+const liveMcp = createMcp({ secrets, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
+await liveMcp.add({ name: 'live', url: 'https://drivemcp.googleapis.com/mcp/v1self', auth: 'oauth' });
+assert.equal(liveMcp.status().find((s) => s.name === 'live').state, 'needs-login');
+const store = JSON.parse(fs.readFileSync(authFile, 'utf8'));
+store.servers.live = { tokens: { access_token: 'ya29.live', token_type: 'Bearer' } };
+fs.writeFileSync(authFile, JSON.stringify(store));
+assert.equal(liveMcp.status().find((s) => s.name === 'live').state, 'connected', 'a token saved after connect flips the panel state');
+
 // Probing reports a failure without saving anything; unsafe servers are refused before anything runs.
 assert.deepEqual(await mcp.probe({ name: 'broken', command: 'broken-mcp' }), { ok: false, toolCount: 0, error: 'spawn ENOENT', requiresAuth: false });
 assert.equal(mcp.has('broken'), false);

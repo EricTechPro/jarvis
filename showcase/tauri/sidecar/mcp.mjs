@@ -54,7 +54,14 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   // even without a valid token, so "tools listed" is NOT proof of authorization: check the token store too.
   const authFile = () => { try { return getAppPaths().mcpAuthFile; } catch { return path.join(os.homedir(), '.gg', 'mcp-auth.json'); } };
   const authAll = () => { try { return JSON.parse(readFileSync(authFile(), 'utf8')); } catch { return { servers: {} }; } };
-  async function hasToken(name) { return hasTokenOpt ? !!(await hasTokenOpt(name)) : !!authAll().servers?.[name]?.tokens?.access_token; }
+  const tokenCache = new Set();
+  const tokenInFile = (name) => !!authAll().servers?.[name]?.tokens?.access_token;
+  const hasTokenSync = (name) => tokenCache.has(name) || (!hasTokenOpt && tokenInFile(name));
+  async function hasToken(name) {
+    const v = hasTokenOpt ? !!(await hasTokenOpt(name)) : tokenInFile(name);
+    if (v) tokenCache.add(name); else tokenCache.delete(name);
+    return v;
+  }
   async function clearToken(name) {
     const j = authAll();
     if (!j.servers?.[name]) return false;
@@ -90,7 +97,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (missing.length) { live.set(name, { ok: false, tools: [], needsKey: missing, error: `needs ${missing.join(', ')}` }); return live.get(name); }
     const [r] = await m.connectAllDetailed([cfg]);
     // An OAuth server that allows anonymous tools/list still needs a browser sign-in before calls work.
-    const needsAuth = entry.auth === 'oauth' && !(await hasToken(name));
+    const hasAuth = !!entry.url && (await hasToken(name));
+    const needsAuth = entry.auth === 'oauth' && !hasAuth;
     live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: r?.error ?? null,
       requiresAuth: !!r?.requiresAuth || needsAuth });
     log('mcp_connect', { name, ok: !!r?.ok, tools: r?.toolCount ?? 0, error: r?.error ? String(r.error).slice(0, 160) : null });
@@ -224,7 +232,12 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   function status() {
     return Object.entries(read().mcpServers).map(([name, e]) => {
       const l = live.get(name), on = e.enabled !== false;
-      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : l.ok ? 'connected' : 'error';
+      // The token store can gain a token after connect() ran (browser flow finishing). Recheck it on every status
+      // read so the panel stops showing "needs sign-in" for a connection that is actually authorized now.
+      const tokenNow = hasTokenSync(name) || !!e.headers?.Authorization;
+      const authMissing = (e.auth === 'oauth' && !tokenNow) || (!!l?.requiresAuth && !tokenNow);
+      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.needsKey ? 'needs-key'
+        : authMissing ? 'needs-login' : l.ok ? 'connected' : 'error';
       return { name, remote: !!e.url, where: whereOf(e), enabled: on, state, toolCount: l?.ok ? l.tools.length : 0, error: l && !l.ok ? l.error : null };
     });
   }
