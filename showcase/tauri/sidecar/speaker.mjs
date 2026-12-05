@@ -19,6 +19,7 @@ import { DEFAULT_VOICE, FISH_MODELS, FREE_MODEL, FishVoice, RATE, fishAccount } 
 import { StudioVoice, studioStatus } from './voicestudio.mjs';
 import { cueFeel } from './speech.mjs';
 import { GEMINI_DEFAULT_VOICE, GEMINI_MODEL, GEMINI_MODELS, GEMINI_PITCH, GEMINI_RATE, GeminiVoice, geminiAccount } from './gemini.mjs';
+import { PYTTSX3_DEFAULT_VOICE, PYTTSX3_MODEL, PYTTSX3_MODELS, PYTTSX3_RATE, Pyttsx3Voice, pyttsx3Account } from './pyttsx3.mjs';
 
 // The services that can speak. models: priciest first, the pick and the ones after it are tried in turn; pick:
 // the one used until the user picks (else the first); freeModel: the one for an account with no credit; rate:
@@ -27,6 +28,7 @@ import { GEMINI_DEFAULT_VOICE, GEMINI_MODEL, GEMINI_MODELS, GEMINI_PITCH, GEMINI
 export const PROVIDERS = {
   fish: { id: 'fish', name: 'Fish Audio', Voice: FishVoice, account: fishAccount, models: FISH_MODELS, freeModel: FREE_MODEL, rate: RATE, defaultVoice: DEFAULT_VOICE },
   gemini: { id: 'gemini', name: 'Gemini', Voice: GeminiVoice, account: geminiAccount, models: GEMINI_MODELS, pick: GEMINI_MODEL, freeModel: null, rate: GEMINI_RATE, play: Math.round(GEMINI_RATE * GEMINI_PITCH), defaultVoice: GEMINI_DEFAULT_VOICE, warmDelay: 15_000 },
+  pyttsx3: { id: 'pyttsx3', name: 'pyttsx3 (Jarvis)', Voice: Pyttsx3Voice, account: pyttsx3Account, models: PYTTSX3_MODELS, pick: PYTTSX3_MODEL, freeModel: null, rate: PYTTSX3_RATE, defaultVoice: PYTTSX3_DEFAULT_VOICE, noKey: true },
 };
 
 // Silence trimmed from both ends (a little kept), so a beat starts the moment it plays.
@@ -86,7 +88,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
-  let key = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null;
+  let key = null, noKeyOk = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null;
   // The pick and the cheaper ones after it (models run from priciest to free).
   const chain = () => P.models.slice(Math.max(0, P.models.indexOf(pref)));
   let beats = new Map(), recent = [], warming = null; // phrase → [base64 PCM], for the current key, voice and model
@@ -140,15 +142,16 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
 
   // Returns the account check: { ok, credit } or { ok: false, reason: 'key' | 'network' }.
   async function check() {
-    if (!key) return { ok: false, reason: 'key' };
+    if (!key && !P.noKey) return { ok: false, reason: 'key' };
     if (checking) return checking;
     const p = P;
-    const mine = checking = p.account(key).then((a) => {
+    const mine = checking = (p.noKey ? p.account() : p.account(key)).then((a) => {
       if (P !== p) return a; // the service was changed while this was out: its answer is about the old one
       // No credit: the free tier. Credit again: back to the best model, else keep the paid one that worked.
-      if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : model === p.freeModel ? pref : model;
+      if (p.noKey) noKeyOk = !!a.ok;
+      else if (a.ok) model = a.credit != null && a.credit <= 0.01 && p.freeModel ? p.freeModel : model === p.freeModel ? pref : model;
       log(`${p.id}_account`, { ok: a.ok, reason: a.reason, model });
-      if (a.ok) warm();
+      if (a.ok && !p.noKey) warm();
       return a;
     }).finally(() => { if (checking === mine) checking = null; });
     return mine;
@@ -285,7 +288,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   /** A new reply's voice, its socket opening now. say(sentence) as they come, then end(). */
   function start() {
     if (localOn) return startLocal();
-    if (!key) return null;
+    if (!key && !(P.noKey && noKeyOk === true)) return null;
     stopAll();
     const id = `s${++seq}`, said = [];
     let ended = false, tries = 0, v = null, heard = false, done = false, beat = false, t0 = Date.now();
@@ -327,10 +330,10 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     const connect = (m) => {
       tries++;
       const cbs = {
-        onAudio: (pcm) => {
+        onAudio: (pcm, rate) => {
           if (done) return;
           if (!heard) { heard = true; if (m !== model) model = m; log('speech_first_audio', { id, model: m, ms: Date.now() - t0 }); }
-          emit({ kind: 'speech', id, rate: P.play ?? P.rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
+          emit({ kind: 'speech', id, rate: rate ?? P.play ?? P.rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
         },
         onEnd: () => finish(true),
         onError: async (err) => {
@@ -380,29 +383,31 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     // the key is real, not that the service will speak with it (Gemini refuses some regions; free allowances run out).
     // { ok: true } or { ok: false, status, message }.
     probe(text = 'Hi.') {
-      if (localOn || !key) return Promise.resolve(localOn ? { ok: true } : { ok: false, status: null, message: 'no key' });
+      if (localOn) return Promise.resolve({ ok: true });
+      if (!key && !P.noKey) return Promise.resolve({ ok: false, status: null, message: 'no key' });
       return new Promise((done) => {
         const v = new P.Voice({ key, voice, model, onAudio: () => { v.abort(); done({ ok: true }); }, onEnd: () => done({ ok: true }), onError: (e) => done({ ok: false, status: e.status ?? null, message: e.message }) }).open();
         v.say(text); v.end();
       });
     },
-    setVoice(v) { if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key) warm(); },
-    // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
+    setVoice(v) { if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key && !P.noKey) warm(); },
+    // Fish Audio, Gemini, pyttsx3 or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
     setProvider(id) {
       const p = all[id];
       dropPrewarm(); // a socket opened for the old service is never used for the new one
       if (id === 'voicestudio') {
         if (localOn) return;
-        if (key) stopAll();
-        localOn = true; key = null; checking = null; warming = null; beats = new Map();
+        if (current || key || P?.noKey) stopAll();
+        localOn = true; key = null; noKeyOk = null; checking = null; warming = null; beats = new Map();
         checkLocal();
         return;
       }
       if (!p || (p === P && !localOn)) return;
       stopWarm();
-      if (key || localOn) stopAll(); // nothing can be playing without a key or VoiceStudio (and nothing is sent when the app is just starting)
-      localOn = false; P = p; key = null; checking = null; warming = null; beats = new Map();
+      if (current || key || localOn || P?.noKey) stopAll(); // abort any active reply (including keyless pyttsx3) before switching
+      localOn = false; P = p; key = null; noKeyOk = null; checking = null; warming = null; beats = new Map();
       voice = p.defaultVoice; pref = p.pick ?? p.models[0]; model = pref;
+      if (p.noKey) check();
     },
     get provider() { return localOn ? 'voicestudio' : P.id; },
     // How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before.
@@ -418,7 +423,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     checkLocal,
     get ready() { return beats.size + beatPhrases.filter((p) => !beats.has(p) && shipped()?.has(p)).length; },
     get model() { return model; },
-    get on() { return localOn || !!key; },
+    get on() { return localOn || (P.noKey ? noKeyOk === true : !!key); },
     check,
     start,
     prewarm,
