@@ -326,9 +326,11 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (['eval', 'source', '.'].includes(name)) return verdict(ASK);
   if ((name === 'killall' || name === 'pkill') && /\b(WindowServer|loginwindow|launchd|kernel_task|Finder|Dock|SystemUIServer|coreaudiod)\b/i.test(joined)) return verdict(BLOCK, `stopping ${joined} would break the Mac until a restart.`);
   if (name === 'kill' && /(^|\s)(-\d+\s+)?(1|-1)$/.test(joined)) return verdict(BLOCK, '`kill` on every process would crash the Mac.');
-  if (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'trash') {
+  if (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'trash' || name === 'del' || name === 'erase') {
     const recursive = /(^|\s)-[a-zA-Z]*[rR]|--recursive/.test(joined);
-    const targets = args.filter((a) => !a.startsWith('-'));
+    // cmd's own switches (/q, /f) start with a slash and are not paths.
+    const winDel = name === 'del' || name === 'erase';
+    const targets = args.filter((a) => !a.startsWith('-') && !(winDel && /^\/\w?$/.test(a)));
     const broad = targets.some((t) => {
       const abs = /[*?]/.test(t) && path.dirname(t) === '.' ? home : norm(t.replace(/\/\*$/, ''), home);
       return abs === '/' || abs === home || path.dirname(abs) === '/' || abs === path.join(home, 'Library') || abs === path.join(home, 'Desktop') || abs === path.join(home, 'Documents') || abs === path.join(home, 'Downloads') || /^\$(HOME|\{HOME\})\/?$/.test(t) || t === '..' || t === '../' || t === '~/' || t === '*';
