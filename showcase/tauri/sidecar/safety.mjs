@@ -359,6 +359,13 @@ function treeTargets(name, args, pathArgs, joined, cwd, home) {
   return [];
 }
 
+// A folder nothing may clear out with cmd's del or rd: a drive, the home folder or one above it, another user's, Desktop,
+// Documents or Downloads, also written as everything in it (C:\Users\ken\*, *.*). Windows ignores letter case.
+function wholeFolder(p, home) {
+  const a = norm(p.replace(/^%userprofile%/i, '~').replace(/(^|[\\/])\*(\.\*)?$/, '$1'), home).toLowerCase(), h = home.toLowerCase();
+  return a === h || h.startsWith(a + '/') || /^[a-z]:$/.test(a) || path.dirname(a) === path.dirname(h) || /\/(desktop|documents|downloads)$/.test(a);
+}
+
 // A command inside another one. Both readings of a wrapped shell come to the same text, so each is judged once per
 // top-level command (`inside`), whatever its answer depends on being part of the key: without that, the work doubled
 // with every shell in a shell. own, readOnly and home are the same all through.
@@ -370,6 +377,8 @@ function within(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside }) {
 }
 // One command, by its plain reading and, behind a wrapper or a redirect, by the close one too: the stricter counts.
 function checkSimple(text, pipeIn, home, cwd, opts) {
+  // cmd takes switches stuck to the name too: del/s/q, rd/s.
+  text = text.replace(/^\s*(del|erase|rd|rmdir)(?=\/[a-z?])/i, '$1 ');
   const ws = words(text), plain = checkProgram(program(ws), pipeIn, home, cwd, opts);
   if (plain.level === BLOCK || !(/[<>]/.test(ws[0] ?? '') || ws.some(wrapperOf))) return plain;
   // Past so many close readings in one command, only the plain one is left: then it asks, and still blocks what that blocks.
@@ -412,10 +421,12 @@ function checkProgram(prog, pipeIn, home, cwd, opts) {
   if (name === 'systemctl' && /\b(enable|disable|reenable|preset|start|stop|restart|reload|try-restart|kill|mask|unmask|link|edit|revert|set-default|isolate|daemon-reload|reboot|poweroff|halt|suspend|hibernate|set-environment|import-environment)\b/.test(joined)) return verdict(BLOCK, '`systemctl` here installs, starts or stops background services.');
   if (['gdbus', 'dbus-send', 'busctl', 'qdbus', 'qdbus6'].includes(name) && /org\.freedesktop\.(secrets|impl\.portal\.Secret)|org\.kde\.kwalletd|org\.gnome\.keyring|org\.freedesktop\.systemd1/i.test(joined)) return verdict(BLOCK, `\`${name}\` here would reach your saved passwords or background services.`);
   if ((name === 'powershell' || name === 'pwsh') && /(-e(nc(odedcommand)?)?\s|iex\b|invoke-expression|downloadstring|downloadfile|invoke-webrequest|\biwr\b|start-bitstransfer|set-executionpolicy|remove-item\b.*-recurse)/i.test(joined)) return verdict(BLOCK, 'that PowerShell command downloads and runs code, or deletes whole folders.');
-  if (['rd', 'rmdir', 'del', 'erase'].includes(name) && /\/s\b/i.test(joined)) {
-    const t = args.filter((a) => !a.startsWith('/'));
-    if (!t.length || t.some((x) => { const a = norm(x.replace(/[\\/]\*(\.\*)?$/, ''), home); return a === home || /^[a-z]:\/?$/i.test(a) || path.dirname(a) === path.dirname(home) || /\/(Desktop|Documents|Downloads)$/i.test(a); })) return verdict(BLOCK, 'that would delete a whole folder like your home, Desktop or Documents.');
-    return verdict(ASK, 'This deletes folders and everything inside them.');
+  // cmd's switches start with a slash (/s, /q, /f) and are not paths.
+  const cmdDel = name === 'del' || name === 'erase';
+  if (cmdDel || ((name === 'rd' || name === 'rmdir') && /\/s\b/i.test(joined))) {
+    const tree = /\/s\b/i.test(joined), t = args.filter((a) => !a.startsWith('/')).map(at);
+    if ((tree && !t.length) || t.some((x) => wholeFolder(x, home))) return verdict(BLOCK, 'that would delete a whole folder like your home, Desktop or Documents.');
+    if (tree) return verdict(ASK, 'This deletes folders and everything inside them.');
   }
   if (pipeIn && SHELLS.has(name)) return verdict(BLOCK, `piping into \`${name}\` runs code that hasn't been checked (like a downloaded script).`);
   if (SHELLS.has(name) && /(^|\s)-(c|e)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
@@ -457,7 +468,7 @@ function checkProgram(prog, pipeIn, home, cwd, opts) {
   // Any path that looks like a secret, in any command, means no: also where a symlink leads, and every file a
   // wildcard would match (~/.ss*/id_* matches no rule as written, but the shell turns it into ~/.ssh/id_rsa).
   for (const a of pathArgs) {
-    if (!/[/~.]/.test(a) || a.startsWith('-') && !a.includes('=')) continue;
+    if (!/[/\\~.]/.test(a) || a.startsWith('-') && !a.includes('=')) continue;
     const t = a.includes('=') ? a.split('=').slice(1).join('=') : a;
     if (/^[a-z]+:\/\//i.test(t)) continue;
     const isSecret = (x) => bothOf(norm(x, home)).some((n) => SECRET.some((re) => re.test(rel(n, home)) || re.test(n))) || SECRET.some((re) => re.test(x));
@@ -468,6 +479,7 @@ function checkProgram(prog, pipeIn, home, cwd, opts) {
       if (hits.some(isSecret)) return verdict(BLOCK, `${t} matches files with passwords or keys, so I never touch it.`);
     }
   }
+  if (cmdDel) return verdict(ASK, 'This deletes files.');
   // Making folders is like write_file making a new file: fine where writing is, a yes elsewhere, never where it's blocked.
   if (name === 'mkdir') {
     for (const a of pathArgs.filter((x) => !x.startsWith('-'))) {
