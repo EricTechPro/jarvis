@@ -16,7 +16,9 @@
   let state = null, tab = 'home', deferred = false;
   // What's open in the panel itself: a key field (provider id, 'fish' or 'gemini'), the row action waiting for its
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
-  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set() };
+  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set(),
+    // The Connections tab's app library (a Composio-like directory of official MCP servers).
+    conn: { open: false, q: '', cat: 'All', keyFor: null, values: {}, methods: {}, setupFor: null, setupValues: {} } };
   let armTimer = 0;
   const disarm = () => { clearTimeout(armTimer); if (ui.arm) { ui.arm = null; return true; } return false; };
 
@@ -946,26 +948,41 @@
           link(j.paused ? 'Resume' : 'Pause', () => act(`job:${j.paused ? 'resume' : 'pause'}:${j.id}`), { k: `job:pause:${j.id}`, aria: `${j.paused ? 'Resume' : 'Pause'} ${j.title}` }),
           armed('Remove', 'Confirm', `job:remove:${j.id}`, `job:remove:${j.id}`, `Remove ${j.title}`))))) : el('p', { className: 'empty', textContent: 'No scheduled jobs yet.' }));
   }
-  // Apps and services I use through their MCP servers. They're added by asking me (I find the server, ask before
-  // connecting, and take any key in the chat input); here they're switched off, signed in to or removed.
-  const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`, 'needs-login': () => 'Needs sign-in', 'needs-key': (x) => `Needs a key${x.error ? ` (${x.error.replace(/^needs /, '')})` : ''}`,
-    error: (x) => `Not working: ${x.error ?? 'no answer'}`, off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
+  // Apps and services I use through their MCP servers. The library above is a small Composio-like directory:
+  // pick an app, sign in or paste its key, and it joins the list below, where it can be switched off or removed.
+  const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`,
+    'needs-login': () => 'Needs sign-in', 'needs-key': () => 'Needs a key', error: () => 'Not working',
+    off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
   function connectionsTab() {
     const list = state.connections ?? [];
     const { box, nav } = paged('connections', list, (x) => {
       const bad = x.state === 'error' || x.state === 'needs-key' || x.state === 'needs-login';
-      return el('li', { className: 'acct' }, el('div', { className: 'setting' },
-        el('span', { id: `lbl-mcp-${x.name}` }, el('span', { className: 'acct-name' }, x.name, x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
-          el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where })),
-        el('span', { className: 'row-btns' },
-          x.state === 'needs-login' ? link('Sign in', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Sign in to ${x.name}` }) : null,
-          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
+      const entry = (state.connectorCatalog ?? []).find((e) => e.id === x.name);
+      const open = ui.conn.setupFor === x.name;
+      return el('li', { className: `acct${bad ? ' bad' : ''}` },
+        el('div', { className: 'acct-head' },
+          el('span', { id: `lbl-mcp-${x.name}`, className: 'acct-name' }, x.name,
+            x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
+          el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where }),
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
-            on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } }))));
+            on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } })),
+        x.error ? el('div', { className: 'acct-error', textContent: x.error, title: x.error }) : null,
+        el('div', { className: 'acct-actions' },
+          entry ? btn(open ? 'Close setup' : x.state === 'connected' ? 'Reauthorize' : x.state === 'needs-login' ? 'Sign in' : 'Setup', () => {
+            ui.conn.setupFor = open ? null : x.name; ui.conn.setupValues = {}; renderConnSetup(); render(`setup:${x.name}`);
+          }, { kind: 'primary mini', k: `setup:${x.name}`, aria: `Set up ${x.name}` }) : null,
+          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`)));
     }, { label: 'Connections', empty: 'No apps connected yet.' });
     return {
-      body: [group(null, 'Apps like Linear and Notion I can use for you.', null), el('div', { className: 'group paged' }, box)],
-      foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),
+      body: [
+        group(null, 'Apps and services I can use for you. Browse the library to connect one in a click.', null,
+          btn(ui.conn.open ? 'Hide app library' : 'Browse app library', () => { ui.conn.open = !ui.conn.open; ui.conn.keyFor = null; render('conn-browse'); }, { k: 'conn-browse' })),
+        ui.conn.open ? catalogBrowser() : null,
+        el('div', { className: 'group paged' }, box),
+      ].filter(Boolean),
+      foot: foot(el('span', { className: 'row-btns' },
+        btn('Verify all', () => act('mcp:verify'), { k: 'mcp:verify', aria: 'Check every connection and every tool' }),
+        btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' })), nav),
     };
   }
   function durationSetting({ id, label, hint, aria, value, max }) {
@@ -991,6 +1008,103 @@
   function panelSetting() {
     const max = state.panelSecsMax ?? 300;
     return durationSetting({ id: 'panelsecs', label: 'Results card duration', hint: `1–${max} seconds · empty = automatic (60 seconds)`, aria: 'Results card duration in seconds', value: state.panelSecs, max });
+  }
+
+  // The app library: searchable, filterable cards. The sidecar sends the entries as part of the panel state, so no
+  // secrets ever reach this file; keys typed below go straight back as a panel_conn_connect message.
+  const sendConn = (id, values, reconnect = false, method = 'browser') => {
+    const clean = {};
+    for (const [k, v] of Object.entries(values ?? {})) if (typeof v === 'string' && v.trim()) clean[k] = v.trim();
+    ui.conn.keyFor = null; ui.conn.values = {}; ui.conn.setupFor = null; ui.conn.setupValues = {};
+    renderConnSetup();
+    send({ type: reconnect ? 'panel_conn_reconnect' : 'panel_conn_connect', id, values: clean, method });
+  };
+  function connKeyForm(e, reconnect = false, values = ui.conn.values, tag = e.id) {
+    const method = e.tokenAuth ? (ui.conn.methods[e.id] ?? 'browser') : 'browser';
+    const field = (k, label = k.label) => el('label', { className: 'catfield' },
+      el('span', {}, label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
+      el('input', { className: 'px field', type: k.kind === 'oauth' ? 'text' : 'password', value: values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
+        'aria-label': label, on: { input: (ev) => { values[k.field] = ev.target.value; } } }));
+    return el('div', { className: 'catkeys' },
+      e.tokenAuth ? el('div', { className: 'catbar', role: 'group', 'aria-label': 'Authorization method' },
+        el('button', { className: `px btn mini${method === 'browser' ? ' on' : ''}`, type: 'button', textContent: 'Browser sign-in', 'aria-pressed': String(method === 'browser'), 'data-k': `authbrowser-${tag}`,
+          on: { click: () => { ui.conn.methods[e.id] = 'browser'; refreshConn(); } } }),
+        el('button', { className: `px btn mini${method === 'token' ? ' on' : ''}`, type: 'button', textContent: 'Access token', 'aria-pressed': String(method === 'token'), 'data-k': `authtoken-${tag}`,
+          on: { click: () => { ui.conn.methods[e.id] = 'token'; refreshConn(); } } })) : null,
+      method === 'token' ? field({ field: 'accessToken', label: 'Temporary access token', kind: 'header', required: true, placeholder: 'Bearer token — expires in about an hour' }, 'Temporary access token')
+        : e.keys.map((k) => field(k)),
+      method === 'browser' && e.authorizeUrl ? link('Create OAuth client', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `oauthsetup-${tag}`, aria: `Open the ${e.name} OAuth client setup` }) : null,
+      el('div', { className: 'row-btns' },
+        btn(reconnect ? 'Save and authorize' : (e.auth === 'oauth' && method === 'browser' ? 'Authorize in browser' : 'Connect'), () => sendConn(e.id, values, reconnect, method), { kind: 'primary mini', k: `conngo-${tag}` }),
+        link('Cancel', () => { ui.conn.keyFor = null; ui.conn.setupFor = null; refreshConn(); }, { k: `conncancel-${tag}` })));
+  }
+  // The setup form lives outside the paged list: a tall form inside a paged row gets clipped and its button
+  // becomes unreachable. This strip sits above the footer and is always in view.
+  function renderConnSetup() {
+    const box = $('connsetup');
+    if (!box) return;
+    const entry = ui.conn.setupFor ? (state.connectorCatalog ?? []).find((e) => e.id === ui.conn.setupFor) : null;
+    if (!entry) { box.hidden = true; box.replaceChildren(); return; }
+    box.replaceChildren(el('div', { className: 'setuphead' }, el('span', { textContent: `Set up ${entry.name}` }),
+      link('Close', () => { ui.conn.setupFor = null; renderConnSetup(); }, { k: 'setup-close' })),
+      connKeyForm(entry, true, ui.conn.setupValues));
+    box.hidden = false;
+  }
+  function connCard(e) {
+    const open = ui.conn.keyFor === e.id;
+    const broken = e.installed && (e.state === 'needs-key' || e.state === 'error' || e.state === 'needs-login');
+    const note = e.installed ? (CONN_STATE[e.state] ?? CONN_STATE.idle)(e)
+      : e.auth === 'oauth' ? 'Browser sign-in' : e.auth === 'key' ? 'Needs a key' : 'No key needed';
+    const connect = () => {
+      if (e.keys.some((k) => k.required)) { ui.conn.keyFor = e.id; ui.conn.values = {}; refreshConn(); }
+      else sendConn(e.id, {}, broken);
+    };
+    return el('div', { className: `catcard${open ? ' open' : ''}` },
+      el('div', { className: 'cattop' },
+        el('span', { className: 'catmark', 'aria-hidden': 'true', textContent: e.mark }),
+        el('span', { className: 'catname', textContent: e.name }),
+        el('small', { className: 'catcat', textContent: e.category })),
+      el('p', { className: 'catblurb', textContent: e.blurb }),
+      e.note ? el('p', { className: 'catnote', textContent: e.note }) : null,
+      el('div', { className: 'catfoot' },
+        e.installed ? el('span', { className: 'catstate', textContent: note }) : el('small', { className: 'catstate', textContent: note }),
+        e.authorizeUrl ? link('Setup', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `setup-${e.id}`, aria: `Create an OAuth client for ${e.name}` }) : null,
+        e.docs ? link('Docs', () => send({ type: 'open_link', url: e.docs }), { k: `doc-${e.id}`, aria: `Open the ${e.name} MCP docs` }) : null,
+        broken ? btn('Reconnect', connect, { kind: 'primary mini', k: `conn-${e.id}`, aria: `Reconnect ${e.name}` })
+          : e.installed ? null : btn(e.auth === 'oauth' ? 'Authorize' : 'Connect', connect, { kind: 'primary mini', k: `conn-${e.id}`, aria: `Connect ${e.name}` })),
+      open ? connKeyForm(e, broken) : null);
+  }
+  function catalogBrowser() {
+    const all = state.connectorCatalog ?? [];
+    const cats = ['Popular', 'All', ...new Set(all.map((e) => e.category))];
+    const q = ui.conn.q.trim().toLowerCase();
+    const hits = all.filter((e) => {
+      if (ui.conn.cat === 'Popular' && !e.popular) return false;
+      if (ui.conn.cat !== 'All' && ui.conn.cat !== 'Popular' && e.category !== ui.conn.cat) return false;
+      return !q || `${e.name} ${e.id} ${e.blurb} ${e.category}`.toLowerCase().includes(q);
+    });
+    const chips = el('div', { className: 'catbar', role: 'group', 'aria-label': 'App categories' }, cats.map((c) =>
+      el('button', { className: `px btn mini${ui.conn.cat === c ? ' on' : ''}`, type: 'button', textContent: c, 'aria-pressed': String(ui.conn.cat === c), 'data-k': `cat-${c}`,
+        on: { click: () => { ui.conn.cat = c; ui.conn.keyFor = null; refreshConn(); } } })));
+    const search = el('div', { className: 'find' }, el('span', { className: 'px field' },
+      el('input', { type: 'search', id: 'conn-q', value: ui.conn.q, placeholder: `Search ${all.length} apps`, 'aria-label': 'Search the app library', autocomplete: 'off', spellcheck: false,
+        on: { input: (ev) => { ui.conn.q = ev.target.value; ui.conn.keyFor = null; refreshConn(); },
+          keydown: (ev) => { if (ev.key === 'Escape' && ui.conn.q) { ev.preventDefault(); ev.stopPropagation(); ev.target.value = ui.conn.q = ''; refreshConn(); } } } })));
+    const grid = el('div', { className: 'catgrid' }, hits.length ? hits.map(connCard) : el('p', { className: 'empty', textContent: q ? `No app matches “${ui.conn.q.trim()}”.` : 'No apps in this category.' }));
+    return el('div', { className: 'catalog', id: 'conn-catalog' }, search, chips, grid);
+  }
+  // Redraw only the library, so typing in its search or key fields keeps the caret and focus.
+  function refreshConn() {
+    const old = $('conn-catalog');
+    if (!old) return render('conn-browse');
+    const a = document.activeElement, focus = a?.id ? { id: a.id, start: a.selectionStart, end: a.selectionEnd } : null;
+    old.replaceWith(catalogBrowser());
+    if (focus) {
+      const n = $(focus.id);
+      if (n) { n.focus(); try { n.setSelectionRange(focus.start, focus.end); } catch {} }
+    }
+    fit();
+    renderConnSetup();
   }
   // What I may do, and when I start.
   function generalPage() {
@@ -1225,6 +1339,14 @@
     n.removeAttribute('title'); n.className = `note${bad ? ' bad' : ''}`; n.hidden = false;
     clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, copy ? 20000 : bad ? 9000 : 5000);
   }
+  // The browser sometimes doesn't open on Windows. Keep the real authorization URL as a clickable fallback.
+  function authLink(name, url) {
+    const n = $('note');
+    n.replaceChildren(el('span', { textContent: `${name}: open the sign-in page here if no browser appeared.` }),
+      link('Open sign-in page', () => send({ type: 'open_link', url }), { k: 'note-auth', aria: `Open the ${name} sign-in page` }));
+    n.removeAttribute('title'); n.className = 'note'; n.hidden = false;
+    clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, 120000);
+  }
 
   // ---------------------------------------------------------------- sidebar and keys
   const TABS = Object.keys(PANES);
@@ -1334,9 +1456,11 @@
       const first = !state; state = m.state;
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
+      renderConnSetup();
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
+    else if (m.kind === 'auth_url') authLink(m.name, m.url);
     else if (m.kind === 'brain') onBrain(m);
     else if (m.kind === 'copied' && m.which === 'problem') note(m.ok ? 'Copied the error details. Paste them into your report.' : "Couldn't copy the error details. Try Save diagnostics.", !m.ok);
     else if (m.kind === 'copied') {
@@ -1394,6 +1518,18 @@
         { name: 'notion', remote: true, where: 'https://mcp.notion.com/mcp', enabled: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
         { name: 'everything', remote: false, where: 'npx -y @modelcontextprotocol/server-everything', enabled: true, state: 'error', toolCount: 0, error: 'spawn npx ENOENT' },
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
+      // The library cards in the Connections tab (the sidecar sends the full list; these are preview samples).
+      connectorCatalog: [
+        { id: 'github', name: 'GitHub', mark: 'GH', category: 'Engineering', blurb: 'Repositories, issues, pull requests, code search and Actions.', auth: 'key', local: false, docs: 'https://github.com/github/github-mcp-server#using-a-github-pat', keys: [{ field: 'Authorization', label: 'Personal access token', kind: 'header', required: true, bearer: true, placeholder: 'Fine-grained token from github.com/settings/personal-access-tokens' }], popular: true, installed: true, state: 'connected', toolCount: 23, error: null },
+        { id: 'notion', name: 'Notion', mark: 'N', category: 'Productivity', blurb: 'Search your workspace; read, create and edit pages and databases.', auth: 'oauth', local: false, docs: 'https://developers.notion.com/docs/get-started-with-mcp', keys: [], popular: true, installed: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
+        { id: 'linear', name: 'Linear', mark: 'L', category: 'Planning', blurb: 'Find and update issues, projects, cycles and comments.', auth: 'oauth', local: false, docs: 'https://linear.app/docs/mcp', keys: [], popular: true, installed: true, state: 'connected', toolCount: 23, error: null },
+        { id: 'googledrive', name: 'Google Drive', mark: 'GD', category: 'Productivity', blurb: 'Search Drive, read files and inspect metadata and permissions.', auth: 'oauth', local: false, docs: 'https://developers.google.com/workspace/drive/api/guides/configure-mcp-server', keys: [{ field: 'clientId', label: 'OAuth client ID', kind: 'oauth', required: true, placeholder: 'Client ID from your Google OAuth client; redirect http://localhost:41999/oauth/callback' }, { field: 'clientSecret', label: 'OAuth client secret', kind: 'oauthsecret', required: false, placeholder: 'Web application clients only; leave empty for a Desktop app client' }], tokenAuth: true, sharedClient: true, authorizeUrl: 'https://console.cloud.google.com/apis/credentials', note: 'Google needs an agentic OAuth client (the AI-powered agent flag); a Web application client also needs its secret.', popular: true, installed: true, state: 'needs-key', toolCount: 0, error: 'needs OAuth client ID' },
+        { id: 'composio', name: 'Composio', mark: 'CO', category: 'Dev tools', blurb: 'Managed OAuth for 1500+ apps through one connection.', auth: 'key', local: false, docs: 'https://docs.composio.dev/docs/composio-connect', keys: [{ field: 'x-consumer-api-key', label: 'Composio consumer key', kind: 'header', required: true, placeholder: 'From your Composio Connect settings' }], popular: true, installed: false, state: 'new' },
+        { id: 'context7', name: 'Context7', mark: 'C7', category: 'Dev tools', blurb: 'Up-to-date, version-specific documentation for libraries.', auth: 'key', local: false, docs: 'https://github.com/upstash/context7', keys: [{ field: 'Authorization', label: 'API key (optional)', kind: 'header', required: false, placeholder: 'Leave empty for the free anonymous tier' }], popular: true, installed: false, state: 'new' },
+        { id: 'figma', name: 'Figma', mark: 'F', category: 'Design', blurb: 'Read design context from files and turn UI into editable layers.', auth: 'oauth', local: false, docs: 'https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/', keys: [{ field: 'clientId', label: 'OAuth client ID', kind: 'oauth', required: true, placeholder: 'Client ID from a Figma app whose redirect is http://localhost:41999/oauth/callback' }, { field: 'clientSecret', label: 'OAuth client secret', kind: 'oauthsecret', required: false, placeholder: 'From the same Figma app' }], confidential: true, authorizeUrl: 'https://www.figma.com/developers/apps', note: 'Figma rejects automatic registration: create an app, then paste its client ID and secret.', popular: false, installed: false, state: 'new' },
+        { id: 'filesystem', name: 'Filesystem', mark: 'FS', category: 'Local', blurb: 'Read and write files in a folder you choose.', auth: 'key', local: true, docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem', keys: [{ field: 'PATH', label: 'Folder it may access', kind: 'arg', required: true, placeholder: 'C:\\Users\\you\\Documents' }], popular: true, installed: false, state: 'new' },
+        { id: 'memory', name: 'Memory', mark: 'M', category: 'Local', blurb: 'A knowledge graph that persists between conversations.', auth: 'none', local: true, docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory', keys: [], popular: false, installed: false, state: 'new' },
+      ],
       name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
@@ -1428,7 +1564,7 @@
       intro: false,
     };
     if (q.has('busy')) Object.assign(s, { busy: true, status: { state: 'busy', text: 'Reading notes.md' } });
-    if (q.has('empty')) Object.assign(s, { recent: [], facts: [], commitments: [], jobs: [], skills: [], connections: [], usage: null });
+    if (q.has('empty')) Object.assign(s, { recent: [], facts: [], commitments: [], jobs: [], skills: [], connections: [], connectorCatalog: [], usage: null });
     if (q.has('many')) {
       const things = ['Prefers short answers', 'Drinks oat flat whites', 'Works late on Thursdays', 'Has a cat called Miso', 'Training for a 10k in March', 'Learning Japanese', 'Uses Figma for design', 'Ships on Fridays', 'Allergic to peanuts', 'Sister is called Ana'];
       s.facts = Array.from({ length: 100 }, (_, i) => ({ id: `f${i}`, text: `${things[i % things.length]}${i >= things.length ? ` (${Math.floor(i / things.length) + 1})` : ''}` }));
