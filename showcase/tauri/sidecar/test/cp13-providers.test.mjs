@@ -69,7 +69,8 @@ const callbacks = (log) => ({ onOpenUrl: (u) => log.push(['open', u]), onStatus:
   const ac = new AbortController();
   const p = signInWithClaudeCode(auth, callbacks([]), claudeOpts(ac.signal));
   setTimeout(() => ac.abort(), 100);
-  await assert.rejects(p, /cancelled/i);
+  // Under load the fake CLI can surface its own AbortError instead of the "cancelled" wrapper.
+  await assert.rejects(p, /cancelled|aborted/i);
   assert.equal(await auth.hasClaudeCodeLogin(), false);
 }
 

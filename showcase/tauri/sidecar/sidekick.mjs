@@ -65,7 +65,8 @@ import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, 
 import { detailsText, explain } from './errors.mjs';
 import { aboutJarvis } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
-import { createMcp, createMcpTools } from './mcp.mjs';
+import { createDirectMcpTools, createMcp, createMcpTools } from './mcp.mjs';
+import { createConnectors } from './connectors.mjs';
 import { createLiveBrain } from './livebrain.mjs';
 import { guardTools } from './loopguard.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
@@ -725,14 +726,42 @@ const agents = createAgents({
   },
 });
 tools.push(...agents.tools);
-// Connections (mcp.mjs): apps and services through their MCP servers, added only by asking Jarvis. Connected the
-// first time one is needed (or a moment after launch, when some are saved).
+// Connections (mcp.mjs): apps and services through their MCP servers, added by asking Jarvis or from the panel's
+// Connections tab. Connected the first time one is needed (or a moment after launch, when some are saved).
 const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
-tools.push(...createMcpTools({
-  mcp, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openUrl(u),
+// The app library (connectors.mjs): a curated, Composio-like directory of official MCP servers. Clicking one in
+// the panel uses the same safety checks and secret store as asking in chat.
+const connectors = createConnectors({
+  mcp, allowActions: () => !!config.allowActions, openUrl: (u) => openAuthUrl('OAuth sign-in', u),
+  clientIdFor: (provider) => config.oauthClients?.[provider] ?? '',
+  rememberClientId: (provider, id) => {
+    config.oauthClients = { ...(config.oauthClients ?? {}), [provider]: id };
+    saveConfig();
+  },
+  log: (kind, data) => logLine(kind, data),
+});
+const mcpTools = createMcpTools({
+  mcp, catalog: connectors, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openAuthUrl('Connection', u),
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
-}));
+});
+// A connection added or removed in chat changes the direct tool list; rebuild the agent (and its tools) before
+// the next message, even when the operation failed after saving part of it.
+for (const t of mcpTools) if (t.name === 'add_connection' || t.name === 'remove_connection') {
+  const run = t.execute;
+  t.execute = async (...args) => { try { return await run(...args); } finally { connectionsChanged(); } };
+}
+tools.push(...mcpTools);
+// The connected apps' tools are published to the model as real tools (mcp_<app>_<tool>), so it reaches for Drive
+// or Gmail directly instead of falling back to local file tools or run_command. Rebuilt before a new agent.
+const mcpDirect = createDirectMcpTools({
+  mcp, checkCall: checkMcpCall, userName,
+  confirm: async (question, ctx, always) => {
+    if (!always && config.allowActions && config.skipAllow) return true;
+    return isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal));
+  },
+  wrap: (arr) => guardTools(arr, { log: (kind, data) => logLine(kind, data), request: () => requestNo, goals: true }),
+});
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 holdAfterLaunch(tools, () => requestNo);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
@@ -873,7 +902,7 @@ const livePrompt = (context = '', { live = false } = {}) => {
   if (!live) lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
+${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connected apps: their tools are already in your tool list as mcp_<app>_<tool>. Call them directly for anything in those apps — for example use the Google Drive tools for files in Drive, Gmail's tools for mail, never search_files, list_files or run_command on local disks. connection_tools lists a server's tools if you need another one; connection_catalog shows what can be connected.\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
 ${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -946,6 +975,9 @@ const activity = createActivity();
 // Rebuild the agent (same conversation) before the next message. Rarely needed now: memory and settings
 // reach the model through the live section, which is refreshed before every call.
 let agentStale = false;
+// Connections can change the tool list mid-conversation. Rebuild the agent before the next message so the model
+// never calls a tool it cannot see (a connection saved before a failed sign-in is one example).
+const connectionsChanged = () => { agentStale = true; };
 let session = null;
 // The last conversation: it carries on until New conversation (old turns are folded into a summary, not cut off).
 // Requests (and reminders due at launch) wait for it, so they continue it instead of starting a new one.
@@ -1385,6 +1417,8 @@ async function readyAgent() {
   try { cc = await claudeCodeRoute(); } catch (e) { return aloud(problem('reply', e, { who: PROVIDER_LABELS[config.provider] })); }
   if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
   if (!agent) {
+    // New connections' tools must be in the tool list before the agent is built, or the model can't see them.
+    if (!config.lite) await mcpDirect.refresh(tools).catch((e) => console.error('mcp tools', e));
     try { const c = await credsFor(); credsBaseUrl = c.baseUrl; credsAccountId = c.accountId; } catch { credsBaseUrl = undefined; credsAccountId = undefined; }
     makeAgent(cc);
   }
@@ -1807,6 +1841,33 @@ function openUrl(url) {
   if (process.platform === 'win32') return void winOpen(url);
   const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
   execFile(cmd, args, () => {});
+}
+/** OAuth sign-in: open the browser AND keep a clickable fallback in the panel, since Start-Process can fail
+ *  silently on Windows and a flow with no callback leaves the connection stuck at "needs sign-in". */
+function openAuthUrl(name, url) {
+  const u = String(url);
+  logLine('mcp_auth_url', { name, url: u.slice(0, 1500) });
+  say(`Opening ${name}'s sign-in in your browser. If nothing opens, the link is in the panel.`, 'happy');
+  if (panelOpen) send({ type: 'panel', msg: { kind: 'auth_url', name, url: u } });
+  try {
+    if (process.platform === 'win32') winOpen(u).catch((e) => logLine('mcp_auth_open_failed', { name, error: String(e?.message ?? e).slice(0, 200) }));
+    else openUrl(u);
+  } catch (e) { logLine('mcp_auth_open_failed', { name, error: String(e?.message ?? e).slice(0, 200) }); }
+}
+
+/** Ask the MCP server itself why it refused the token: Google's body names the missing Cloud setting. */
+async function mcpRefusal(name) {
+  const e = mcp.entry(name);
+  const token = await mcp.accessToken(name).catch(() => null);
+  if (!e?.url || !token) return null;
+  try {
+    const r = await fetch(e.url, { method: 'POST', headers: {
+      Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+    }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+    const body = (await r.text()).slice(0, 600);
+    logLine('mcp_diagnostic', { name, status: r.status, body });
+    return { status: r.status, body };
+  } catch (err) { logLine('mcp_diagnostic', { name, error: String(err?.message ?? err).slice(0, 200) }); return null; }
 }
 
 // ---------- replies: text only, or voice and text ----------
@@ -2331,6 +2392,8 @@ function panelState() {
     facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text })),
     jobs: listJobs().map(jobRow),
     connections: mcp.status(),
+    // The app library shown in the Connections tab: each entry with its state, but no keys or tokens.
+    connectorCatalog: connectors.status(),
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description, readonly: !!k.readonly })), learnSkills: config.learnSkills !== false,
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
@@ -2631,15 +2694,66 @@ async function onMenu(id, via) {
     else if (k.readonly) panelNote(`“${k.name}” is from your second brain folder; change it there.`, true);
     else { await deleteSkill(slug); panelNote(`Removed the skill “${k.name}”.`); menu(); }
   }
+  // Correct the client ID and secret together: they must come from the same OAuth client in Google Cloud.
+  else if (/^mcp:clientid:[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
+    const name = id.slice('mcp:clientid:'.length);
+    if (!mcp.has(name)) return;
+    const val = await ask({ prompt: `Paste the OAuth client ID for ${name} (from the same Google Cloud client as the secret)`, placeholder: '…apps.googleusercontent.com' });
+    if (val == null || !String(val).trim()) return;
+    const id2 = String(val).trim().slice(0, 500);
+    await mcp.patch(name, { oauth: { ...(mcp.entry(name)?.oauth ?? {}), clientId: id2 } });
+    config.oauthClients = { ...(config.oauthClients ?? {}), google: id2 }; saveConfig();
+    // The saved connection changed even if the sign-in below is refused: rebuild the agent either way.
+    connectionsChanged();
+    panelNote(`Saved the new ${name} client ID. Sign in again…`);
+    await mcp.login(name, (u) => openAuthUrl(name, u), { force: true });
+    panel(); menu();
+  }
+  // A confidential OAuth client (Google Web application) needs its secret for the token exchange.
+  else if (/^mcp:secret:[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
+    const name = id.slice('mcp:secret:'.length);
+    if (!mcp.has(name)) return;
+    const val = await ask({ prompt: `Paste the OAuth client secret for ${name} (kept in your key store)`, placeholder: 'Client secret', mask: true });
+    if (val == null || !String(val).trim()) return;
+    await mcp.setClientSecret(name, String(val).trim());
+    connectionsChanged();
+    panelNote(`Saved the ${name} client secret. Opening sign-in…`);
+    await mcp.login(name, (u) => openAuthUrl(name, u), { force: true });
+    panel(); menu();
+  }
+  // Check every connection and every tool and report a clear verdict; never calls a tool.
+  else if (id === 'mcp:verify') {
+    const rows = await mcp.verify().catch(() => []);
+    const bad = rows.filter((r) => !r.ok);
+    const brokenTools = rows.flatMap((r) => (r.tools ?? []).filter((t) => !t.ok).map((t) => `${r.name}/${t.name}`));
+    panelNote(!rows.length ? 'No connections saved.'
+      : bad.length || brokenTools.length ? `Not all working. ${[...bad.map((r) => `${r.name}: ${r.error}`), ...brokenTools].slice(0, 6).join('; ')}`
+        : `All ${rows.length} connection${rows.length === 1 ? '' : 's'} verified: ${rows.reduce((n, r) => n + (r.toolCount ?? 0), 0)} tools ready.`, bad.length > 0 || brokenTools.length > 0);
+    menu();
+  }
   // Connections, from their page. Adding one is only by asking (add_connection); Remove is asked first in the panel.
   else if (/^mcp:(on|off|login|remove):[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
     const [, what, name] = id.split(':');
     if (!mcp.has(name)) return;
+    // The tool list changes for any of these: switch, sign-in, or removal.
+    connectionsChanged();
     const done = what === 'remove' ? mcp.remove(name).then(() => panelNote(`Removed ${name}.`))
-      : what === 'login' ? (say(`Opening ${name}'s sign-in in your browser.`, 'happy'), mcp.login(name, (u) => openUrl(u)).then(() => say(`${name} is connected.`, 'happy')))
+      : what === 'login' ? mcp.hasToken(name).then((ok) => mcp.login(name, (u) => openAuthUrl(name, u), { force: !ok })).then(() => say(`${name} is connected.`, 'happy'))
         : mcp.setEnabled(name, what === 'on');
     panel();
-    await done.catch((e) => { logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) }); if (what === 'login') say(`${name}'s sign-in didn't finish: ${e.message}`, 'concerned'); else panelNote(`${name}: ${e.message}`, true); });
+    await done.catch(async (e) => {
+      logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) });
+      const msg = String(e?.message ?? e);
+      if (what === 'login' && /403|forbidden/i.test(msg)) {
+        const d = await mcpRefusal(name);
+        panelNote(`${name}: Google refused the call (403)${d?.body ? `: ${d.body.replace(/\s+/g, ' ').slice(0, 220)}` : '. Enable the product MCP service and tick “Use this client for an AI-powered agent” on the OAuth client.'}`, true);
+        say(`${name} is blocked by Google. The exact reason is in the panel.`, 'concerned');
+      } else if (what === 'login' && /client secret|invalid_client/i.test(msg)) {
+        panelNote(`${name}: the client ID and client secret don't match. Paste both from the same app in the provider's console, then sign in again.`, true);
+        say(`${name}'s sign-in didn't finish: the client ID and secret don't match.`, 'concerned');
+      } else if (what === 'login') say(`${name}'s sign-in didn't finish: ${msg}`, 'concerned');
+      else panelNote(`${name}: ${msg}`, true);
+    });
     menu();
   }
   else if (id === 'askconnect') await typeToAsk({ value: 'Connect my ' });
@@ -2986,6 +3100,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
+  } else if (m.type === 'panel_conn_connect' || m.type === 'panel_conn_reconnect') {
+    if (typeof m.id === 'string') {
+      // A catalog card in the Connections tab. A click is the consent; safety.mjs still screens the server.
+      const values = m.values && typeof m.values === 'object' ? m.values : {};
+      const opts = { method: m.method === 'token' ? 'token' : 'browser' };
+      const go = m.type === 'panel_conn_reconnect' ? connectors.reconnect : connectors.connect;
+      // Even a failed browser sign-in may have saved the connection (and its tools): rebuild the agent anyway.
+      connectionsChanged();
+      go.call(connectors, m.id.slice(0, 40), values, opts)
+        .then((r) => { connectionsChanged(); say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. Its tools are ready to use now.`); menu(); })
+        .catch((e) => { connectionsChanged(); logLine('connector_panel', { id: m.id, error: String(e?.message ?? e).slice(0, 200) }); panelNote(e.message ?? String(e), true); menu(); });
+    }
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {
@@ -3168,7 +3294,8 @@ function scheduleJobs() {
 }
 scheduleJobs();
 // Saved connections come up a moment after launch, so their tools are ready when first asked for.
-if (mcp.status().some((s) => s.enabled)) setTimeout(() => mcp.ready().then(() => panel(), (e) => console.error('mcp', e)), 5000).unref?.();
+if (mcp.status().some((s) => s.enabled)) setTimeout(() => connectors.repair().catch((e) => console.error('mcp repair', e))
+  .then(() => mcp.ready()).then(() => { agentStale = true; panel(); }, (e) => console.error('mcp', e)), 1500).unref?.();
 
 // News from background agents (done, couldn't finish, waiting for a yes): one system turn for all of it, only when
 // the chat is free and it has been quiet a moment. Ended before this launch: kept for their next message instead.
