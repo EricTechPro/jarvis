@@ -41,20 +41,21 @@ does not support dynamic client registration”. Google Workspace entries requir
 
 **Google Drive / Gmail / Docs / Sheets / Calendar (official docs):**
 
-1. In Google Cloud, use **Personal mode onboarding** (`Google Auth Platform → Get started` / personal setup) or
-   create the project manually. Enable the relevant APIs and MCP services (`drivemcp.googleapis.com`, etc.).
-2. Create an OAuth client of type **Desktop app** (desktop/mobile flows use PKCE, so no client secret is needed).
-3. Add `http://localhost:41999/oauth/callback` as an authorized redirect URI.
+1. Open the Google Cloud project that already holds your OAuth client (for example `323537139989`).
+2. Enable the relevant APIs and MCP services (`drivemcp.googleapis.com`, etc.).
+3. Use your existing OAuth client of type **Web application** (a **Desktop app** client also works). Add
+   `http://localhost:41999/oauth/callback` as an authorized redirect URI.
 4. Tick **Use this client for an AI-powered agent** (Google rejects MCP calls from clients not marked agentic).
 5. On the consent screen, enable the product's scopes. For Drive: `googleapis.com/auth/drive.readonly` and
    `googleapis.com/auth/drive.file`. For the other Workspace products, see their “Configure … MCP server” guides.
-6. Copy the **Client ID** into the card's *OAuth client ID* field and press Connect; finish the browser sign-in.
+6. Copy the **Client ID** and, for a Web application client, the **Client secret** into the card, then press
+   Connect and finish the browser sign-in.
 
-**One client for the whole suite.** The same agentic Desktop-app client ID works for every card below: enable the
-MCP services and APIs you need once, add all their scopes to the consent screen, then paste that one client ID into
-the first Google card. Jarvis remembers it and fills it in for every other Google card, and silently repairs older
-Google connections (endpoint and client ID) at startup. The catalog uses Google's `/mcp/v1self` toolset for the
-nine servers that support it, so calls don't depend on form elicitation; People and Classroom keep `/mcp/v1`.
+**One client for the whole suite.** The same agentic client works for every card below: enable the MCP services
+and APIs you need once, add all their scopes to the consent screen, then paste that one client ID and secret into
+the first Google card. Jarvis remembers both and fills them in for every other Google card, and silently repairs
+older Google connections (endpoint and client ID) at startup. The catalog uses Google's `/mcp/v1self` toolset for
+the nine servers that support it, so calls don't depend on form elicitation; People and Classroom keep `/mcp/v1`.
 
 | Card | Official endpoint | MCP service to enable |
 |---|---|---|
@@ -86,9 +87,9 @@ Sources: `developers.google.com/workspace/guides/configure-mcp-servers`,
 from the card's **Docs** button.
 
 **Authorization options.** On a Google card, *Connect* opens a form with two methods: **Browser sign-in** (paste
-the client ID, then complete the flow in your browser — recommended) and **Access token** (paste a temporary bearer
-token, e.g. from `gcloud auth print-access-token`; it expires after about an hour). The form also has a **Create
-OAuth client** link that opens Google's Personal mode setup pre-filled for a Desktop app marked as an AI agent.
+the client ID and secret, then complete the flow in your browser — recommended) and **Access token** (paste a
+temporary bearer token, e.g. from `gcloud auth print-access-token`; it expires after about an hour). The form also
+has a **Create OAuth client** link that opens the project's Google Cloud credentials page.
 Every connected remote app has an **Authorize** button in the Connections list, so you can sign in again at any time
 to refresh an expired token or grant new scopes; a server that needs sign-in shows **Sign in** instead. Pressing it
 clears gg's saved OAuth record first, so a stale token cannot silently skip the browser and leave a connection that
@@ -101,15 +102,14 @@ and shows **Needs sign-in** until the browser flow has actually completed — to
 "connected". A fresh OAuth connection from the panel or chat always opens the browser. The access token is stored in
 the OS key store, never in `mcp.json`, and repairs never overwrite a token-auth connection.
 
-**Client secret (Web application clients).** Google's Personal mode setup link creates a **Desktop app** client,
-which uses PKCE and needs no secret. If you already have a **Web application** client, Google's token endpoint
-requires its `client_secret`: paste it in the *OAuth client secret* field of the card, or use **Client secret** on
-the connection's row in the list. It is kept in the OS key store, seeded into gg's OAuth client info only for the
-token exchange, and never written to `mcp.json` or shown in the panel state. If Google says
-`invalid client secret missing`, this is the fix; otherwise create a Desktop app client with the **Setup** link.
-The secret is remembered once per provider, so after entering it on one Google card it is reused by all the others.
-Only one sign-in per connection runs at a time: pressing *Sign in* twice while the browser is open now reuses the
-same flow instead of clearing its PKCE state.
+**Client secret (Web application clients).** Your existing **Web application** client is supported: paste its
+**Client secret** in the card's *OAuth client secret* field, or use **Client secret** on the connection's row in the
+list. It is kept in the OS key store, seeded into gg's OAuth client info only for the token exchange (as
+`client_secret_post`), and never written to `mcp.json` or shown in the panel state. If Google says
+`invalid client secret missing`, this is the fix. The secret is remembered once per provider, so after entering it
+on one Google card it is reused by all the others. A **Desktop app** client remains a valid alternative: it uses
+PKCE and needs no secret. Only one sign-in per connection runs at a time: pressing *Sign in* twice while the browser
+is open reuses the same flow instead of clearing its PKCE state.
 
 **HTTP 403 on every call.** Google rejects the MCP request if either of two Cloud settings is missing, and the panel
 now says so explicitly:

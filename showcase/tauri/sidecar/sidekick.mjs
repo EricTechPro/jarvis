@@ -740,11 +740,18 @@ const connectors = createConnectors({
   },
   log: (kind, data) => logLine(kind, data),
 });
-tools.push(...createMcpTools({
+const mcpTools = createMcpTools({
   mcp, catalog: connectors, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openAuthUrl('Connection', u),
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
-}));
+});
+// A connection added or removed in chat changes the direct tool list; rebuild the agent (and its tools) before
+// the next message, even when the operation failed after saving part of it.
+for (const t of mcpTools) if (t.name === 'add_connection' || t.name === 'remove_connection') {
+  const run = t.execute;
+  t.execute = async (...args) => { try { return await run(...args); } finally { connectionsChanged(); } };
+}
+tools.push(...mcpTools);
 // The connected apps' tools are published to the model as real tools (mcp_<app>_<tool>), so it reaches for Drive
 // or Gmail directly instead of falling back to local file tools or run_command. Rebuilt before a new agent.
 const mcpDirect = createDirectMcpTools({
@@ -968,6 +975,9 @@ const activity = createActivity();
 // Rebuild the agent (same conversation) before the next message. Rarely needed now: memory and settings
 // reach the model through the live section, which is refreshed before every call.
 let agentStale = false;
+// Connections can change the tool list mid-conversation. Rebuild the agent before the next message so the model
+// never calls a tool it cannot see (a connection saved before a failed sign-in is one example).
+const connectionsChanged = () => { agentStale = true; };
 let session = null;
 // The last conversation: it carries on until New conversation (old turns are folded into a summary, not cut off).
 // Requests (and reminders due at launch) wait for it, so they continue it instead of starting a new one.
@@ -2693,6 +2703,8 @@ async function onMenu(id, via) {
     const id2 = String(val).trim().slice(0, 500);
     await mcp.patch(name, { oauth: { ...(mcp.entry(name)?.oauth ?? {}), clientId: id2 } });
     config.oauthClients = { ...(config.oauthClients ?? {}), google: id2 }; saveConfig();
+    // The saved connection changed even if the sign-in below is refused: rebuild the agent either way.
+    connectionsChanged();
     panelNote(`Saved the new ${name} client ID. Sign in again…`);
     await mcp.login(name, (u) => openAuthUrl(name, u), { force: true });
     panel(); menu();
@@ -2704,6 +2716,7 @@ async function onMenu(id, via) {
     const val = await ask({ prompt: `Paste the OAuth client secret for ${name} (kept in your key store)`, placeholder: 'Client secret', mask: true });
     if (val == null || !String(val).trim()) return;
     await mcp.setClientSecret(name, String(val).trim());
+    connectionsChanged();
     panelNote(`Saved the ${name} client secret. Opening sign-in…`);
     await mcp.login(name, (u) => openAuthUrl(name, u), { force: true });
     panel(); menu();
@@ -2715,13 +2728,15 @@ async function onMenu(id, via) {
     const brokenTools = rows.flatMap((r) => (r.tools ?? []).filter((t) => !t.ok).map((t) => `${r.name}/${t.name}`));
     panelNote(!rows.length ? 'No connections saved.'
       : bad.length || brokenTools.length ? `Not all working. ${[...bad.map((r) => `${r.name}: ${r.error}`), ...brokenTools].slice(0, 6).join('; ')}`
-        : `All ${rows.length} connection${rows.length === 1 ? '' : 's'} verified: ${rows.reduce((n, r) => n + (r.toolCount ?? 0), 0)} tools working.`, bad.length > 0 || brokenTools.length > 0);
+        : `All ${rows.length} connection${rows.length === 1 ? '' : 's'} verified: ${rows.reduce((n, r) => n + (r.toolCount ?? 0), 0)} tools ready.`, bad.length > 0 || brokenTools.length > 0);
     menu();
   }
   // Connections, from their page. Adding one is only by asking (add_connection); Remove is asked first in the panel.
   else if (/^mcp:(on|off|login|remove):[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
     const [, what, name] = id.split(':');
     if (!mcp.has(name)) return;
+    // The tool list changes for any of these: switch, sign-in, or removal.
+    connectionsChanged();
     const done = what === 'remove' ? mcp.remove(name).then(() => panelNote(`Removed ${name}.`))
       : what === 'login' ? mcp.hasToken(name).then((ok) => mcp.login(name, (u) => openAuthUrl(name, u), { force: !ok })).then(() => say(`${name} is connected.`, 'happy'))
         : mcp.setEnabled(name, what === 'on');
@@ -2731,10 +2746,10 @@ async function onMenu(id, via) {
       const msg = String(e?.message ?? e);
       if (what === 'login' && /403|forbidden/i.test(msg)) {
         const d = await mcpRefusal(name);
-        panelNote(`${name}: Google nega l'accesso (403)${d?.body ? `: ${d.body.replace(/\s+/g, ' ').slice(0, 220)}` : '. Controlla il servizio MCP e il flag “AI-powered agent” del client.'}`, true);
+        panelNote(`${name}: Google refused the call (403)${d?.body ? `: ${d.body.replace(/\s+/g, ' ').slice(0, 220)}` : '. Enable the product MCP service and tick “Use this client for an AI-powered agent” on the OAuth client.'}`, true);
         say(`${name} is blocked by Google. The exact reason is in the panel.`, 'concerned');
       } else if (what === 'login' && /client secret|invalid_client/i.test(msg)) {
-        panelNote(`${name}: Client ID e client secret non corrispondono. Ricopiali dallo stesso client in Google Cloud (pulsanti Client ID e Client secret).`, true);
+        panelNote(`${name}: the client ID and client secret don't match. Paste both from the same app in the provider's console, then sign in again.`, true);
         say(`${name}'s sign-in didn't finish: the client ID and secret don't match.`, 'concerned');
       } else if (what === 'login') say(`${name}'s sign-in didn't finish: ${msg}`, 'concerned');
       else panelNote(`${name}: ${msg}`, true);
@@ -3091,9 +3106,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       const values = m.values && typeof m.values === 'object' ? m.values : {};
       const opts = { method: m.method === 'token' ? 'token' : 'browser' };
       const go = m.type === 'panel_conn_reconnect' ? connectors.reconnect : connectors.connect;
+      // Even a failed browser sign-in may have saved the connection (and its tools): rebuild the agent anyway.
+      connectionsChanged();
       go.call(connectors, m.id.slice(0, 40), values, opts)
-        .then((r) => { agentStale = true; say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. Its tools are ready to use now.`); menu(); })
-        .catch((e) => { logLine('connector_panel', { id: m.id, error: String(e?.message ?? e).slice(0, 200) }); panelNote(e.message ?? String(e), true); menu(); });
+        .then((r) => { connectionsChanged(); say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. Its tools are ready to use now.`); menu(); })
+        .catch((e) => { connectionsChanged(); logLine('connector_panel', { id: m.id, error: String(e?.message ?? e).slice(0, 200) }); panelNote(e.message ?? String(e), true); menu(); });
     }
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }

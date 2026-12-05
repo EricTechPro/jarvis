@@ -57,8 +57,17 @@ assert.match($('.catcard').textContent, /Figma/);
 assert.equal($('#conn-q').value, 'figma', 'the search field keeps its value');
 
 // A card with no keys connects on one click.
+await type('#conn-q', 'memory');
+await click('[data-k="conn-memory"]');
+assert.ok(sent.some((m) => m.type === 'panel_conn_connect' && m.id === 'memory' && Object.keys(m.values).length === 0), 'one-click connect');
+
+// A card whose service rejects automatic registration asks for its OAuth app first; the secret is masked.
+await type('#conn-q', 'figma');
 await click('[data-k="conn-figma"]');
-assert.ok(sent.some((m) => m.type === 'panel_conn_connect' && m.id === 'figma' && Object.keys(m.values).length === 0), 'one-click connect');
+const figmaFields = $$('.catkeys input');
+assert.ok(figmaFields[0], 'the OAuth client form opened instead of a doomed one-click connect');
+assert.equal(figmaFields[0].type, 'text', 'the client id is public configuration');
+assert.equal(figmaFields[1]?.type, 'password', 'the client secret is masked');
 
 // A card with a required field opens a key form, and sends the value when connected.
 await type('#conn-q', 'filesystem');

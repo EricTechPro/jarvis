@@ -90,6 +90,21 @@ const p1 = mcp.login('gdocs', () => {}, { force: true }), p2 = mcp.login('gdocs'
 assert.equal(p1, p2, 'concurrent sign-in clicks share one flow');
 await p1;
 
+// Reauthorizing throws away the old grant but keeps the registered client, so the browser flow does not need
+// the app registered again. Removing the connection deletes the grant and its client secret too.
+{
+  const store = JSON.parse(fs.readFileSync(authFile, 'utf8'));
+  store.servers.gdocs.tokens = { access_token: 'old-token', refresh_token: 'old-refresh' };
+  fs.writeFileSync(authFile, JSON.stringify(store));
+  await mcp.clearToken('gdocs');
+  const servers = () => JSON.parse(fs.readFileSync(authFile, 'utf8')).servers;
+  assert.ok(!servers().gdocs.tokens, 'the old grant is gone');
+  assert.equal(servers().gdocs.clientInformation.client_id, 'web-id', 'the registered client survives for the next sign-in');
+  await mcp.remove('googledrive');
+  assert.equal(servers().googledrive, undefined, 'removing a connection forgets its OAuth record');
+  assert.equal(await mcp.clientSecret('googledrive'), null, 'and its client secret');
+}
+
 // A browser flow can store a token while the panel is open: status must reflect it without a reconnect.
 const liveMcp = createMcp({ secrets, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
 await liveMcp.add({ name: 'live', url: 'https://drivemcp.googleapis.com/mcp/v1self', auth: 'oauth' });

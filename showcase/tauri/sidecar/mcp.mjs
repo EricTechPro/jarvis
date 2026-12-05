@@ -56,9 +56,17 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   // even without a valid token, so "tools listed" is NOT proof of authorization: check the token store too.
   const authFile = () => { try { return getAppPaths().mcpAuthFile; } catch { return path.join(os.homedir(), '.gg', 'mcp-auth.json'); } };
   const authAll = () => { try { return JSON.parse(readFileSync(authFile(), 'utf8')); } catch { return { servers: {} }; } };
+  // The atomic temp+rename used for mcp.json hits EPERM on this Windows file (it is held open by gg);
+  // a direct write is what gg's own OAuth store uses and works reliably here.
+  const writeAuth = async (j) => {
+    await fs.mkdir(path.dirname(authFile()), { recursive: true, mode: 0o700 });
+    await fs.writeFile(authFile(), JSON.stringify(j, null, 2), { mode: 0o600 });
+  };
   const tokenCache = new Set();
   const tokenInFile = (name) => !!authAll().servers?.[name]?.tokens?.access_token;
-  const hasTokenSync = (name) => tokenCache.has(name) || (!hasTokenOpt && tokenInFile(name));
+  // With an injected hasToken (tests), the cache is the only sync source. In the app, read the store: a token
+  // can be gained or lost by gg outside this process, and a cache would leave the panel lying about it.
+  const hasTokenSync = (name) => (hasTokenOpt ? tokenCache.has(name) : tokenInFile(name));
   async function hasToken(name) {
     const v = hasTokenOpt ? !!(await hasTokenOpt(name)) : tokenInFile(name);
     if (v) tokenCache.add(name); else tokenCache.delete(name);
@@ -66,16 +74,14 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
   async function clearToken(name) {
     const j = authAll();
-    if (!j.servers?.[name]) return false;
+    if (!j.servers?.[name]) { tokenCache.delete(name); return false; }
     // Keep the registered client (id/secret/issuer): only the old grant and the old PKCE attempt go away.
     // Deleting the whole record used to race with gg writing a new code verifier and break sign-in.
     delete j.servers[name].tokens;
     delete j.servers[name].state;
     delete j.servers[name].codeVerifier;
-    // The atomic temp+rename used for mcp.json hits EPERM on this Windows file (it is held open by gg);
-    // a direct write is what gg's own OAuth store uses and works reliably here.
-    await fs.mkdir(path.dirname(authFile()), { recursive: true, mode: 0o700 });
-    await fs.writeFile(authFile(), JSON.stringify(j, null, 2), { mode: 0o600 });
+    await writeAuth(j);
+    tokenCache.delete(name);
     return true;
   }
 
@@ -92,6 +98,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return { cfg, missing };
   }
   async function connect(name, entry) {
+    if (!entry) { live.delete(name); return null; }
     const m = await getManager();
     if (live.has(name)) await m.disconnect(name).catch(() => {});
     if (entry.enabled === false) { live.delete(name); return null; }
@@ -177,7 +184,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!e) return false;
     if (mgr) await mgr.disconnect(name).catch(() => {});
     live.delete(name);
+    tokenCache.delete(name);
     for (const field of ['env', 'headers']) for (const [k, v] of Object.entries(e[field] ?? {})) if (isSecretMark(v)) await secrets.delete(secretName(name, `${field}:${k}`)).catch(() => {});
+    // Removing a connection removes everything it was granted: the saved token (and the registered client) in
+    // gg's OAuth store and this connection's client secret. A re-add therefore always starts from a clean sign-in.
+    const a = authAll();
+    if (a.servers?.[name]) { delete a.servers[name]; await writeAuth(a).catch(() => {}); }
+    await secrets.delete(secretName(name, 'oauth:clientSecret')).catch(() => {});
     delete j.mcpServers[name];
     await write(j);
     return true;
@@ -218,8 +231,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
         clientInformation: { ...(j.servers[name]?.clientInformation ?? {}), client_id: cfg.oauth.clientId, client_secret: clientSecret,
           // Google could not determine the client ID when the SDK chose Basic auth; post puts id + secret in the body.
           token_endpoint_auth_method: 'client_secret_post' } };
-      await fs.mkdir(path.dirname(authFile()), { recursive: true, mode: 0o700 });
-    await fs.writeFile(authFile(), JSON.stringify(j, null, 2), { mode: 0o600 });
+      await writeAuth(j);
     }
     // Google and similar servers happily list tools with no token, so gg's login can finish without ever
     // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
@@ -227,6 +239,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const loginCfg = force ? { ...cfg, headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : cfg;
     const r = await (await getManager()).login(loginCfg, onUrl);
     if (!r.ok) throw new Error(r.error || 'Sign-in didn\'t finish.');
+    // The user may have removed the connection while the browser was open: don't resurrect it.
+    if (!read().mcpServers[name]) return null;
     return connect(name, e);
   }
 
@@ -281,8 +295,12 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
       for (const t of l.tools ?? []) {
         const short = t.name.startsWith(PREFIX(s)) ? t.name.slice(PREFIX(s).length) : t.name;
         let ok = true, error = null;
-        try { await tool(s, short); if (!t.rawInputSchema && !t.schema) ok = true; } catch (e) { ok = false; error = e.message; }
-        rows.push({ name: short, ok, error });
+        try {
+          const live = await tool(s, short);
+          // gg-agent parses every call with `parameters`; a tool without it fails the moment it is used.
+          if (!live?.parameters || typeof live.parameters.parse !== 'function') { ok = false; error = 'missing argument schema'; }
+        } catch (e) { ok = false; error = e.message; }
+        rows.push({ name: short, ok, error, readOnly: !!t.annotations?.readOnlyHint });
       }
       out.push({ name: s, ok: rows.every((r) => r.ok), toolCount: rows.length, tools: rows });
     }
@@ -312,6 +330,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   return { ready, probe, add, patch, remove, setEnabled, login, status, liveText, tools, tool, verify, importable, has: (name) => !!read().mcpServers[name],
     entry: (name) => read().mcpServers[name] ?? null,
     setClientSecret, setProviderSecret, hasToken, clearToken,
+    clientSecret: async (name) => secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null),
+    providerSecret: async (provider) => (provider ? secrets.get(providerSecretName(provider)).catch(() => null) : null),
     accessToken: async (name) => authAll().servers?.[name]?.tokens?.access_token ?? null,
     dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
@@ -390,6 +410,41 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
     if (!String(v ?? '').trim()) throw new Error(`${userName} didn't give the ${label}, so ${server} wasn't added. Ask if they want to try again.`);
     return String(v).trim();
   };
+  // A library app connects through the same code as the panel's Connect button: one safety check, a probe,
+  // provider-level client id/secret reuse, and a forced browser sign-in. Only the chat-specific asking is here.
+  const connectFromCatalog = async (e, { accessToken, oauthClientId, oauthSecret }, ctx) => {
+    const v = checkMcpServer({ name: e.id, url: e.url, command: e.command, args: e.args });
+    if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
+    if (e.command && !allowActions()) throw new Error(`A server that runs on this computer is a command, and commands are switched off. Tell ${userName} to turn on "Allow File Edits & Commands" if they want it, or use the service's remote address if it has one.`);
+    if (!(await confirm(`Connect ${e.name}? ${v.reason}`, ctx, true))) throw new Error(`${userName} said no, so ${e.name} wasn't added.`);
+    const method = accessToken && e.tokenAuth ? 'token' : 'browser';
+    const values = {};
+    if (method === 'token') values.accessToken = String(accessToken).trim();
+    else for (const k of e.keys ?? []) {
+      if (k.kind === 'oauth') {
+        // Only servers that refuse dynamic registration need this, and once one Google client is known it is
+        // reused for every Google app rather than asked again.
+        const known = String(oauthClientId ?? '').trim() || String(catalog.clientId?.(e.id) ?? '').trim();
+        if (known) { values.clientId = known; continue; }
+        if (k.required === false) continue; // the service registers a client itself
+        const id = await ask({ prompt: `${k.label} for ${e.name} (its sign-in needs a pre-registered client)`, placeholder: k.placeholder ?? 'OAuth client ID' }, ctx?.signal);
+        if (!String(id ?? '').trim()) throw new Error(`${userName} didn't give the ${k.label}, so ${e.name} wasn't added. See its Docs page to create one.`);
+        values.clientId = String(id).trim().slice(0, 500);
+      } else if (k.kind === 'oauthsecret') {
+        const given = String(oauthSecret ?? '').trim();
+        if (given) { values.clientSecret = given; continue; }
+        // One Google secret already saved serves every Google app: don't ask again.
+        const known = catalog.knownSecret ? await catalog.knownSecret(e.id).catch(() => false) : false;
+        if (known) continue;
+        const s = await ask({ prompt: `OAuth client secret for ${e.name} (leave empty for a Desktop app client)`, placeholder: 'Client secret, or leave empty', mask: true }, ctx?.signal);
+        if (String(s ?? '').trim()) values.clientSecret = String(s).trim();
+      } else if (k.required !== false) {
+        values[k.field] = await askKey(k.label, e.name, ctx);
+      }
+    }
+    const r = await catalog.connect(e.id, values, { method });
+    return `Connected ${r.entry.id}: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}. Use connection_tools to see them. It shows on the Abilities page's Connections tab.`;
+  };
   const SOURCES = { gg: 'GG Coder', 'claude-desktop': 'Claude Desktop' };
   return [
     {
@@ -426,20 +481,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
           const e = catalog.get(app);
           appEntry = e;
           if (!e) throw new Error(`I don't know an app called ${app}. Call connection_catalog to see the library.`);
-          if (!name) name = e.id;
-          if (!url && !command) { url = e.url; command = e.command; args = [...(e.args ?? [])]; }
-          if (accessToken && e.tokenAuth) {
-            // A temporary bearer token instead of the browser flow (Google Workspace: expires in about an hour).
-            secretHeaders.Authorization = /^bearer\s/i.test(accessToken) ? accessToken : `Bearer ${accessToken}`;
-          } else if (e.keys?.length) {
-            for (const k of e.keys) {
-              if (k.kind === 'arg') argKeys.push({ field: k.field, label: k.label });
-              else if (k.kind === 'oauth') oauthKeys.push({ label: k.label, placeholder: k.placeholder });
-              else if (k.kind === 'header' && k.required !== false && !headerKeys.includes(k.field)) headerKeys.push(k.field);
-              else if (k.kind === 'env' && k.required !== false && !envKeys.includes(k.field)) envKeys.push(k.field);
-              if (k.bearer) bearer = true;
-            }
-          }
+          return await connectFromCatalog(e, { accessToken, oauthClientId, oauthSecret }, ctx);
         }
         if (from) {
           const list = mcp.importable()[from];
@@ -480,9 +522,8 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
           throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved.${hint}`);
         }
         let r = await mcp.add({ name, command, args, url, oauth, oauthSecret, auth: appEntry?.auth ?? null, secretEnv, secretHeaders });
-        const wantsBrowser = !!appEntry && appEntry.auth === 'oauth' && !accessToken;
-        if (wantsBrowser || r?.requiresAuth) {
-          r = await mcp.login(name, (u) => openUrl(u), { force: wantsBrowser }).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can use “Authorize” on the Abilities page's Connections tab.`); });
+        if (r?.requiresAuth) {
+          r = await mcp.login(name, (u) => openUrl(u), { force: true }).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can use “Authorize” on the Abilities page's Connections tab.`); });
         }
         if (!r?.ok) throw new Error(`${name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
         return `Connected ${name}: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}. Use connection_tools to see them. It shows on the Abilities page's Connections tab.`;

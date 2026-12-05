@@ -33,6 +33,15 @@ const { DIR, flushWrites } = await import('../store.mjs');
   }
   assert.deepEqual(categories(), CATEGORIES);
   assert.ok(get('github')?.popular && get('notion')?.name === 'Notion');
+  // Services without dynamic client registration ask for a registered OAuth app up front, and say where to
+  // create it; without that, the first click would fail with a raw "registration" error and no next step.
+  for (const id of ['slack', 'asana', 'box', 'figma']) {
+    const e = get(id);
+    assert.ok(e.keys.some((k) => k.kind === 'oauth' && k.required), `${id}: asks for its OAuth client ID`);
+    assert.ok(e.confidential, `${id}: its client also has a secret`);
+    assert.ok(e.authorizeUrl?.startsWith('https://'), `${id}: links to the app console`);
+    assert.match(e.note ?? '', /registration/i, `${id}: explains why it needs an app`);
+  }
   assert.equal(get('nope'), null);
   assert.ok(list({ q: 'issues' }).some((e) => e.id === 'linear'));
   assert.ok(list({ category: 'Local' }).every((e) => !e.url));
@@ -74,6 +83,11 @@ const { DIR, flushWrites } = await import('../store.mjs');
   assert.deepEqual(drive.secretHeaders, {});
   assert.deepEqual(configFor('composio', { 'x-consumer-api-key': 'consumer-secret' }).secretHeaders, { 'x-consumer-api-key': 'consumer-secret' });
   assert.throws(() => configFor('googledrive', {}), /needs OAuth client ID/);
+  // A confidential, non-Google client: both id and secret reach the MCP client, neither is saved in mcp.json.
+  const slackCfg = configFor('slack', { clientId: 'slack-id', clientSecret: 'slack-secret' });
+  assert.deepEqual(slackCfg.oauth, { clientId: 'slack-id' });
+  assert.equal(slackCfg.oauthSecret, 'slack-secret');
+  assert.throws(() => configFor('slack', {}), /needs OAuth client ID/);
   // The whole Google Workspace suite, from the official "Supported products" list (9 GA + 2 preview).
   const GOOGLE = ['googledrive', 'gmail', 'gdocs', 'gsheets', 'gslides', 'gcalendar', 'gchat', 'gtasks', 'gpeople', 'gclassroom', 'guniversal'];
   for (const id of GOOGLE) {
@@ -148,6 +162,14 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   const fresh = createConnectors({ mcp: driveMcp, clientIdFor: () => '', rememberClientId: (p, id) => { remembered = [p, id]; }, log: () => {} });
   await fresh.connect('googledrive', { clientId: 'fresh-client.apps.googleusercontent.com' });
   assert.deepEqual(remembered, ['google', 'fresh-client.apps.googleusercontent.com'], 'a new client id is remembered for all Google apps');
+
+  // Reauthorizing starts a clean sign-in but keeps the OAuth app: neither the client id nor the secret is asked
+  // for again. Removing the connection above deleted the old secret, so this also proves reconnect restores it.
+  await driveMcp.setClientSecret('googledrive', 'kept-secret');
+  const reauthed = await fresh.reconnect('googledrive', {});
+  assert.deepEqual(probed.at(-1).oauth, { clientId: 'fresh-client.apps.googleusercontent.com' }, 'the saved client id is reused');
+  assert.equal(await driveMcp.clientSecret('googledrive'), 'kept-secret', 'the client secret is kept across reauthorization');
+  assert.equal(reauthed.entry.state, 'connected');
   await driveMcp.remove('googledrive'); // same mcp.json as `mcp`; leave it clean for the chat tests
   console.log('connectors oauth client id ok');
 }
@@ -221,8 +243,15 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   answers = ['yes'];
   const out = await T.add_connection.execute({ app: 'context7' });
   assert.match(out, /^Connected context7:/);
-  assert.match(asked.at(-1).placeholder ?? '', /^Connect context7\?/);
+  assert.match(asked.at(-1).placeholder ?? '', /^Connect Context7\?/);
   assert.ok(mcp.has('context7'));
+
+  // A service that registers clients itself (Linear) connects without asking for an OAuth client ID.
+  asked = []; answers = ['yes'];
+  const lin = await T.add_connection.execute({ app: 'linear' });
+  assert.match(lin, /^Connected linear:/);
+  assert.equal(asked.length, 1, 'only the consent question, no pointless OAuth client ID');
+  assert.equal(probed.at(-1).oauth ?? null, null, 'dynamic registration is used');
 
   // In chat the pre-registered client id can be given directly, so DCR-less servers work in one step.
   asked = []; answers = ['yes'];
