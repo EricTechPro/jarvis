@@ -248,7 +248,7 @@ export function accountNames({ platform = process.platform, user = '', env = pro
   return { full: String(full).trim(), user };
 }
 function runText(cmd, args) {
-  return execFileSync(cmd, args, { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+  return execFileSync(cmd, args, { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 }
 // What a folder name can't hold (on any of the three systems), and leading or trailing dots and spaces.
 const folderSafe = (s) => String(s ?? '').replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '').replace(/^[.\s]+|[.\s]+$/g, '');

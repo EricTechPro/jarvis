@@ -51,3 +51,13 @@ console.log('host click-through tests: passed');
   assert.ok(!calls.some(([c, a]) => c === 'sidecar_send' && a.msg.id === 'stop'));
   console.log('host hide-stops-voice tests: passed');
 }
+
+// A message that never reached the sidecar (none running, or restarting) reports false, so a button can undo itself.
+{
+  const results = [Promise.resolve(true), Promise.resolve(false), Promise.reject(new Error('no sidecar'))];
+  const home = {};
+  const w = { __TAURI__: { core: { invoke: (cmd) => (cmd === 'sidecar_send' ? results.shift() : Promise.resolve(true)) } }, Jarvis: { ptr: () => false, agentHome: home } };
+  vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/host.js', import.meta.url), 'utf8'), { ...ctx, window: w, Jarvis: w.Jarvis });
+  assert.deepEqual(await Promise.all([1, 2, 3].map(() => home.send({ type: 'agent_answer' }))), [true, false, false]);
+  console.log('host send-result tests: passed');
+}

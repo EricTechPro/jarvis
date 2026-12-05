@@ -104,6 +104,14 @@
   };
   R.caretAt = caretAt;
 
+  // A finished reply uses the chosen duration, or enough time to read it when the setting is automatic.
+  const replyDwell = (secs, text, overflow) => {
+    const custom = Number(secs);
+    if (Number.isFinite(custom) && custom > 0) return custom;
+    return clamp(1.1 + text.length * 0.015, 1.3, overflow ? 8 : 4.5);
+  };
+  R.replyDwell = replyDwell;
+
   // Where the task tag goes: under the body and centred on it (above it when the bubble is below), 8 px inside the
   // visible screen. A bubble beside the body (a permission prompt at the small size: level with the head, growing
   // down) reaches that spot, and the tag covered its Allow button. So while a bubble is open the tag keeps that spot
@@ -590,7 +598,7 @@
       if (bb.closing) { bb.closing += dt; return; }
       if (done) {
         if (!bb.hover && !bb.expanded && !R.voiceOut?.playing()) bb.dwell += dt;
-        const linger = clamp(1.1 + bb.text.length * 0.015, 1.3, bb.overflow ? 8 : 4.5);
+        const linger = R.replyDwell(R.replySecs, bb.text, bb.overflow);
         if (bb.kind === 'speech' && bb.dwell > linger) close(bb);
         if (bb.kind === 'thought' && bb.dwell > 0.4) close(bb);
       }
@@ -1232,9 +1240,10 @@
             const [x, y] = pickSpot(presence.cursor?.[0], presence.cursor?.[1], m.x, m.y);
             setStation(x, y); m.goTo(x, y); station.moving = true; station.flee = 0;
           }
-          // Popped up beside the cursor: it goes where the cursor goes (until it's dragged somewhere).
+          // Popped up beside the cursor: it goes where the cursor goes (until it's dragged somewhere), unless Follow the
+          // Cursor is off in the tray menu (host.js).
           if (pen.held) { fol.on = false; m.drive = held ? null : penDrive; station.flee = 0; }
-          else if (!held && station.byCursor && presence.ptr) { follow(env, dt); station.flee = 0; }
+          else if (!held && station.byCursor && presence.ptr && R.followCursor !== false) { follow(env, dt); station.flee = 0; }
           else { fol.on = false; m.drive = null; }
           nativeStep(dt, self);
           // While drawing, stay put: the user's cursor is supposed to come over here.

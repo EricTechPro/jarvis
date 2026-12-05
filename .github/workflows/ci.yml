@@ -174,7 +174,7 @@ jobs:
           $alive = -not $p.HasExited
           if ($alive) { taskkill /PID $p.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'Jarvis/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            Get-Content (Join-Path $logs 'sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
             throw "Jarvis didn't start its sidecar (started: $started, still running: $alive)"
           }
           "Jarvis started its sidecar (pid $($p.Id))"

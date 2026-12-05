@@ -22,7 +22,7 @@ const AREAS = {
     code: 'E10',
     unknown: () => "Sign-in didn't work (E10). Try again.",
     known: [
-      ['E11', /cancell?ed|AbortError/i, () => 'Sign-in cancelled.'],
+      ['E11', /cancell?ed|AbortError|\baborted\b/i, () => 'Sign-in cancelled.'],
       ['E12', (e, s) => e?.name === 'ChatGPTPlanNotEnabledError' || /plan use isn't enabled|access_denied/i.test(s), () => "Your ChatGPT plan can't be used here. Use an API key."],
       ['E13', /invalid_grant/i, (c) => `${c.who} sign-in didn't finish. Try again.`, true],
       ['E14', /invalid_client|different app registration|didn't finish registering/i, (c) => `${c.who} setup didn't finish. Try again.`, true],

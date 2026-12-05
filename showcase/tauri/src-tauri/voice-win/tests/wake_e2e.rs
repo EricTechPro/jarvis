@@ -12,12 +12,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// The helper with the wake word on, hearing `line`: whether a take started by the phrase, and what was sent.
-/// None when there's no model or recording here (the test is skipped).
-fn hear(env: &str, line: &str, wait: Duration) -> Option<(bool, Vec<String>)> {
-    let Ok(model) = std::env::var("JARVIS_VOICE_MODEL") else {
-        eprintln!("skipped: set JARVIS_VOICE_MODEL to the Parakeet model folder");
-        return None;
-    };
+/// No model or recording here fails the test: it only runs on request (--ignored), so a skip would read as a pass.
+fn hear(env: &str, line: &str, wait: Duration) -> (bool, Vec<String>) {
+    let model = std::env::var("JARVIS_VOICE_MODEL").expect("set JARVIS_VOICE_MODEL to the Parakeet model folder");
     let dir = std::env::temp_dir().join(format!("jarvis-wake-e2e-{}-{env}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let wav = match std::env::var(env) {
@@ -25,8 +22,7 @@ fn hear(env: &str, line: &str, wait: Duration) -> Option<(bool, Vec<String>)> {
         Err(_) => {
             let wav = dir.join("line.wav");
             if !Command::new("say").arg("-o").arg(&wav).args(["--data-format=LEI16@16000", line]).status().is_ok_and(|s| s.success()) {
-                eprintln!("skipped: no `say` here; set {env} to a recording of {line:?}");
-                return None;
+                panic!("no `say` here; set {env} to a recording of {line:?}");
             }
             wav
         }
@@ -68,13 +64,13 @@ fn hear(env: &str, line: &str, wait: Duration) -> Option<(bool, Vec<String>)> {
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
-    Some((woke, finals))
+    (woke, finals)
 }
 
 #[test]
 #[ignore = "needs the speech model (JARVIS_VOICE_MODEL) and a spoken recording"]
 fn hey_jarvis_starts_a_take_and_only_the_request_is_sent() {
-    let Some((woke, finals)) = hear("JARVIS_WAKE_WAV", "Hey Jarvis, what time is it?", Duration::from_secs(90)) else { return };
+    let (woke, finals) = hear("JARVIS_WAKE_WAV", "Hey Jarvis, what time is it?", Duration::from_secs(90));
     assert!(woke, "hearing \"Hey Jarvis\" started a take");
     let text = finals.first().expect("what was said was sent").to_lowercase();
     assert!(text.contains("what time is it"), "the request was heard: {text:?}");
@@ -84,6 +80,6 @@ fn hey_jarvis_starts_a_take_and_only_the_request_is_sent() {
 #[test]
 #[ignore = "needs the speech model (JARVIS_VOICE_MODEL) and a spoken recording"]
 fn other_talk_does_not_wake_it() {
-    let Some((woke, finals)) = hear("JARVIS_OTHER_WAV", "So I told him the meeting is at noon.", Duration::from_secs(15)) else { return };
+    let (woke, finals) = hear("JARVIS_OTHER_WAV", "So I told him the meeting is at noon.", Duration::from_secs(15));
     assert!(!woke && finals.is_empty(), "nothing starts and nothing is sent: {finals:?}");
 }
