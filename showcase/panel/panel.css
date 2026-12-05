@@ -278,6 +278,9 @@ html, body { height: 100%; background: transparent; }
 .picks .cap { height: 26px; min-width: 0; padding: 0 9px 2px; font-size: var(--t-small); }
 .body .field { flex: 1; }
 .body .field.select { flex: 1 1 auto; }
+.duration { display: flex; align-items: center; gap: 6px; }
+.duration > .field { flex: 0 0 5.5em; width: 5.5em; }
+.duration input { text-align: center; }
 /* Same size as the buttons beside them. Desktop webviews only, so the iOS zoom-on-focus rule doesn't apply. */
 .body select, .body input { font-size: var(--t-small); padding: 8px 10px; line-height: 1.25; }
 /* The pixel-chevron dropdown (setup no longer has one, so it lives here). */

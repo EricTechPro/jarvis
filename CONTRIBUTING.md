@@ -4,7 +4,7 @@ Thanks for helping out. Bug reports, ideas and pull requests are all welcome.
 
 ## Setup
 
-With Rust, Node.js 22+, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and, on macOS,
+With Rust, Node.js 22+, the Tauri 2 CLI (`cargo install tauri-cli --version "^2" --locked`), the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and, on macOS,
 the Xcode Command Line Tools installed:
 
 ```bash
@@ -15,8 +15,18 @@ cd jarvis/showcase/tauri
 ./build.sh            # release bundle for this OS
 ```
 
-On Windows, run these in **Git Bash** (it comes with [Git for Windows](https://git-scm.com/download/win)), not PowerShell or
-Command Prompt: `build.sh` is a Bash script, and Windows PowerShell 5 doesn't accept `&&`.
+On Windows, run these in **PowerShell 5.1 or later** from `showcase/tauri`:
+
+```powershell
+cd sidecar
+npm ci
+npm test
+cd ..
+.\build.ps1 dev        # debug build
+.\build.ps1            # release installer
+```
+
+`build.ps1` prepares the web files, sidecar, bundled Node.js runtime and Windows helpers without requiring Git Bash.
 
 ## Before you open a pull request
 

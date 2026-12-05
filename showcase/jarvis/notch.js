@@ -766,9 +766,13 @@
   };
   const closing = () => !st.open || el.classList.contains('closing') || !!st.retractT;
   const linger = () => {
-    // Long enough to read it: about a third of a second a word, between 3 and 14 seconds.
-    const words = (st.text.match(/\S+/g) ?? []).length;
-    st.linger = clamp(words * 320, 3000, 14000);
+    const custom = Number(R.replySecs);
+    if (Number.isFinite(custom) && custom > 0) st.linger = custom * 1000;
+    else {
+      // Long enough to read it: about a third of a second a word, between 3 and 14 seconds.
+      const words = (st.text.match(/\S+/g) ?? []).length;
+      st.linger = clamp(words * 320, 3000, 14000);
+    }
     st.lingerAt = performance.now();
   };
   R.notch = {
