@@ -26,7 +26,7 @@ const fakeTransport = ({ fail = null } = {}) => {
 const setup = (opts = {}) => {
   const t = fakeTransport(opts);
   const out = [];
-  const live = createLive({ connect: t.connect, emit: (e) => out.push(e), key: 'k', model: 'gemini-3.8-live', voice: 'Charon', systemInstruction: 'You are Jarvis.', ...opts.live });
+  const live = createLive({ connect: t.connect, emit: (e) => out.push(e), key: 'k', model: 'gemini-3.8-live', voice: 'Charon', systemInstruction: 'You are Rox.', ...opts.live });
   return { t, out, live };
 };
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -40,7 +40,7 @@ const audio = (data) => ({ serverContent: { modelTurn: { parts: [{ inlineData: {
   assert.equal(model, 'gemini-3.8-live');
   assert.deepEqual(config.responseModalities, ['AUDIO']);
   assert.equal(config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
-  assert.equal(config.systemInstruction, 'You are Jarvis.');
+  assert.equal(config.systemInstruction, 'You are Rox.');
   assert.deepEqual(config.inputAudioTranscription, {});
   assert.deepEqual(config.outputAudioTranscription, {});
   assert.ok(config.contextWindowCompression.slidingWindow);

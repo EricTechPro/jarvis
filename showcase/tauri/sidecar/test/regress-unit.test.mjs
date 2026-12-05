@@ -191,7 +191,7 @@ else {
   };
   const openRule = (p, h, o) => checkOpen(String(p).replace(home, '/Users/ken'), '/Users/ken', o);
   const events = [];
-  const mgr = createAgents({ fork, ui: (m) => events.push(m), config, root: path.join(home, 'Jarvis'), userName: 'Ken', runner: '/x/agentrun.mjs', safety: { checkRead, checkWrite, checkOpen: openRule, checkLink }, home, now: () => 1 });
+  const mgr = createAgents({ fork, ui: (m) => events.push(m), config, root: path.join(home, 'Rox'), userName: 'Ken', runner: '/x/agentrun.mjs', safety: { checkRead, checkWrite, checkOpen: openRule, checkLink }, home, now: () => 1 });
   const send = mgr.tools.find((t) => t.name === 'send_agent');
   assert.ok(send, 'CP-8 send_agent is a chat tool');
 

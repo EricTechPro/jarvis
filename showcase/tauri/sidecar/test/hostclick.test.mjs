@@ -11,10 +11,10 @@ const el = () => new Proxy({ style: {}, setAttribute: noop, addEventListener: no
 let over = false; // whether the page has something clickable under the cursor
 const window = {
   __TAURI__: { core: { invoke: (cmd, args) => { calls.push([cmd, args]); return Promise.resolve(true); } } },
-  Jarvis: { ptr: () => over },
+  Rox: { ptr: () => over },
 };
 const ctx = {
-  window, Jarvis: window.Jarvis, navigator: { platform: 'MacIntel' }, performance, Math, JSON, Promise, Set, Map, Array, Object, String, Number, RegExp, Date,
+  window, Rox: window.Rox, navigator: { platform: 'MacIntel' }, performance, Math, JSON, Promise, Set, Map, Array, Object, String, Number, RegExp, Date,
   document: { createElement: el, addEventListener: noop, body: el(), hidden: false },
   addEventListener: noop, setTimeout: noop, clearTimeout: noop, clearInterval: noop, setInterval: (f, ms) => { timers.push([f, ms]); return timers.length; },
   matchMedia: () => ({ matches: false, addEventListener: noop }), requestAnimationFrame: noop, innerWidth: 1512, innerHeight: 982,
@@ -34,12 +34,12 @@ over = false; tick();
 assert.deepEqual(hot(), [false, true, false], 'and lets clicks through again once it has gone');
 console.log('host click-through tests: passed');
 
-// Regression (#108): hiding Jarvis (the summon keys) while it was talking left the voice going.
+// Regression (#108): hiding Rox (the summon keys) while it was talking left the voice going.
 {
   let hidden = 0, hushed = 0, talking = true;
   const agent = { visible: true, hide: () => { hidden++; agent.visible = false; }, show: () => false, act: noop };
-  window.Jarvis.tiles = [{ creature: { agent } }];
-  window.Jarvis.voiceOut = { playing: () => talking, stop: () => { hushed++; talking = false; } };
+  window.Rox.tiles = [{ creature: { agent } }];
+  window.Rox.voiceOut = { playing: () => talking, stop: () => { hushed++; talking = false; } };
   calls.length = 0;
   window.__jarvisHost({ kind: 'summon' });
   assert.equal(hidden, 1);

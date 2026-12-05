@@ -2,7 +2,7 @@
 // reply plays without gaps or clicks. A new reply's id replaces the old one at once; "stop" fades out fast.
 // level() is the live loudness, for the body to move with the voice.
 (() => {
-  const R = window.Jarvis;
+  const R = window.Rox;
   const LEAD = 0.12; // cushion before a reply's first chunk, so the next chunk is never late
   // Linux (WebKitGTK, #80): a chunk that comes just after the audio ran out (a stream in bursts, or an audio clock
   // running ahead over Bluetooth) restarts it behind a cushion that doubles each time, so the rest join up. Longer

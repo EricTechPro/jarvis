@@ -11,7 +11,7 @@
   };
   const reducedMQ = matchMedia('(prefers-reduced-motion: reduce)');
 
-  const R = (window.Jarvis = { types: [], TAU, clamp, lerp, damp, rand, angDamp });
+  const R = (window.Rox = { types: [], TAU, clamp, lerp, damp, rand, angDamp });
   R.register = (def) => R.types.push(def);
   R.unit = (env) => env.unit ?? Math.min(env.w, env.h);
   // Screen edges covered by the menu bar / Dock / taskbar, in CSS px. The desktop host keeps it current.
@@ -255,7 +255,7 @@
   // Realistic eyes: shaded sclera, striated iris, lids made of body material, cheek squint, fixed catchlights.
   R.drawEyesPro = (ctx, f, x, y, size, o = {}) => {
     const gap = o.gap ?? size * 1.2;
-    const lid = o.lid ?? '#2fbf93';
+    const lid = o.lid ?? '#bf2f36';
     const lash = o.lash ?? 'rgba(0,0,0,0.6)';
     const [iIn, iMid, iOut] = o.iris ?? ['#fff3c4', '#f2a531', '#5a2400'];
     const tilt = o.tilt ?? 0;
@@ -277,7 +277,7 @@
 
       ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, TAU);
       const sg = ctx.createRadialGradient(-rx * 0.25, -ry * 0.3, 0, 0, 0, Math.max(rx, ry) * 1.05);
-      sg.addColorStop(0, '#ffffff'); sg.addColorStop(0.65, '#eaf0f3'); sg.addColorStop(1, o.scleraEdge ?? '#9fb0bb');
+      sg.addColorStop(0, '#ffffff'); sg.addColorStop(0.65, '#f3ebea'); sg.addColorStop(1, o.scleraEdge ?? '#9fb0bb');
       ctx.fillStyle = sg; ctx.fill();
       ctx.save();
       ctx.clip();
@@ -357,7 +357,7 @@
 
   // Refined mouth: nothing at rest, a shaded open smile, a small "o", or a wavy dizzy line.
   R.drawMouthPro = (ctx, f, x, y, w, o = {}) => {
-    const ink = o.ink ?? '#06261f', inner = o.inner ?? '#2a0a12', tongue = o.tongue;
+    const ink = o.ink ?? '#260607', inner = o.inner ?? '#2a0a12', tongue = o.tongue;
     ctx.save();
     ctx.translate(x, y);
     ctx.lineCap = 'round';
@@ -403,7 +403,7 @@
 
   // Glowing visor-style eyes: light shapes that morph per expression.
   R.drawVisorEyes = (ctx, f, x, y, size, o = {}) => {
-    const gap = o.gap ?? size * 1.3, col = o.color ?? '#7ff3ff', core = o.core ?? '#f2feff';
+    const gap = o.gap ?? size * 1.3, col = o.color ?? '#ff4c47', core = o.core ?? '#fff2f2';
     ctx.save();
     ctx.translate(x, y);
     if (o.angle) ctx.rotate(o.angle);
@@ -484,7 +484,7 @@
   R.rtl = (s) => RTL.test(String(s ?? ''));
   // A canvas font for right-to-left text: the Arabic font first, so its own narrow space is used between Arabic words
   // (Martian Mono's space is a whole monospace cell). Other text keeps the font it was given.
-  R.rtlFont = (s, font) => (R.rtl(s) ? String(font).replace('"Martian Mono"', '"Jarvis Arabic RTL", "Martian Mono"') : font);
+  R.rtlFont = (s, font) => (R.rtl(s) ? String(font).replace('"Martian Mono"', '"Rox Arabic RTL", "Martian Mono"') : font);
   R.hitRects = (test, box, cell = 12, pad = 8) => {
     const out = [];
     const x0 = Math.floor(box[0]), y0 = Math.floor(box[1]), cols = Math.ceil(box[2] / cell), rows = Math.ceil(box[3] / cell);
@@ -507,7 +507,7 @@
   };
 
   // Desktop overlay: every jarvis shares one transparent canvas, cut down to (and moved with) what's drawn. The host app calls
-  // Jarvis.ptr(x, y) each frame with the real cursor and makes the window click-through unless it returns true.
+  // Rox.ptr(x, y) each frame with the real cursor and makes the window click-through unless it returns true.
   R.bootDesktop = (canvas) => {
     const qs = new URLSearchParams(location.search);
     const only = window.JARVIS_ONLY || qs.get('only')?.split(',');

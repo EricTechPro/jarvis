@@ -32,7 +32,7 @@ const fakeConnect = (calls) => async (params) => {
 const setup = (tools = []) => {
   const calls = [], ended = [];
   const call = createLiveCall({
-    makeBrain: async (emit) => createLiveBrain({ emit, connect: fakeConnect(calls), key: 'k', tools, system: () => 'You are Jarvis.' }),
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: fakeConnect(calls), key: 'k', tools, system: () => 'You are Rox.' }),
     ui() {}, send() {}, ask: async () => null, toClassic() {},
     onEnd: (messages, why) => ended.push({ messages, why }),
   });
@@ -96,7 +96,7 @@ const setup = (tools = []) => {
 { // Too little said to learn from (under 20 characters from him, like "Hey" or "Stop"): no memory pass.
   const { calls, call, ended } = setup();
   await call.toggle(); await until(() => calls.length === 1);
-  calls[0].server({ serverContent: { inputTranscription: { text: 'Hey Jarvis, stop.' } } });
+  calls[0].server({ serverContent: { inputTranscription: { text: 'Hey Rox, stop.' } } });
   call.hangUp('tap');
   assert.deepEqual(ended, []);
 }

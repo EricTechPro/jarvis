@@ -58,7 +58,7 @@ console.log('providers ok');
   await fs.rm(dir, { recursive: true, force: true });
 }
 
-// Jarvis reads screenshots: models that can't see images are left out, and every provider keeps one that can.
+// Rox reads screenshots: models that can't see images are left out, and every provider keeps one that can.
 assert.equal(seesImages('glm', 'glm-5.3'), false, 'GLM 5.3 reads text only');
 assert.equal(seesImages('deepseek', 'deepseek-v4-pro'), false);
 assert.equal(seesImages('opencode', 'opencode/glm-5.3'), false);

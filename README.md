@@ -1,10 +1,12 @@
 <div align="center">
 
-<img src="docs/art/jarvis-orb.gif" width="180" alt="JARVIS, a glowing orb of light that ripples as it speaks">
+<img src="docs/art/jarvis-orb.gif" width="180" alt="ROX, a glowing orb of light that ripples as it speaks">
 
-<h1>Jarvis</h1>
+<h1>Rox</h1>
 
-<p><strong>Talk to your computer like Jarvis.</strong></p>
+<p><strong>Talk to your computer like Rox.</strong></p>
+
+<p>Made by <strong>Pratik Roy</strong>.</p>
 
 <p>It sees your screen, points, draws, clicks and calls tools, all grounded in your second brain.</p>
 
@@ -24,23 +26,11 @@
 
 ## Install
 
-macOS and Linux:
+Build from source:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.sh | bash
-```
-
-Windows (PowerShell):
-
-```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
-```
-
-Build from source instead:
-
-```bash
-git clone https://github.com/EricTechPro/jarvis.git
-cd jarvis/showcase/tauri
+git clone https://github.com/rox991/VA.git
+cd VA/showcase/tauri
 (cd sidecar && npm ci && npm test)
 ./build.sh
 ```
@@ -138,9 +128,10 @@ Risky things start off. Defaults:
 - Based on [Roamies](https://github.com/KenKaiii/Roamies) by Ken Kai
 - Agent: Ken Kai's [gg-framework](https://github.com/KenKaiii/gg-framework)
 - Modified by Eric Tech, 2026-11-22: renamed, second brain, updater off
+- Modified by Pratik Roy, 2026-12-05: renamed Rox, red theme
 - License: [AGPL-3.0](LICENSE). Share source if you ship changes
 - Other licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 <sub>Art by Ken Kai. Not affiliated with Marvel, Disney or Valve. [Takedown request](https://github.com/EricTechPro/jarvis/issues)</sub>
 
-<p align="center"><sub>Made by Eric Tech</sub></p>
+<p align="center"><sub>Made by Pratik Roy · built on Jarvis by Eric Tech</sub></p>

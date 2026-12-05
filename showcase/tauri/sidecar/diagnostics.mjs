@@ -70,8 +70,8 @@ const show = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 
 /** The report as text: a header, then each section ([title, text or object]) in order, all of it redacted. */
 export function buildReport({ now = new Date(), version = '0.0.0', sections = [] }, scrub = {}) {
-  let out = `Jarvis diagnostics\nMade ${now.toISOString()} by Jarvis ${version}.\n`
-    + 'Send this file to the Jarvis developer: attach it to a GitHub issue (github.com/EricTechPro/jarvis/issues) or send it directly.\n'
+  let out = `Rox diagnostics\nMade ${now.toISOString()} by Rox ${version}.\n`
+    + 'Send this file to the Rox developer: attach it to a GitHub issue (github.com/rox991/VA/issues) or send it directly.\n'
     + 'Keys, tokens, emails, your home folder and user name have been removed. Look it over before sending if you like.\n';
   for (const [title, body] of sections) {
     const text = body == null || body === '' ? '(none)' : show(body);

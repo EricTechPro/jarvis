@@ -1,10 +1,10 @@
-// Where Jarvis keeps everything: one visible folder, ~/Jarvis, with Agents/, Skills/ and Data/ (settings, memory,
+// Where Rox keeps everything: one visible folder, ~/Rox, with Agents/, Skills/ and Data/ (settings, memory,
 // chats, logs, usage, jobs, MCP servers, sync state, catalogs). Sign-in stays in ~/.gg/auth.json (shared with GG Coder).
 // Data used to live in ~/.gg/sidekick and ~/.gg/sidekick.json. The first run after the update copies it across,
 // checks the copy and only then switches; the old copy is never deleted, and if anything fails this run keeps using it.
 // JARVIS_DATA_DIR (tests and benchmarks) stands in for the home folder, so they exercise the same migration.
-// Before the rename the folder was ~/Roamies: the first run after the update renames it to ~/Jarvis (only when there's
-// no ~/Jarvis yet); if that rename fails, this run keeps using ~/Roamies and the next one tries again.
+// Before the rename the folder was ~/Roamies: the first run after the update renames it to ~/Rox (only when there's
+// no ~/Rox yet); if that rename fails, this run keeps using ~/Roamies and the next one tries again.
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,22 +13,22 @@ const SKIP = (name) => name === '.DS_Store' || name.endsWith('.tmp') || name ===
 const TMP = /^\.Data-(\d+)\.tmp$/;
 
 export const baseDir = (env = process.env) => env.JARVIS_DATA_DIR || os.homedir();
-// The folder in use: ~/Jarvis (or the old ~/Roamies while it can't be renamed; see moveOldRoot).
+// The folder in use: ~/Rox (or the old ~/Roamies while it can't be renamed; see moveOldRoot).
 export const jarvisDir = (env = process.env) => dataPaths(env).root;
 
 // The old layout: ~/.gg/sidekick and ~/.gg/sidekick.json, or <JARVIS_DATA_DIR>/sidekick(.json) in tests.
 export const oldBase = (env = process.env) => env.JARVIS_DATA_DIR || path.join(os.homedir(), '.gg');
 
-// The folder's name before the app was renamed Jarvis.
+// The folder's name before the app was renamed Rox.
 export const OLD_ROOT_NAME = 'Roamies';
 
 /**
- * Renames <base>/Roamies to <base>/Jarvis once, when the old one is there and the new one isn't. Returns the root to
+ * Renames <base>/Roamies to <base>/Rox once, when the old one is there and the new one isn't. Returns the root to
  * use this run: the new one, or the old one if the rename failed (or `agent`, which never moves anything, finds only
  * the old one).
  */
 export function moveOldRoot(base, { agent = false, log = (m) => console.error(`[datadir] ${m}`) } = {}) {
-  const root = path.join(base, 'Jarvis'), oldRoot = path.join(base, OLD_ROOT_NAME);
+  const root = path.join(base, 'Rox'), oldRoot = path.join(base, OLD_ROOT_NAME);
   if (existsSync(root) || !isDir(oldRoot)) return root;
   if (agent) return oldRoot;
   try {
@@ -41,9 +41,9 @@ export function moveOldRoot(base, { agent = false, log = (m) => console.error(`[
   }
 }
 
-/** Every path, new and old: `base` holds Jarvis/, `old` holds the old sidekick/ and sidekick.json. `root`, when given,
- *  is the folder to use instead of <base>/Jarvis (the old ~/Roamies, while it can't be renamed). */
-export function layout(base, old, root = path.join(base, 'Jarvis')) {
+/** Every path, new and old: `base` holds Rox/, `old` holds the old sidekick/ and sidekick.json. `root`, when given,
+ *  is the folder to use instead of <base>/Rox (the old ~/Roamies, while it can't be renamed). */
+export function layout(base, old, root = path.join(base, 'Rox')) {
   return { root, dir: path.join(root, 'Data'), config: path.join(root, 'Data', 'settings.json'), oldDir: path.join(old, 'sidekick'), oldConfig: path.join(old, 'sidekick.json') };
 }
 
@@ -87,7 +87,7 @@ function verify(files, tmp) {
 }
 
 /**
- * Moves old data into Jarvis/Data once: copy to a temporary folder, check it, rename it into place in one step.
+ * Moves old data into Rox/Data once: copy to a temporary folder, check it, rename it into place in one step.
  * Returns the paths to use this run; `legacy` means the copy failed and the old location is still in use.
  * `agent` (a background agent's process) never migrates, it follows whatever the main process left.
  * `afterCopy(tmp)` is for tests.
@@ -128,7 +128,7 @@ export function migrateData({ base = baseDir(), old = oldBase(), agent = false, 
   }
   if (isDir(L.oldDir)) {
     try {
-      writeFileSync(path.join(L.oldDir, 'MOVED.txt'), `Jarvis now keeps its data in ${L.dir}\n(settings are ${L.config}).\n\nThis folder and ${L.oldConfig} are the copy from before the move,\nkept in case you go back to an older version. You can delete them.\n`);
+      writeFileSync(path.join(L.oldDir, 'MOVED.txt'), `Rox now keeps its data in ${L.dir}\n(settings are ${L.config}).\n\nThis folder and ${L.oldConfig} are the copy from before the move,\nkept in case you go back to an older version. You can delete them.\n`);
     } catch (e) { log(`couldn't write MOVED.txt: ${e.message}`); }
   }
   log(`moved data to ${L.dir}`);

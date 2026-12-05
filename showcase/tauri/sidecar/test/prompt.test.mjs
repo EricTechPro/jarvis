@@ -138,18 +138,18 @@ assert.ok(!/hand that to my operator", I'll tell you when it's done"\), then cal
 const agentsSrc = readFileSync(fileURLToPath(new URL('../agents.mjs', import.meta.url)), 'utf8');
 assert.match(agentsSrc, /operator \(works other apps on the screen/, 'send_agent names the operator');
 console.log('prompt (live handoff) tests: passed');
-// Regression (a real run with the second brain set to a folder holding Jarvis's own source): asked to work an app,
+// Regression (a real run with the second brain set to a folder holding Rox's own source): asked to work an app,
 // Classic grepped its own sidecar code a dozen times before acting. The line beside Speed says to use the screen
 // tools straight away and never inspect its own code or tool definitions.
 {
   const at = side.indexOf('\nSpeed: '), ownCode = side.indexOf('\nOn screen or in an app: ');
   assert.ok(ownCode > at && ownCode < side.indexOf('\nSeveral things in one request'), 'right after Speed, where the tools are described');
-  assert.match(side, /\nOn screen or in an app: [^\n]*use the screen tools \(take_screenshot, read_window, open, act_in_app, draw\) directly[^\n]*never read, search or run commands on Jarvis's own code or tool definitions/, 'no reading its own source first');
+  assert.match(side, /\nOn screen or in an app: [^\n]*use the screen tools \(take_screenshot, read_window, open, act_in_app, draw\) directly[^\n]*never read, search or run commands on Rox's own code or tool definitions/, 'no reading its own source first');
 }
 console.log('prompt (own code) tests: passed');
 
 // "Fill this in from what you know about me" (Eric's sponsor doc in a Live call): it took screenshots, ran grep with
-// paths relative to ~/Jarvis and never typed. One rule for Classic and Live: list the blank fields, answer each from
+// paths relative to ~/Rox and never typed. One rule for Classic and Live: list the blank fields, answer each from
 // memory then the second brain with the file tools, fill each yourself and check it, ask only for what's missing.
 assert.match(side, /Filling something in from what you know about \$\{userName\}[^\n]*read_window[^\n]*the memory section[^\n]*second brain with read_file and search_files[^\n]*not run_command[^\n]*without asking about each field[^\n]*click_text on the label, key end, then type[^\n]*one field per act_in_app call[^\n]*check[^\n]*ask only for the fields you couldn't find/, 'the fill-in rule');
 // A call does a fill-in itself (an operator would not know the values), and checks from act_in_app's result.
@@ -166,7 +166,7 @@ assert.match(side, /Filling something in[^\n]*the exact value as you found it, n
 assert.match(side, /On a Mac, shortcuts use cmd \(cmd\+a, cmd\+right\), never control/, 'cmd on a Mac');
 console.log('prompt: fill-in ok');
 
-// Regression (v0.2.10, Classic, 2026-11-27): Jarvis typed a YouTube reply that never landed, clicked Reply on the empty
+// Regression (v0.2.10, Classic, 2026-11-27): Rox typed a YouTube reply that never landed, clicked Reply on the empty
 // box and said "I replied". A send-type click needs a look at the result before it's reported done (Classic and Live
 // share this prompt), and act_in_app's own description says the same.
 assert.match(side, /After a click that sends something \(Reply, Send, Post, Comment, Submit\), take_screenshot and check the result \(the text is posted, the box is cleared\) before you say it's done; never say you replied, sent or posted without that look\./, 'a send is checked on screen before it is claimed');
