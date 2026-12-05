@@ -37,7 +37,7 @@ const callTools = (s, calls) => s.server({ toolCall: { functionCalls: calls } })
 const brainSetup = ({ tools, ...more } = {}) => {
   const t = fakeTransport();
   const out = [];
-  const brain = createLiveBrain({ connect: t.connect, emit: (e) => out.push(e), key: 'k', tools, system: () => 'You are Jarvis.', ...more });
+  const brain = createLiveBrain({ connect: t.connect, emit: (e) => out.push(e), key: 'k', tools, system: () => 'You are Rox.', ...more });
   return { t, out, brain };
 };
 const tool = (name, execute, parameters = z.object({})) => ({ name, description: `${name} tool.`, parameters, execute });
@@ -54,7 +54,7 @@ const liveCall = ({ tools = [], anim = () => null, holdMs, inkStarted } = {}) =>
   const uis = [], sends = [], logs = [];
   let turns = 0;
   const call = createLiveCall({
-    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools, system: () => 'You are Jarvis.' }),
+    makeBrain: async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools, system: () => 'You are Rox.' }),
     ui: (m) => uis.push(m), send: (m) => sends.push(m), ask: async () => null, toClassic: () => {},
     log: (...a) => logs.push(a), anim, newTurn: () => `req-${++turns}`,
     hangUpHint: 'Tap to hang up', ...(holdMs ? { holdMs } : {}), ...(inkStarted ? { inkStarted } : {}),
@@ -71,7 +71,7 @@ await cp('CP-1 Live call opens, answers a text turn with text and voice, and han
   assert.deepEqual(uis[0], { kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
   assert.deepEqual(uis.find((m) => m.state === 'listening'), { kind: 'live', state: 'listening', hint: 'Live · Listening… Tap to hang up' });
   assert.deepEqual(sends, [{ type: 'live_capture', on: true }], 'the mic starts once the call is listening');
-  assert.equal(s.params.config.systemInstruction.startsWith('You are Jarvis.'), true, 'her prompt is Jarvis\'s');
+  assert.equal(s.params.config.systemInstruction.startsWith('You are Rox.'), true, 'her prompt is Rox\'s');
   // Their turn (typed as text into the call), then her reply: caption text and a chunk of voice, then turn complete.
   s.server({ serverContent: { inputTranscription: { text: 'what time is it' } } });
   assert.deepEqual(uis.find((m) => m.heard), { kind: 'live', heard: 'what time is it' });
@@ -364,7 +364,7 @@ const callSetup = ({ makeBrain, answer = null, tools = [], holdMs } = {}) => {
   const t = fakeTransport();
   const uis = [], sends = [], asks = [], switched = [], logs = [];
   const call = createLiveCall({
-    makeBrain: makeBrain ?? (async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools, system: () => 'You are Jarvis.' })),
+    makeBrain: makeBrain ?? (async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools, system: () => 'You are Rox.' })),
     ui: (m) => uis.push(m),
     send: (m) => sends.push(m),
     ask: async (opts) => { asks.push(opts); return answer; },

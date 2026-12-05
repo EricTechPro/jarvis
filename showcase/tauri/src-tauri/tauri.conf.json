@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Jarvis",
+  "productName": "Rox",
   "version": "0.2.12",
-  "identifier": "com.erictech.jarvis",
+  "identifier": "com.pratikroy.rox",
   "build": {
     "frontendDist": "../dist"
   },
@@ -16,6 +16,8 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "Pratik Roy",
+    "copyright": "Copyright (c) 2026 Pratik Roy. Based on Jarvis by Eric Tech and Roamies by Ken Kai. AGPL-3.0.",
     "targets": "all",
     "icon": [
       "icons/32x32.png",

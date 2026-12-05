@@ -5,9 +5,9 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 // Without a document only the pure parts load, which is all that's tested here.
-const window = { Jarvis: {} };
+const window = { Rox: {} };
 for (const f of ['minis.js', 'agent-home.js']) vm.runInNewContext(fs.readFileSync(new URL(`../../../jarvis/${f}`, import.meta.url), 'utf8'), { window, Math, Map });
-const { fileKind, icon, KINDS } = window.Jarvis.minis;
+const { fileKind, icon, KINDS } = window.Rox.minis;
 
 const kinds = {
   'index.html': 'web', 'notes.md': 'doc', 'Report.PDF': 'pdf', 'logo.svg': 'image', 'photo.jpeg': 'image', 'budget.csv': 'sheet', 'plan.xlsx': 'sheet',
@@ -17,8 +17,8 @@ const kinds = {
 for (const [name, kind] of Object.entries(kinds)) assert.equal(fileKind(name), kind, name);
 assert.equal(fileKind('build', true), 'folder', 'a folder by its flag');
 assert.equal(KINDS.length, 13);
-// Each icon: a 12 x 12 grid of crisp cells in the teal family only, different from every other icon.
-const TEAL = new Set(['#051214', '#0e5c60', '#28c4b8', '#78ffe2', '#e6fffa']);
+// Each icon: a 12 x 12 grid of crisp cells in the red theme's family only, different from every other icon.
+const TEAL = new Set(['#140605', '#60100e', '#c42829', '#ff444a', '#ffe6e7']); // the red theme (was the teal family)
 const seen = new Set();
 for (const k of KINDS) {
   const svg = icon(k);
@@ -31,7 +31,7 @@ for (const k of KINDS) {
 }
 
 // The home: the top-right corner, 12 px in from the safe area (menu bar, Dock, notch), whatever the screen.
-const place = (size, safe, view) => Array.from(window.Jarvis.agentHomePlace(size, safe, view));
+const place = (size, safe, view) => Array.from(window.Rox.agentHomePlace(size, safe, view));
 const none = { top: 0, right: 0, bottom: 0, left: 0 };
 assert.deepEqual(place([300, 200], none, [1440, 900]), [1440 - 12 - 300, 12]);
 assert.deepEqual(place([300, 200], { top: 33, right: 0, bottom: 80, left: 0 }, [1440, 900]), [1128, 45], 'below the menu bar');
@@ -47,7 +47,7 @@ const homeSrc = fs.readFileSync(new URL('../../../jarvis/agent-home.js', import.
 assert.ok(/canvas\s*\{[^}]*position:\s*fixed/.test(fs.readFileSync(new URL('../../../desktop.html', import.meta.url), 'utf8')));
 assert.ok(/\.ah-mini, \.ahs-mini \{[^}]*position: static/.test(homeSrc), 'minis stay in flow');
 // The made panel's open button: where it worked when it said so, else its files, else none.
-const label = window.Jarvis.agentOpenLabel;
+const label = window.Rox.agentOpenLabel;
 assert.equal(label({ outcome: 'x', files: [{ name: 'a.md' }], place: null }), 'Open folder');
 assert.equal(label({ outcome: 'x', files: [], place: { kind: 'folder', name: 'Downloads' } }), 'Open folder');
 assert.equal(label({ outcome: 'x', files: [], place: { kind: 'file', name: 'a.pdf' } }), 'Open file');

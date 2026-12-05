@@ -47,12 +47,12 @@ function start() {
   };
 }
 const isState = (m) => m.type === 'onboard' && m.msg?.kind === 'state';
-const config = () => JSON.parse(fs.readFileSync(path.join(data, 'Jarvis', 'Data', 'settings.json'), 'utf8'));
+const config = () => JSON.parse(fs.readFileSync(path.join(data, 'Rox', 'Data', 'settings.json'), 'utf8'));
 const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
 // Polls settings.json until `pred` holds (saves can be debounced; a fixed sleep is flaky on a slow CI runner).
 async function saved(pred, what) {
   for (let i = 0; i < 200; i++) { try { if (pred(config())) return config(); } catch {} await settle(50); }
-  assert.fail(`${what}: settings.json is ${fs.existsSync(path.join(data, 'Jarvis', 'Data', 'settings.json')) ? JSON.stringify(config()) : 'missing'}`);
+  assert.fail(`${what}: settings.json is ${fs.existsSync(path.join(data, 'Rox', 'Data', 'settings.json')) ? JSON.stringify(config()) : 'missing'}`);
 }
 async function hello(s) { const from = s.out.length; s.send({ type: 'ob_hello' }); return (await s.next(isState, 'ob_hello state', from)).msg; }
 
@@ -162,7 +162,7 @@ try {
     const said = await s.next((m) => m.type === 'onboard' && m.msg?.kind === 'fish' && m.msg.ok === false, 'CP-12: bad voice key refused', from);
     assert.match(said.msg.error, /doesn't look like a Gemini key/, 'CP-12: a malformed key gets a fix-it message');
     await settle();
-    const secretsFile = path.join(data, 'Jarvis', 'Data', 'test-secrets.json');
+    const secretsFile = path.join(data, 'Rox', 'Data', 'test-secrets.json');
     assert.ok(!fs.existsSync(secretsFile) || !fs.readFileSync(secretsFile, 'utf8').includes(BAD), 'CP-12: a refused key is not stored');
     assert.ok(!(await hello(s)).geminiKey, 'CP-12: Gemini voice stays without a key');
     await s.stop();
