@@ -59,6 +59,9 @@ curl installers`. Types: ✨ feat · 🐛 fix · 🔧 chore · ♻️ refactor �
   When GitHub's release links fail, the updater falls back to the copy on the `updates` branch, which
   `.github/workflows/update-feed.yml` writes whenever a release is published; downloads go through the API.
 
+- Never patch dependencies (`node_modules`, including `@kenkaiiii/gg-core` and `gg-agent`): an `npm ci` wipes the change.
+  Work around the problem in Jarvis's own code, or take a newer version of the package. If neither is possible,
+  document the limit where it bites.
 - CI lives in `.github/workflows/ci.yml` and must stay green.
 - Never commit with `--no-verify`.
 - Never commit experiments (prototypes, test pages, design tools). They stay local and are listed in `.git/info/exclude`; check `git status` before every commit.

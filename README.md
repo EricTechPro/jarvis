@@ -86,6 +86,15 @@ your-notes/
 
 - Every chat starts with your `AGENTS.md`
 
+## Connections
+
+An app library (Composio-style) for MCP servers: browse a curated list of services in **Abilities → Connections →
+Browse app library**, search or filter by category, and connect with a click — a browser sign-in for OAuth, a masked
+key field for tokens, or straight away for open servers. You can also just ask: “connect my Linear”, “what can you
+connect to?”. Keys live in your OS key store, never in `mcp.json`. Same safety checks as before, in chat or panel.
+
+- Guide and how to add a server: [docs/MCP_CONNECTORS.md](docs/MCP_CONNECTORS.md)
+
 ## Shortcuts
 
 ```md
@@ -130,6 +139,8 @@ Risky things start off. Defaults:
 ## Settings
 
 - Starters to copy into `~/Jarvis/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Reply bubbles: set `replySecs` to `1`–`300` seconds, or `null` for automatic reading time (also on the General page)
+- Results cards: set `panelSecs` to `1`–`300` seconds, or `null` for the automatic 60 seconds (also on the General page)
 
 ---
 

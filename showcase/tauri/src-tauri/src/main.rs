@@ -91,9 +91,11 @@ fn is_overlay(label: &str) -> bool {
     label.starts_with("overlay-")
 }
 
-fn to_sidecar(app: &AppHandle, msg: &Value) {
-    if let Some(stdin) = app.state::<Sidecar>().0.lock().unwrap().as_mut() {
-        let _ = writeln!(stdin, "{msg}");
+/// False when no sidecar is running or the write failed: the message is lost.
+fn to_sidecar(app: &AppHandle, msg: &Value) -> bool {
+    match app.state::<Sidecar>().0.lock().unwrap().as_mut() {
+        Some(stdin) => writeln!(stdin, "{msg}").is_ok(),
+        None => false,
     }
 }
 
@@ -251,6 +253,32 @@ fn exclude_from_capture(w: &WebviewWindow) {
     }
 }
 
+/// Windows: the "Text size" accessibility setting (Settings > Accessibility > Text size) as a factor, 1.0 when unset
+/// and on other systems. WebView2 folds it into the page's devicePixelRatio, but the window's scale factor leaves it
+/// out, so page px are physical px / (scale x this). Read once.
+/// shortcut: a text size changed while Jarvis runs applies after a restart; watch WM_SETTINGCHANGE if that matters.
+fn text_scale() -> f64 {
+    static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *T.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            #[link(name = "advapi32")]
+            extern "system" {
+                fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, ty: *mut u32, data: *mut u32, len: *mut u32) -> i32;
+            }
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (sub, value) = (wide(r"Software\Microsoft\Accessibility"), wide("TextScaleFactor"));
+            let (mut data, mut len) = (0u32, 4u32);
+            // HKEY_CURRENT_USER, RRF_RT_REG_DWORD.
+            let ok = unsafe { RegGetValueW(0x8000_0001u32 as i32 as isize, sub.as_ptr(), value.as_ptr(), 0x10, std::ptr::null_mut(), &mut data, &mut len) } == 0;
+            if ok && (100..=225).contains(&data) {
+                return data as f64 / 100.0;
+            }
+        }
+        1.0
+    })
+}
+
 /// Cursor entered or left something clickable: flip click-through.
 #[tauri::command]
 fn set_hot(window: WebviewWindow, hot: bool) {
@@ -324,8 +352,8 @@ fn to_sidekick_buddy(app: &AppHandle, msg: &Value) {
 }
 
 #[tauri::command]
-fn sidecar_send(app: AppHandle, msg: Value) {
-    to_sidecar(&app, &msg);
+fn sidecar_send(app: AppHandle, msg: Value) -> bool {
+    to_sidecar(&app, &msg)
 }
 
 /// The input bubble needs keystrokes: make the overlay key while typing, then hand focus back.
@@ -372,13 +400,32 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
 }
 
 /// Runs the voice helper in a one-shot permission mode and returns what it printed.
+/// A helper that hangs is killed: 15 s, or 120 s for --request (the mic prompt waits for the user).
 fn helper_perms(args: &[&str]) -> Value {
     let Some(bin) = voice_binary() else { return json!({ "type": "perms", "unsupported": true }) };
-    let out = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output();
-    out.ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    let failed = || json!({ "type": "perms", "error": true });
+    let spawned = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = spawned else { return failed() };
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = thread::spawn(move || {
+        let mut t = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut t);
+        t
+    });
+    let until = Instant::now() + Duration::from_secs(if args.first() == Some(&"--request") { 120 } else { 15 });
+    while !matches!(child.try_wait(), Ok(Some(_))) {
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return failed();
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    reader
+        .join()
+        .ok()
         .and_then(|t| t.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()))
-        .unwrap_or_else(|| json!({ "type": "perms", "error": true }))
+        .unwrap_or_else(failed)
 }
 
 /// What the shell knows for a diagnostics report (the sidecar writes it): screens, the tray icon, the panel, the
@@ -491,7 +538,10 @@ fn open_settings(pane: String) {
     if !cfg!(target_os = "macos") || !PANES.contains(&pane.as_str()) {
         return;
     }
-    let _ = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn();
+    // Waited on, so it doesn't stay a zombie for the rest of the session.
+    if let Ok(mut c) = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn() {
+        thread::spawn(move || c.wait());
+    }
 }
 
 /// Takes one throwaway screenshot to prove Screen Recording really works, not just that it's switched on.
@@ -643,6 +693,7 @@ fn intro_at_tray(app: &AppHandle, tray: Option<tauri::Rect>, text: &str) {
     });
     for w in &overlays {
         let (Ok(pos), Ok(size), Ok(scale)) = (w.inner_position(), w.inner_size(), w.scale_factor()) else { continue };
+        let scale = scale * text_scale();
         let (x0, y0, x1) = (pos.x as f64, pos.y as f64, pos.x as f64 + size.width as f64);
         let x = match point {
             Some((px, py)) if px >= x0 && px < x1 && py >= y0 - 50.0 && py < y0 + size.height as f64 => (px - x0) / scale,
@@ -658,6 +709,7 @@ fn intro_at_tray(app: &AppHandle, tray: Option<tauri::Rect>, text: &str) {
 // ---------- menu bar icon ----------
 
 /// The "Wave" icon: the Sidekick waving a floating mitt, as a 12×12 LED grid.
+#[cfg(target_os = "macos")]
 const TRAY_ART: [&str; 12] = [
     "............",
     "..........#.",
@@ -675,6 +727,7 @@ const TRAY_ART: [&str; 12] = [
 
 /// Renders the grid as LED dots (2 px on a 3 px pitch, 36 px = 18 pt at 2x). Black on transparent, used
 /// as a template image so macOS tints it for light, dark and highlighted menu bars.
+#[cfg(target_os = "macos")]
 fn tray_image() -> tauri::image::Image<'static> {
     const PITCH: usize = 3;
     const DOT: usize = 2;
@@ -701,6 +754,23 @@ fn tray_image() -> tauri::image::Image<'static> {
 // Wide enough for the sidebar beside a page as roomy as the old one-column panel.
 const PANEL_W: f64 = 560.0;
 const PANEL_H: f64 = 560.0;
+// Set once the panel has had its first size, so a size the user dragged it to is kept.
+// Share of the screen's usable area the panel takes when it first opens, centred.
+const PANEL_FRACTION: f64 = 0.7;
+static PANEL_SIZED: AtomicBool = AtomicBool::new(false);
+// Large Panel, from the tray menu (the sidecar keeps the setting): big, centred and resizable instead of under the icon.
+static PANEL_LARGE: AtomicBool = AtomicBool::new(false);
+
+fn set_panel_large(app: &AppHandle, on: bool) {
+    if PANEL_LARGE.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    PANEL_SIZED.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        let _ = w.set_resizable(on);
+        hide_panel(app, "mode");
+    }
+}
 
 /// Plays the panel's close animation, then hides it (unless it was opened again meanwhile). why: what closed it,
 /// for the log (blur, icon, esc, panel).
@@ -757,7 +827,9 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             let b = WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel/index.html".into()))
                 .title("Jarvis")
                 .inner_size(PANEL_W, PANEL_H)
-                .resizable(false)
+                // Resizable only as the Large Panel (set_panel_large).
+                .min_inner_size(PANEL_W, PANEL_H)
+                .resizable(PANEL_LARGE.load(Ordering::SeqCst))
                 .maximizable(false)
                 .minimizable(false)
                 .decorations(false)
@@ -778,8 +850,40 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
                         if let tauri::WindowEvent::Focused(false) = e {
-                            *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
-                            hide_panel(&app2, "blur");
+                            if !left_button_down() {
+                                *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
+                                hide_panel(&app2, "blur");
+                                return;
+                            }
+                            // Button held: maybe dragging an edge to resize. Decide once it is released.
+                            let app3 = app2.clone();
+                            thread::spawn(move || {
+                                while left_button_down() {
+                                    thread::sleep(Duration::from_millis(30));
+                                }
+                                let app4 = app3.clone();
+                                let _ = app3.run_on_main_thread(move || {
+                                    let Some(w) = app4.get_webview_window(PANEL_LABEL) else { return };
+                                    if w.is_focused().unwrap_or(false) {
+                                        return;
+                                    }
+                                    // Released on (or just off) the panel's edge: it was a resize, keep it open.
+                                    let near = match (app4.cursor_position(), w.outer_position(), w.outer_size()) {
+                                        (Ok(c), Ok(p), Ok(z)) => {
+                                            let m = 16.0;
+                                            c.x >= p.x as f64 - m && c.x <= (p.x + z.width as i32) as f64 + m
+                                                && c.y >= p.y as f64 - m && c.y <= (p.y + z.height as i32) as f64 + m
+                                        }
+                                        _ => false,
+                                    };
+                                    if near {
+                                        let _ = w.set_focus();
+                                    } else {
+                                        *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
+                                        hide_panel(&app4, "blur");
+                                    }
+                                });
+                            });
                         }
                     });
                     w
@@ -823,6 +927,20 @@ fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) ->
     let (ax, ay, aw, ah) = (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64);
     let gap = 6.0 * s;
     let margin = 8.0 * s;
+    if PANEL_LARGE.load(Ordering::SeqCst) {
+        // Large Panel (tray menu): PANEL_FRACTION of the usable area at first, then the size it was dragged to, centred.
+        let (pw, h) = if PANEL_SIZED.swap(true, Ordering::SeqCst) {
+            let ws = w.scale_factor().unwrap_or(s);
+            w.inner_size().map(|z| (z.width as f64 / ws * s, z.height as f64 / ws * s)).unwrap_or((aw * PANEL_FRACTION, ah * PANEL_FRACTION))
+        } else {
+            (aw * PANEL_FRACTION, ah * PANEL_FRACTION)
+        };
+        let pw = pw.max(PANEL_W * s).min(aw - 2.0 * margin);
+        let h = h.max(PANEL_H * s).min(ah - 2.0 * margin);
+        set_panel_size(w, pw, h, s);
+        set_panel_position(w, ax + (aw - pw) / 2.0, ay + (ah - h) / 2.0, s);
+        return false;
+    }
     let h = (PANEL_H * s).min(ah - 2.0 * margin);
     let pw = PANEL_W * s;
     set_panel_size(w, pw, h, s);
@@ -912,6 +1030,7 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
         return;
     }
     let url = if chat { "onboarding/index.html?mode=chat" } else { "onboarding/index.html" };
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))] // only macOS changes it
     let mut b = WebviewWindowBuilder::new(app, ONBOARDING_LABEL, WebviewUrl::App(url.into()))
         .title(if chat { "Get to know you" } else { "Welcome to Jarvis" })
         .inner_size(780.0, 540.0)
@@ -1343,17 +1462,17 @@ fn notch_js(_x: f64, _w: f64, _h: f64) -> String {
 /// Edges of a monitor covered by the menu bar, Dock or taskbar, in CSS px, as a JS call.
 /// On macOS it also carries the camera notch (see notch_js), or null.
 fn safe_js(mon: &tauri::Monitor) -> String {
-    let s = mon.scale_factor();
+    let (s, t) = (mon.scale_factor(), text_scale());
     let (p, z, wa) = (mon.position(), mon.size(), mon.work_area());
-    let top = (wa.position.y - p.y).max(0) as f64 / s;
-    let left = (wa.position.x - p.x).max(0) as f64 / s;
-    let bottom = ((p.y + z.height as i32) - (wa.position.y + wa.size.height as i32)).max(0) as f64 / s;
-    let right = ((p.x + z.width as i32) - (wa.position.x + wa.size.width as i32)).max(0) as f64 / s;
+    let top = (wa.position.y - p.y).max(0) as f64 / s / t;
+    let left = (wa.position.x - p.x).max(0) as f64 / s / t;
+    let bottom = ((p.y + z.height as i32) - (wa.position.y + wa.size.height as i32)).max(0) as f64 / s / t;
+    let right = ((p.x + z.width as i32) - (wa.position.x + wa.size.width as i32)).max(0) as f64 / s / t;
     // origin: this screen's top-left in global points, so the page can place things given in screen
-    // coordinates (like the window being captured).
+    // coordinates (like the window being captured). k: page px per point (Windows text size), for the same.
     let (ox, oy) = (p.x as f64 / s, p.y as f64 / s);
     let notch = notch_js(ox, z.width as f64 / s, z.height as f64 / s);
-    format!("window.__jarvisSafe&&__jarvisSafe({{top:{top:.0},left:{left:.0},bottom:{bottom:.0},right:{right:.0},ox:{ox:.0},oy:{oy:.0},notch:{notch}}})")
+    format!("window.__jarvisSafe&&__jarvisSafe({{top:{top:.0},left:{left:.0},bottom:{bottom:.0},right:{right:.0},ox:{ox:.0},oy:{oy:.0},k:{k},notch:{notch}}})", k = 1.0 / t)
 }
 
 /// A screen as the overlays were laid out for it: where it is and its size (physical pixels), and its scale.
@@ -1466,7 +1585,7 @@ fn pump_cursor(app: AppHandle) {
                             (cur.0 - o.x, cur.1 - o.y)
                         };
                         #[cfg(not(target_os = "macos"))]
-                        let (x, y) = ((cur.0 - pos.x as f64) / scale, (cur.1 - pos.y as f64) / scale);
+                        let (x, y) = ((cur.0 - pos.x as f64) / scale / text_scale(), (cur.1 - pos.y as f64) / scale / text_scale());
                         let _ = w.eval(format!("window.__jarvisClick&&__jarvisClick({x:.1},{y:.1},{t:.1})"));
                     }
                 }
@@ -1509,7 +1628,7 @@ fn pump_cursor(app: AppHandle) {
                 (cur.0 - o.x, cur.1 - o.y)
             };
             #[cfg(not(target_os = "macos"))]
-            let (x, y) = ((cur.0 - pos.x as f64) / scale, (cur.1 - pos.y as f64) / scale);
+            let (x, y) = ((cur.0 - pos.x as f64) / scale / text_scale(), (cur.1 - pos.y as f64) / scale / text_scale());
             if sent.get(&label) == Some(&(x, y)) {
                 continue;
             }
@@ -1632,6 +1751,9 @@ fn rotate_log(p: &std::path::Path) {
 /// Open at Login. Only an installed copy registers (in Applications on macOS, not a build folder or the DMG),
 /// so stray copies never end up starting at login. `set`: None just reports. Replies login_item_status.
 fn login_item(app: &AppHandle, set: Option<bool>) {
+    // One at a time: two quick toggles must not interleave their reg.exe runs.
+    static BUSY: Mutex<()> = Mutex::new(());
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::env::current_exe().unwrap_or_default();
     // Linux: an AppImage runs from a temporary mount, so where it is means the AppImage file.
     #[cfg(target_os = "linux")]
@@ -1755,7 +1877,17 @@ async fn tokio_sleep(d: Duration) {
 fn handle_sidecar(app: &AppHandle, msg: Value) {
     match msg.get("type").and_then(Value::as_str) {
         Some("update") => update(app, msg.get("install").and_then(Value::as_bool) == Some(true)),
-        Some("login_item") => login_item(app, msg.get("on").and_then(Value::as_bool)),
+        Some("login_item") => {
+            let on = msg.get("on").and_then(Value::as_bool);
+            // Windows and Linux: up to three reg.exe runs (or file writes), off the UI thread. macOS stays on it.
+            if cfg!(target_os = "macos") {
+                login_item(app, on);
+            } else {
+                let app = app.clone();
+                thread::spawn(move || login_item(&app, on));
+            }
+        }
+        Some("panel_large") => set_panel_large(app, msg.get("on").and_then(Value::as_bool).unwrap_or(false)),
         Some("menu") => {
             if let Some(items) = msg.get("items").and_then(Value::as_array) {
                 set_menu(app, items);
@@ -1842,7 +1974,9 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // Notch mode: the capsule at the notch shows the listening, so the pill by the cursor stays off.
         Some("pill") => to_voice(app, &json!({ "cmd": "pill", "on": msg.get("on").and_then(Value::as_bool) != Some(false) })),
         // Whether any screen has a camera notch: the notch capsule is only offered then.
-        Some("notch_screen") => to_sidecar(app, &json!({ "type": "notch_screen", "on": HAS_NOTCH.load(Ordering::SeqCst) })),
+        Some("notch_screen") => {
+            to_sidecar(app, &json!({ "type": "notch_screen", "on": HAS_NOTCH.load(Ordering::SeqCst) }));
+        }
         // The panel's mic picker: ask for the list, and pass on the pick (an id from it, or "" for automatic).
         Some("voice_mics") => to_voice(app, &json!({ "cmd": "mics" })),
         Some("voice_mic") => to_voice(app, &json!({ "cmd": "mic", "id": msg.get("id").and_then(Value::as_str).unwrap_or("") })),
@@ -1904,7 +2038,9 @@ fn second_launch(app: &AppHandle, args: &[String]) {
         Some("summon") => to_overlays(app, &json!({ "kind": "summon" })),
         Some("panel") => show_panel(app, None, false),
         // The sidecar's to do: it knows whether voice is on and ready, and owns the ask bubble and the list.
-        Some(action) => to_sidecar(app, &json!({ "type": "cli", "action": action })),
+        Some(action) => {
+            to_sidecar(app, &json!({ "type": "cli", "action": action }));
+        }
         None if cfg!(target_os = "linux") => show_panel(app, None, false),
         None if cfg!(windows) => {
             to_overlays(app, &json!({ "kind": "summon" }));
@@ -1914,7 +2050,25 @@ fn second_launch(app: &AppHandle, args: &[String]) {
     }
 }
 
+/// Windows debug builds are console programs (release ones aren't, see the top). Started from Explorer, a shortcut or
+/// at login, the console Windows opened for them stayed on screen: close it, unless a terminal we were run from shares it.
+#[cfg(all(windows, debug_assertions))]
+fn drop_own_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut ids = [0u32; 2];
+    // Alone on it: the console is ours. Writes to stdout/stderr afterwards are dropped, not errors.
+    if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } == 1 {
+        unsafe { FreeConsole() };
+    }
+}
+
 fn main() {
+    #[cfg(all(windows, debug_assertions))]
+    drop_own_console();
     #[cfg(target_os = "linux")]
     linux::init();
     tauri::Builder::default()
@@ -1936,7 +2090,9 @@ fn main() {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),
-            id => to_sidecar(app, &json!({ "type": "menu", "id": id })),
+            id => {
+                to_sidecar(app, &json!({ "type": "menu", "id": id }));
+            }
         })
         .setup(|app| {
             #[cfg(target_os = "macos")]

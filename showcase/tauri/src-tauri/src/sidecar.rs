@@ -71,6 +71,7 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            *app.state::<Sidecar>().0.lock().unwrap() = None;
             fallback_menu(app, &format!("Jarvis failed to start: {e}"));
             return;
         }
@@ -86,27 +87,60 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
             let _ = app.run_on_main_thread(move || handle_sidecar(&app2, msg));
         }
         end_orphans(pid, child.wait().ok());
-        *app.state::<Sidecar>().0.lock().unwrap() = None;
+        // Only this sidecar's own slot: after a restart the slot already holds the new one's stdin.
+        {
+            let state = app.state::<Sidecar>();
+            let mut slot = state.0.lock().unwrap();
+            if GENERATION.load(Ordering::SeqCst) == generation {
+                *slot = None;
+            }
+        }
         if QUITTING.load(Ordering::SeqCst) || GENERATION.load(Ordering::SeqCst) != generation {
             return;
         }
-        let attempt = {
-            let mut crashes = CRASHES.lock().unwrap();
-            crashes.retain(|t| t.elapsed() < Duration::from_secs(300));
-            crashes.push(Instant::now());
-            crashes.len()
-        };
+        let wait = backoff(&mut CRASHES.lock().unwrap(), Instant::now());
         let app2 = app.clone();
-        if attempt > BACKOFF_SECS.len() {
+        let Some(wait) = wait else {
             let _ = app.run_on_main_thread(move || fallback_menu(&app2, "Jarvis stopped"));
             return;
-        }
-        thread::sleep(Duration::from_secs(BACKOFF_SECS[attempt - 1]));
+        };
+        thread::sleep(Duration::from_secs(wait));
         if QUITTING.load(Ordering::SeqCst) || GENERATION.load(Ordering::SeqCst) != generation {
             return;
         }
         let _ = app.run_on_main_thread(move || spawn_sidecar(&app2));
     });
+}
+
+/// How long to wait before restarting after a crash at `now`, or None to give up: the first three crashes within
+/// 5 minutes are retried after 1, 3 and 10 s.
+fn backoff(crashes: &mut Vec<Instant>, now: Instant) -> Option<u64> {
+    crashes.retain(|t| now.duration_since(*t) < Duration::from_secs(300));
+    crashes.push(now);
+    BACKOFF_SECS.get(crashes.len() - 1).copied()
+}
+
+#[cfg(test)]
+mod restart_policy {
+    use super::*;
+
+    #[test]
+    fn three_quick_crashes_are_retried_then_it_gives_up() {
+        let (t0, mut crashes) = (Instant::now(), vec![]);
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!([backoff(&mut crashes, at(0)), backoff(&mut crashes, at(10)), backoff(&mut crashes, at(20))], [Some(1), Some(3), Some(10)]);
+        assert_eq!(backoff(&mut crashes, at(30)), None, "a fourth crash within 5 minutes stops it");
+    }
+
+    #[test]
+    fn crashes_older_than_five_minutes_are_forgotten() {
+        let (t0, mut crashes) = (Instant::now(), vec![]);
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        for s in [0, 10, 20] {
+            backoff(&mut crashes, at(s));
+        }
+        assert_eq!(backoff(&mut crashes, at(325)), Some(1), "all three are over 5 minutes old");
+    }
 }
 
 // macOS: the sidecar leads its own process group, so if it's killed outright (force quit, out of memory) the Claude

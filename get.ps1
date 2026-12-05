@@ -50,9 +50,10 @@
     }
     if (-not (Test-Path $setup) -or (Get-Item $setup).Length -lt 1MB) { throw "download failed: $url" }
 
-    # Close a running copy so the installer can replace it (roamies: its program name before the rename).
+    # Close a running copy and its helpers (jarvis-node, jarvis-voice, jarvis-hands) so the installer can replace
+    # them (roamies: the program names before the rename).
     $dirs = @((Join-Path $env:LOCALAPPDATA 'Jarvis'), (Join-Path $env:ProgramFiles 'Jarvis'))
-    Get-Process -Name jarvis, roamies -ErrorAction SilentlyContinue | Where-Object {
+    Get-Process -Name jarvis, jarvis-*, roamies, roamies-* -ErrorAction SilentlyContinue | Where-Object {
       $p = $_.Path; $p -and ($dirs | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })
     } | Stop-Process -Force -ErrorAction SilentlyContinue
 

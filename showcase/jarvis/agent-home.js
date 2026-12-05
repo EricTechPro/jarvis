@@ -166,7 +166,7 @@
   const shelves = []; // newest first
   const flights = new Set();
   let hatch = null;
-  const send = (msg) => api.send?.(msg);
+  const send = (msg) => Promise.resolve(api.send ? api.send(msg) : true); // true: delivered (host.js), or no host to tell
   const sizeCanvas = (c, css) => { const d = dpr(); c.width = css * d; c.height = css * d; c.style.width = c.style.height = `${css}px`; return d; };
 
   // ---------- rows ----------
@@ -211,13 +211,19 @@
       if (armed !== row) { arm(row); return; }
       disarm();
       x.disabled = true; row.status.textContent = 'Stopping…';
-      send({ type: 'agent_stop', id: row.id });
+      send({ type: 'agent_stop', id: row.id }).then((ok) => { if (!ok && rows.get(row.id) === row) { x.disabled = false; paint(row); } });
     });
     const answer = (allow) => {
       yes.disabled = no.disabled = true;
-      send({ type: 'agent_answer', id: row.id, allow });
-      // Shown at once; the next update confirms it.
+      // Shown at once; the next update confirms it. Not delivered: the question comes back, still to answer.
+      const before = row.agent;
       row.agent = { ...row.agent, state: 'working', ask: null, step: allow ? 'Carrying on' : 'Carrying on without that' };
+      const shown = row.agent;
+      send({ type: 'agent_answer', id: row.id, allow }).then((ok) => {
+        if (ok || row.agent !== shown || rows.get(row.id) !== row) return;
+        row.agent = before;
+        paint(row);
+      });
       paint(row);
     };
     yes.addEventListener('click', () => answer(true));

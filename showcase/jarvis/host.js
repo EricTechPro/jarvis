@@ -5,7 +5,8 @@
 (() => {
   const invoke = window.__TAURI__?.core?.invoke;
   if (!invoke) return;
-  const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
+  // Resolves false when the message didn't reach the sidecar (not running, restarting), so a button can undo itself.
+  const send = (msg) => invoke('sidecar_send', { msg }).then((ok) => ok !== false, () => false);
   const typing = (on) => invoke('set_typing', { on }).catch(() => {});
   // Drawings (ink.js) talk to the sidecar (started, waits done, buttons, closed cards) and arm the shell's click watch.
   if (Jarvis.ink) { Jarvis.ink.send = send; Jarvis.ink.invoke = (cmd, args) => invoke(cmd, args).catch(() => {}); }
@@ -530,7 +531,11 @@
     if (m.kind === 'speech') { Jarvis.voiceOut?.handle(m); return; } // plays on, even while it changes screens
     if (held) { held.q.push(m); return; }
     if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
+    if (m.kind === 'reply_secs') { Jarvis.replySecs = typeof m.secs === 'number' && Number.isFinite(m.secs) && m.secs > 0 ? m.secs : null; return; }
+    if (m.kind === 'panel_secs') { Jarvis.panelSecs = typeof m.secs === 'number' && Number.isFinite(m.secs) && m.secs > 0 ? m.secs : null; return; }
     if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }
+    // Follow the Cursor (tray menu): off, it stays where it popped up instead of trailing the cursor (agent.js).
+    if (m.kind === 'follow') { Jarvis.followCursor = m.on !== false; return; }
     if (m.kind === 'size') { for (const t of Jarvis.tiles ?? []) t.creature.setForm?.(m.size); return; }
     if (m.kind === 'look') {
       for (const t of Jarvis.tiles ?? []) t.creature.setLook?.(m.look);

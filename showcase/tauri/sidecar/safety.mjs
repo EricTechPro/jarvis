@@ -326,9 +326,11 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (['eval', 'source', '.'].includes(name)) return verdict(ASK);
   if ((name === 'killall' || name === 'pkill') && /\b(WindowServer|loginwindow|launchd|kernel_task|Finder|Dock|SystemUIServer|coreaudiod)\b/i.test(joined)) return verdict(BLOCK, `stopping ${joined} would break the Mac until a restart.`);
   if (name === 'kill' && /(^|\s)(-\d+\s+)?(1|-1)$/.test(joined)) return verdict(BLOCK, '`kill` on every process would crash the Mac.');
-  if (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'trash') {
+  if (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'trash' || name === 'del' || name === 'erase') {
     const recursive = /(^|\s)-[a-zA-Z]*[rR]|--recursive/.test(joined);
-    const targets = args.filter((a) => !a.startsWith('-'));
+    // cmd's own switches (/q, /f) start with a slash and are not paths.
+    const winDel = name === 'del' || name === 'erase';
+    const targets = args.filter((a) => !a.startsWith('-') && !(winDel && /^\/\w?$/.test(a)));
     const broad = targets.some((t) => {
       const abs = /[*?]/.test(t) && path.dirname(t) === '.' ? home : norm(t.replace(/\/\*$/, ''), home);
       return abs === '/' || abs === home || path.dirname(abs) === '/' || abs === path.join(home, 'Library') || abs === path.join(home, 'Desktop') || abs === path.join(home, 'Documents') || abs === path.join(home, 'Downloads') || /^\$(HOME|\{HOME\})\/?$/.test(t) || t === '..' || t === '../' || t === '~/' || t === '*';
@@ -465,7 +467,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
 
 // ---------- opening things and fetching pages ----------
 
-const RUNNABLE = /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap)\/?$/i;
+const RUNNABLE = /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|vbs|vbe|jse|wsf|wsh|hta|lnk|url|msi|msp|msix|appx|appxbundle|scr|reg|cpl|msc|pif|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap)\/?$/i;
 // Where installed apps live: opening one there just starts it. Linux lists them as .desktop files.
 const APP_DIRS = ['/Applications/', '/System/Applications/', '/System/Library/CoreServices/', '/usr/share/applications/', '/usr/local/share/applications/', '/var/lib/flatpak/exports/share/applications/', '/var/lib/snapd/desktop/applications/'];
 
@@ -524,7 +526,9 @@ export function checkUrl(url) {
 }
 
 /** checkUrl, plus a refusal when the host resolves to this computer or the local network (a public name can point at
- *  127.0.0.1). A name that doesn't resolve is let through: the request itself then fails. lookup: dns.lookup's shape. */
+ *  127.0.0.1). A name that doesn't resolve is let through: the request itself then fails. lookup: dns.lookup's shape.
+ *  shortcut: the request resolves the name again, so a DNS answer that changes in between (rebinding) is not caught;
+ *  pin the checked address in the request's lookup if web_fetch (@kenkaiiii/ggcoder, tools/web-fetch.js; still none in 6.1.0) ever lets us pass one. */
 export async function checkFetch(url, { lookup = dns.lookup } = {}) {
   const v = checkUrl(url);
   if (v.level === BLOCK) return v;
@@ -545,7 +549,8 @@ export function checkLink(url) {
 }
 
 /** A yes from the user, typed or spoken. */
-export const isYes = (text) => /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(String(text ?? ''));
+export const isYes = (text) => /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(String(text ?? ''))
+  && !/\b(no|not|nope|nah|don'?t|never|cancel|stop|wait|but)\b|n't\b/i.test(String(text)); // "ok, no, cancel that" is a no
 
 // ---------- drawing on screen ----------
 
