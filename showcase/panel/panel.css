@@ -297,6 +297,23 @@ html, body { height: 100%; background: transparent; }
 .setting > span small.ok { color: var(--accent); }
 /* Changing a shortcut: the row says it's waiting for keys, in the accent like the setup guide's. */
 .setting.recording > span small { color: var(--accent); }
+.sc-item { display: grid; gap: 6px; min-width: 0; }
+.sc-alert {
+  display: grid; gap: 8px; padding: 9px 10px; --bc: var(--danger); --fill: #1b1113;
+}
+.sc-alert-msg { margin: 0; font-size: var(--t-small); line-height: 1.4; color: var(--danger); }
+.sc-editor { display: grid; gap: 8px; padding: 10px; --bc: var(--line-hi); --fill: #071f21; }
+.sc-editor[hidden] { display: none; }
+.sc-sub { margin-top: 2px; }
+.sc-custom { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sc-mods { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.sc-mod { padding: 5px 7px !important; --bc: var(--line); --fill: var(--panel); color: var(--ink-2); }
+.sc-mod[aria-pressed="true"] { --bc: var(--accent); --fill: #0a2a28; color: var(--accent); }
+.sc-key { flex: 1 1 110px; min-width: 100px; }
+.sc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sc-pair { padding: 4px; }
+.sc-pair .cap { height: 24px; min-width: 0; padding: 0 8px 1px; font-size: var(--t-small); }
+.sc-pair[aria-pressed="true"] { --bc: var(--accent); --fill: #0a2a28; color: var(--accent); }
 .setting > span small.cmd { font-family: var(--mono); color: var(--ink-2); white-space: normal; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .spread { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .link.danger { color: var(--danger); }
@@ -371,7 +388,7 @@ html, body { height: 100%; background: transparent; }
 
 @media (prefers-reduced-motion: reduce) {
   .frame.opening, .frame.shutting, .pane.enter > *, .pane.enter .list > li, .navi.ping, .list > li.leaving, .note, .arm[aria-pressed="true"] > .yes { animation: none; }
-  .navi, .arm > span, .tab, .ibtn, .ibtn > span { transition: none; }
+  .navi, .arm > span, .tab, .ibtn, .ibtn > span, .sc-mod, .sc-pair { transition: none; }
 }
 
 /* Arabic and Hebrew in a list (dir=auto on the text): the Arabic font first, for its own word spacing. */

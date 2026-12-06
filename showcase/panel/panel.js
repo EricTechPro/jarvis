@@ -16,7 +16,7 @@
   let state = null, tab = 'home', deferred = false;
   // What's open in the panel itself: a key field (provider id, 'fish' or 'gemini'), the row action waiting for its
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
-  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set() };
+  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, edit: null, draft: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set() };
   let armTimer = 0;
   const disarm = () => { clearTimeout(armTimer); if (ui.arm) { ui.arm = null; return true; } return false; };
 
@@ -890,8 +890,114 @@
   }
   // The keys that work from anywhere. On Wayland no app may hold its own, so it lists the commands to bind instead.
   const SHORTCUT_LABELS = { summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
+  const SC_FN_STANDALONE = new Set(['F8', 'F9', 'F10', 'F11', 'F12']);
+  const SC_MOD_ORDER = ['Control', 'Alt', 'Shift', 'Command'];
+  const SC_MODS = () => {
+    const mac = state?.os === 'mac', linux = state?.os === 'linux';
+    return [['Control', mac ? 'Control' : 'Ctrl'], ['Alt', mac ? 'Option' : 'Alt'], ['Shift', 'Shift'], ['Command', mac ? 'Command' : linux ? 'Super' : 'Win']];
+  };
+  const SC_KEYS = [
+    ['Space', 'Space'],
+    ...Array.from({ length: 26 }, (_, i) => { const c = String.fromCharCode(65 + i); return [`Key${c}`, c]; }),
+    ...Array.from({ length: 10 }, (_, i) => [`Digit${i}`, String(i)]),
+    ...Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`]),
+    ['Backquote', '` (Backtick)'], ['Minus', '- (Minus)'], ['Equal', '= (Equals)'],
+    ['BracketLeft', '[ (Left bracket)'], ['BracketRight', '] (Right bracket)'], ['Backslash', '\\ (Backslash)'],
+    ['Semicolon', '; (Semicolon)'], ['Quote', "' (Quote)"], ['Comma', ', (Comma)'],
+    ['Period', '. (Period)'], ['Slash', '/ (Slash)'],
+  ];
+  const SC_VALID_KEYS = new Set(SC_KEYS.map(([k]) => k));
+  const parseAccelDraft = (item) => {
+    if (item.mode === 'hotkey' && typeof item.value === 'string') {
+      const parts = item.value.split('+').filter(Boolean);
+      const key = parts.pop();
+      if (SC_VALID_KEYS.has(key)) return { mods: new Set(parts.filter((m) => SC_MOD_ORDER.includes(m))), key };
+    }
+    const defKey = item.id === 'summon' ? 'KeyS' : item.id === 'snap' ? 'KeyA' : item.id === 'list' ? 'KeyL' : 'Space';
+    return { mods: new Set(['Control', 'Alt']), key: defKey };
+  };
+  const draftAccel = () => {
+    if (!ui.draft) return null;
+    const mods = SC_MOD_ORDER.filter((m) => ui.draft.mods.has(m));
+    const hasPrimary = mods.some((m) => m !== 'Shift');
+    if (!hasPrimary && !(mods.length === 0 && SC_FN_STANDALONE.has(ui.draft.key))) return null;
+    return [...mods, ui.draft.key].join('+');
+  };
+  function toggleEdit(item) {
+    const prev = ui.edit;
+    if (prev === item.id) return closeEdit();
+    const open = () => { ui.edit = item.id; ui.rec = null; ui.draft = parseAccelDraft(item); render(`edit-${item.id}`); };
+    return prev ? shutBlock(`sc-edit-${prev}`, open) : open();
+  }
+  function closeEdit() {
+    const id = ui.edit;
+    if (!id) return;
+    shutBlock(`sc-edit-${id}`, () => { if (ui.edit === id) { ui.edit = null; ui.draft = null; render(`edit-${id}`); } });
+  }
+  function shortcutItem(item, { label, pairKind } = {}) {
+    const rec = ui.rec === item.id, editing = ui.edit === item.id, isOff = item.mode === 'off' || item.value === 'off';
+    const c = item.conflict;
+    const row = el('div', { className: `setting${rec ? ' recording' : ''}` },
+      el('span', {}, label, el('small', { textContent: rec ? 'Press the new keys… (Esc cancels)' : item.words, 'aria-live': rec ? 'polite' : null })),
+      el('span', { className: 'row-btns' },
+        link(rec ? 'Cancel' : 'Record', () => { ui.edit = null; ui.draft = null; ui.rec = rec ? null : item.id; render(`rec-${item.id}`); },
+          { k: `rec-${item.id}`, aria: rec ? `Stop recording ${label.toLowerCase()}` : `Record ${label.toLowerCase()}` }),
+        link(editing ? 'Close' : 'Edit', () => toggleEdit(item),
+          { k: `edit-${item.id}`, aria: editing ? `Close editor for ${label.toLowerCase()}` : `Edit ${label.toLowerCase()}` }),
+        !isOff ? link('Turn off', () => { if (ui.edit === item.id) { ui.edit = null; ui.draft = null; } ui.rec = null; act(`shortcut:${item.id}:off`); },
+          { k: `off-${item.id}`, danger: true, aria: `Turn off ${label.toLowerCase()}` }) : null));
+    const alert = c ? el('div', { className: 'px sc-alert', role: 'alert' },
+      el('p', { className: 'sc-alert-msg', textContent: `Another app already uses ${c.words || c.accel}. ${isOff ? 'Kept it off.' : `Kept ${item.words}.`}` }),
+      el('div', { className: 'sc-chips' },
+        ...(c.suggestions ?? []).map((s) => btn(`Use ${s.words}`, () => act(`shortcut:${item.id}:${s.accel}`), { kind: 'ghost mini', k: `sc-fix-${item.id}-${s.accel}` })),
+        link('Dismiss', () => act(`shortcut_dismiss:${item.id}`), { k: `sc-dismiss-${item.id}`, aria: `Dismiss conflict for ${label.toLowerCase()}` }))) : null;
+    const draft = editing ? (ui.draft ?? (ui.draft = parseAccelDraft(item))) : null;
+    const accel = editing ? draftAccel() : null;
+    const verb = pairKind === 'hold' ? 'Hold' : 'Tap';
+    const freeLabel = state?.os === 'mac' ? 'Available on your Mac right now' : 'Available on your PC right now';
+    const editor = el('div', { className: 'px sc-editor', hidden: !editing, 'data-anim': `sc-edit-${item.id}` },
+      editing ? [
+        el('p', { className: 'sub sc-sub', textContent: 'Custom shortcut' }),
+        el('div', { className: 'sc-custom' },
+          el('div', { className: 'sc-mods', role: 'group', 'aria-label': `Modifiers for ${label}` },
+            SC_MODS().map(([m, text]) => el('button', {
+              className: 'px btn ghost mini sc-mod', type: 'button', 'aria-pressed': String(draft.mods.has(m)),
+              'data-k': `sc-mod-${item.id}-${m}`,
+              on: { click: () => { if (draft.mods.has(m)) draft.mods.delete(m); else draft.mods.add(m); render(`sc-mod-${item.id}-${m}`); } },
+            }, text))),
+          el('span', { className: 'px field select sc-key' },
+            el('select', { 'aria-label': `Key for ${label}`, 'data-k': `sc-key-${item.id}`,
+              on: { change: (e) => { draft.key = e.target.value; render(`sc-key-${item.id}`); } } },
+              SC_KEYS.map(([code, name]) => el('option', { value: code, textContent: name, selected: code === draft.key })))),
+          btn('Apply', () => {
+            if (!accel) { note(state?.os === 'mac' ? 'Pick Control, Option, or Command (or standalone F8–F12).' : 'Pick Ctrl, Alt, or Win (or standalone F8–F12).', true); return; }
+            ui.edit = null; ui.draft = null;
+            act(`shortcut:${item.id}:${accel}`);
+          }, { kind: 'primary mini', k: `sc-apply-${item.id}`, disabled: !accel })),
+        ...(item.free?.length ? [
+          el('p', { className: 'sub sc-sub', textContent: freeLabel }),
+          el('div', { className: 'sc-chips' },
+            item.free.map((f) => btn(f.words, () => { ui.edit = null; ui.draft = null; act(`shortcut:${item.id}:${f.accel}`); },
+              { kind: 'ghost mini', k: `sc-free-${item.id}-${f.accel}` }))),
+        ] : []),
+        ...(item.pairs?.length ? [
+          el('p', { className: 'sub sc-sub', textContent: `${verb} a pair` }),
+          el('div', { className: 'sc-chips' },
+            item.pairs.map(([id, words]) => {
+              const on = item.mode === 'pair' && item.value === id;
+              const tip = `${verb} ${words}${state?.os !== 'mac' && id === 'option+shift' ? ' (may switch keyboard layout on some PCs)' : ''}`;
+              return el('button', {
+                className: 'px chord sc-pair', type: 'button', 'aria-pressed': String(on),
+                'data-k': `sc-pair-${item.id}-${id}`, 'data-tip': tip,
+                on: { click: () => { ui.edit = null; ui.draft = null; act(`shortcut:${item.id}:pair:${id}`); } },
+              }, el('span', { className: 'px cap', textContent: `${verb} ${words}` }));
+            })),
+        ] : []),
+      ] : null);
+    return el('div', { className: 'sc-item' }, row, alert, editor);
+  }
   function shortcutsPage() {
-    const b = state.bind, sc = state.shortcuts, w = state.writeKeys;
+    const b = state.bind, sc = state.shortcuts;
     if (b) {
       return [group('Shortcuts', 'Add these as custom shortcuts in your keyboard settings, with any keys you like.', null,
         BIND_ROWS.filter(([k]) => b[k]).map(([k, label]) => el('div', { className: 'setting' },
@@ -900,23 +1006,15 @@
     }
     if (!sc) return [group('Shortcuts', 'This computer doesn’t allow shortcuts that work from anywhere.', null)];
     return [
-      sc.talk ? group('Talk', 'Hold two keys to talk. Tap them to talk hands-free.', null,
-        picks('Talk keys', sc.talk.pairs, sc.talk.value, (x) => act(`talk:${x}`), 'talk',
-          Object.fromEntries(sc.talk.pairs.map(([id, keys]) => [id, `Hold ${keys} to talk. If they’re your typing keys, the two swap.`])))) : null,
+      sc.talk ? group('Talk', 'Hold to talk, or tap to talk hands-free.', null,
+        shortcutItem(sc.talk, { label: 'Talk', pairKind: 'hold' })) : null,
       sc.highlight ? group('Highlight', 'Hold two keys and move the cursor round something to show me.', null,
         el('div', { className: 'setting' }, el('span', {}, sc.highlight.words ?? 'Off',
           el('small', { className: 'wrap', textContent: sc.highlight.note })))) : null,
-      w ? group('Type to me', 'Tap two keys together to open a text box by the cursor.', null,
-        picks('Type-to-ask keys', [...w.pairs, ['off', 'Off']], w.value, (x) => act(`write:${x}`), 'write',
-          Object.fromEntries([...w.pairs.map(([id, keys]) => [id, `Tap ${keys} together, anywhere, to type to me.`]),
-            ['off', 'No tap opens the text box, so the keys stay free for other apps. The Ask button on Home still opens it.']]))) : null,
-      group('Other keys', 'Press Change, then the new keys. Esc cancels.', null,
-        sc.keys.map(({ id, words }) => {
-          const rec = ui.rec === id, label = SHORTCUT_LABELS[id] ?? id;
-          return el('div', { className: `setting${rec ? ' recording' : ''}` },
-            el('span', {}, label, el('small', { textContent: rec ? 'Press the new keys…' : words, 'aria-live': rec ? 'polite' : null })),
-            link(rec ? 'Cancel' : 'Change', () => { ui.rec = rec ? null : id; render(`rec-${id}`); }, { k: `rec-${id}`, aria: rec ? `Stop changing the keys for ${label.toLowerCase()}` : `Change the keys for ${label.toLowerCase()}` }));
-        })),
+      sc.write ? group('Type to me', 'Open a text box beside your cursor from anywhere.', null,
+        shortcutItem(sc.write, { label: 'Type to me', pairKind: 'tap' })) : null,
+      group('Other keys', 'Record, edit, pick a free combo, or turn any shortcut off.', null,
+        sc.keys.map((k) => shortcutItem(k, { label: SHORTCUT_LABELS[k.id] ?? k.id }))),
     ];
   }
   // Things I do on my own through the day.
@@ -1210,7 +1308,7 @@
     const changed = name !== tab;
     if (!changed && !focus) return;
     tab = name;
-    disarm(); ui.key = null; ui.rec = null;
+    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null;
     for (const t of TABS) {
       if (t === name) navi(t).setAttribute('aria-current', 'page'); else navi(t).removeAttribute('aria-current');
       $(`pane-${t}`).hidden = t !== name;
@@ -1231,8 +1329,8 @@
     const j = e.key === 'ArrowDown' ? (i + 1) % n : e.key === 'ArrowUp' ? (i + n - 1) % n : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1;
     if (j >= 0) { e.preventDefault(); show(TABS[j], true); }
   });
-  // Changing a shortcut on the Shortcuts page: the next key with Control, Option (Alt) or Command (Win) is the new one.
-  const KEY_CODE = /^(Key[A-Z]|Digit\d|F\d{1,2}|Space|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/;
+  // Changing a shortcut on the Shortcuts page: any key with Control/Alt/Command, or standalone F8-F12.
+  const KEY_CODE = /^(Key[A-Z]|Digit\d|F(?:[1-9]|1[0-2])|Space|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/;
   document.addEventListener('keydown', (e) => {
     const which = ui.rec;
     if (!which) return;
@@ -1240,7 +1338,8 @@
     if (e.key === 'Escape') { ui.rec = null; render(`rec-${which}`); return; }
     if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key) || !KEY_CODE.test(e.code)) return;
     const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Command'].filter(Boolean);
-    if (!mods.some((x) => x !== 'Shift')) { note(state.os === 'mac' ? 'Hold Control, Option or Command too.' : 'Hold Ctrl or Alt too.', true); return; }
+    const ok = mods.some((x) => x !== 'Shift') || (mods.length === 0 && SC_FN_STANDALONE.has(e.code));
+    if (!ok) { note(state.os === 'mac' ? 'Hold Control, Option, or Command too (or press F8–F12).' : 'Hold Ctrl, Alt, or Win too (or press F8–F12).', true); return; }
     ui.rec = null;
     act(`shortcut:${which}:${[...mods, e.code].join('+')}`);
     render(`rec-${which}`);
@@ -1248,7 +1347,7 @@
   // Radio groups: arrows move the choice, like the setup guide's.
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !e.defaultPrevented && tipFor) { e.preventDefault(); hideTip(); return; }
-    if (e.key === 'Escape' && !e.defaultPrevented) { const was = ui.arm; if (ui.key) closeKey(); else if (disarm()) render(was ?? undefined); else hide(); return; }
+    if (e.key === 'Escape' && !e.defaultPrevented) { const was = ui.arm; if (ui.edit) closeEdit(); else if (ui.key) closeKey(); else if (disarm()) render(was ?? undefined); else hide(); return; }
     const tl = e.target.closest?.('[role="tablist"]');
     if (tl && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
       e.preventDefault();
@@ -1289,7 +1388,7 @@
     render(null, true);
   };
   window.__panelShut = () => {
-    disarm(); ui.key = null; unarmQuit();
+    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null; unarmQuit();
     body.classList.remove('opening');
     if (REDUCED.matches) { body.classList.add('shut'); return; }
     body.classList.add('shutting');
@@ -1394,7 +1493,16 @@
       fallbacks: { on: true, slots: ['gemini:gemini-3.8-flash', ''], limited: [{ label: 'Claude', until: at + 40 * 60e3 }], using: 'gemini:gemini-3.8-flash' },
       // Effort per slot: '' is automatic (low); computer use is set to High, and backup 1 (Gemini, which only thinks at High) too.
       efforts: { default: '', computer: 'high', code: '', agents: '', draw: '', web: '', backup1: 'high', backup2: '' },
-      voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' }, shortcuts: { talk: { value: 'control+option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] }, keys: [{ id: 'summon', words: 'Control+Option+S' }, { id: 'snap', words: 'Control+Option+A' }, { id: 'list', words: 'Control+Option+L' }] }, writeKeys: { value: 'option+command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] },
+      voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' },
+      shortcuts: {
+        talk: { id: 'talk', mode: 'pair', value: 'control+option', words: 'Control+Option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']], free: [{ accel: 'F8', words: 'F8' }, { accel: 'Control+Alt+KeyT', words: 'Control+Option+T' }], conflict: null },
+        write: { id: 'write', mode: 'pair', value: 'option+command', words: 'Option+Command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']], free: [{ accel: 'Control+Alt+Space', words: 'Control+Option+Space' }, { accel: 'F9', words: 'F9' }], conflict: null },
+        keys: [
+          { id: 'summon', mode: 'hotkey', value: 'Control+Alt+KeyS', words: 'Control+Option+S', free: [{ accel: 'Alt+Shift+KeyS', words: 'Option+Shift+S' }, { accel: 'F10', words: 'F10' }], conflict: null },
+          { id: 'snap', mode: 'hotkey', value: 'Control+Alt+KeyA', words: 'Control+Option+A', free: [{ accel: 'Alt+Shift+KeyA', words: 'Option+Shift+A' }, { accel: 'F11', words: 'F11' }], conflict: q.get('conflict') === 'snap' ? { which: 'snap', accel: 'Control+Shift+KeyA', words: 'Control+Shift+A', reason: 'external_app', suggestions: [{ accel: 'Alt+Shift+KeyA', words: 'Option+Shift+A' }, { accel: 'F10', words: 'F10' }] } : null },
+          { id: 'list', mode: 'hotkey', value: 'Control+Alt+KeyL', words: 'Control+Option+L', free: [{ accel: 'Alt+Shift+KeyL', words: 'Option+Shift+L' }, { accel: 'F12', words: 'F12' }], conflict: null },
+        ],
+      },
       sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
@@ -1461,6 +1569,22 @@
         [/^forget:(.+)$/, 'facts', (x, v) => x.id === v], [/^(?:done|drop):(.+)$/, 'commitments', (x, v) => x.id === v]].find(([re]) => re.test(id));
       if (gone) { const v = id.match(gone[0])[1]; s[gone[1]] = s[gone[1]].filter((x) => !gone[2](x, v)); setTimeout(() => window.__panel({ kind: 'state', state: s }), Number(q.get('lag') ?? 120)); }
       if (id.startsWith('look:')) { s.look = id.slice(5); s.name = s.looks.find(([v]) => v === s.look)?.[1] ?? s.name; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('shortcut:')) {
+        const [, which, ...rest] = id.split(':'), spec = rest.join(':');
+        const slot = which === 'talk' ? s.shortcuts.talk : which === 'write' ? s.shortcuts.write : s.shortcuts.keys.find((k) => k.id === which);
+        if (slot) {
+          slot.conflict = null;
+          if (spec === 'off') { slot.mode = 'off'; slot.value = 'off'; slot.words = 'Off'; }
+          else if (spec.startsWith('pair:')) { const p = spec.slice(5); slot.mode = 'pair'; slot.value = p; slot.words = slot.pairs?.find(([v]) => v === p)?.[1] ?? p; }
+          else { slot.mode = 'hotkey'; slot.value = spec; slot.words = spec.replace(/Key|Digit/g, ''); }
+          setTimeout(() => window.__panel({ kind: 'state', state: s }), 80);
+        }
+      }
+      if (id.startsWith('shortcut_dismiss:')) {
+        const which = id.slice(17);
+        const slot = which === 'talk' ? s.shortcuts.talk : which === 'write' ? s.shortcuts.write : s.shortcuts.keys.find((k) => k.id === which);
+        if (slot) { slot.conflict = null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 80); }
+      }
       return null;
     };
   }

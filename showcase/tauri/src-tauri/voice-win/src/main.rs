@@ -202,7 +202,7 @@ fn words(text: &str) -> String {
 
 struct Voice {
     phase: Phase,
-    chord: u8,
+    trigger: keys::Trigger,
     chord_at: f64,
     listen_at: f64,
     /// How long a hands-free take waits for words before giving up (auto-listen's setting; 8 s otherwise).
@@ -256,7 +256,7 @@ impl Voice {
     fn new(engine: Option<Sender<Job>>, test_audio: Option<PathBuf>, tx: Sender<Ev>) -> Voice {
         Voice {
             phase: Phase::Idle,
-            chord: keys::mask(&["control".into(), "option".into()]).expect("default chord"),
+            trigger: keys::Trigger::Chord(keys::mask(&["control".into(), "option".into()]).expect("default chord")),
             chord_at: 0.0,
             listen_at: 0.0,
             nothing_wait: 8.0,
@@ -305,21 +305,47 @@ impl Voice {
         self.t0.elapsed().as_secs_f64()
     }
 
-    fn set_chord(&mut self, names: &[String]) {
-        let Some(m) = keys::mask(names) else { return log(&format!("ignored chord {names:?}")) };
+    fn set_trigger(&mut self, trigger: keys::Trigger, label: &str) {
         if self.phase == Phase::Wake {
             self.stop_wake();
         } else if self.phase != Phase::Idle {
             self.cancel();
         }
-        self.chord = m;
+        self.trigger = trigger;
         self.blocked = true;
-        log(&format!("talk chord: {}", names.join("+")));
+        self.prev_chord = false;
+        self.released_at = None;
+        log(&format!("talk chord: {label}"));
+    }
+
+    fn set_chord(&mut self, names: &[String]) {
+        if names.is_empty() || (names.len() == 1 && names[0].eq_ignore_ascii_case("off")) {
+            return self.set_trigger(keys::Trigger::Off, "off");
+        }
+        let Some(m) = keys::mask(names) else { return log(&format!("ignored chord {names:?}")) };
+        self.set_trigger(keys::Trigger::Chord(m), &names.join("+"));
+    }
+
+    fn set_hotkey(&mut self, accel: &str) {
+        if accel.trim().is_empty() || accel.trim().eq_ignore_ascii_case("off") {
+            return self.set_trigger(keys::Trigger::Off, "off");
+        }
+        let Some(t) = keys::parse_hotkey(accel) else { return log(&format!("ignored hotkey {accel}")) };
+        self.set_trigger(t, accel);
     }
 
     fn tick(&mut self) {
         let now = self.now();
-        self.tick_keys(now, keys::held());
+        let f = keys::held();
+        let (key_down, other_key) = match self.trigger {
+            keys::Trigger::Off => (false, false),
+            keys::Trigger::Chord(_) => (false, self.phase == Phase::Armed && keys::other_key_down()),
+            keys::Trigger::Hotkey { key, .. } => (
+                keys::key_down(key),
+                self.phase == Phase::Armed && keys::other_key_down_except(Some(key)),
+            ),
+        };
+        self.tick_keys_with(now, f, key_down, other_key);
         self.ink.set_armed(matches!(self.phase, Phase::Armed | Phase::Holding), now);
         self.ink.follow(now);
         match self.phase {
@@ -338,14 +364,27 @@ impl Voice {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn tick_keys(&mut self, now: f64, f: keys::Held) {
-        let held = f.mods & self.chord;
-        let down = held == self.chord; // once talking, a stray extra modifier doesn't count as letting go
-        let extra = f.mods & !self.chord != 0 || f.altgr;
+        self.tick_keys_with(now, f, false, false);
+    }
+
+    fn tick_keys_with(&mut self, now: f64, f: keys::Held, key_down: bool, other_key: bool) {
+        let (any_down, down, extra) = match self.trigger {
+            keys::Trigger::Off => (false, false, false),
+            keys::Trigger::Chord(mask) => {
+                let held = f.mods & mask;
+                (held != 0, held == mask, f.mods & !mask != 0 || f.altgr)
+            }
+            keys::Trigger::Hotkey { mods, .. } => {
+                let held = f.mods & mods;
+                (held != 0 || key_down, held == mods && key_down, f.mods & !mods != 0 || f.altgr)
+            }
+        };
         let chord = down && !extra;
         let prev = self.prev_chord;
         self.prev_chord = chord;
-        if held == 0 {
+        if !any_down {
             self.blocked = false;
         }
         let released = if down {
@@ -373,8 +412,8 @@ impl Voice {
                 }
             }
             Phase::Armed => {
-                // Only the first moment decides shortcut vs. talk: the chord plus a key or another modifier is a shortcut.
-                if down && (extra || keys::other_key_down()) {
+                // Only the first moment decides shortcut vs. talk: the chord plus another key or modifier is a shortcut.
+                if down && (extra || other_key) {
                     log("not a talk: the chord was part of a shortcut");
                     self.cancel();
                     self.blocked = true;
@@ -841,8 +880,12 @@ impl Voice {
                 // Jarvis is answering or speaking: don't listen for the phrase (it mustn't wake itself).
                 Some("wake_hold") => self.set_wake_hold(msg.get("on").and_then(Value::as_bool) == Some(true)),
                 Some("chord") => {
-                    let mods: Vec<String> = msg.get("mods").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-                    self.set_chord(&mods);
+                    if let Some(accel) = msg.get("hotkey").and_then(Value::as_str) {
+                        self.set_hotkey(accel);
+                    } else {
+                        let mods: Vec<String> = msg.get("mods").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+                        self.set_chord(&mods);
+                    }
                 }
                 // Muting the speakers while listening is macOS-only for now.
                 _ => {}
@@ -922,7 +965,11 @@ fn main() {
         voice.set_wake(true);
     }
     if let Some(c) = arg(&args, "--chord") {
-        voice.set_chord(&c.split(',').map(str::to_owned).collect::<Vec<_>>());
+        if let Some(accel) = c.strip_prefix("hotkey:") {
+            voice.set_hotkey(accel);
+        } else {
+            voice.set_chord(&c.split(',').map(str::to_owned).collect::<Vec<_>>());
+        }
     }
 
     let stdin_tx = tx.clone();
@@ -1195,7 +1242,11 @@ mod tests {
         v.tick();
         assert_eq!(v.phase, Phase::Wake);
         let now = v.now();
-        v.tick_keys(now, keys::Held { mods: v.chord, altgr: false });
+        let mods = match v.trigger {
+            keys::Trigger::Chord(m) => m,
+            _ => 0,
+        };
+        v.tick_keys(now, keys::Held { mods, altgr: false });
         assert_eq!(v.phase, Phase::Armed);
         assert!(v.source.is_some(), "the mic opened again for the take");
         assert!(!v.woke);
@@ -1234,6 +1285,37 @@ mod tests {
         v.handle(Ev::AudioFailed(MicError::new("lost", "unplugged")));
         assert_eq!(v.phase, Phase::Idle, "the take ends");
         assert!(v.source.is_none(), "the microphone is off");
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn custom_hotkey_supports_hold_tap_and_off() {
+        let (mut v, _jobs, wav) = voice();
+        v.set_hotkey("F8");
+        assert_eq!(v.trigger, keys::Trigger::Hotkey { mods: 0, key: keys::KeyCode::F8 });
+        // Quick tap (< TAP_LIMIT) followed by release debounce -> HandsFree.
+        v.tick_keys_with(1.0, keys::Held { mods: 0, altgr: false }, true, false);
+        assert_eq!(v.phase, Phase::Armed);
+        v.tick_keys_with(1.05, keys::Held { mods: 0, altgr: false }, false, false);
+        v.tick_keys_with(1.16, keys::Held { mods: 0, altgr: false }, false, false);
+        assert_eq!(v.phase, Phase::HandsFree);
+        v.cancel();
+
+        // Hold (>= TAP_LIMIT) -> Holding (push-to-talk).
+        v.tick_keys_with(2.0, keys::Held { mods: 0, altgr: false }, true, false);
+        assert_eq!(v.phase, Phase::Armed);
+        v.tick_keys_with(2.3, keys::Held { mods: 0, altgr: false }, true, false);
+        assert_eq!(v.phase, Phase::Holding);
+        v.tick_keys_with(2.5, keys::Held { mods: 0, altgr: false }, false, false);
+        v.tick_keys_with(2.6, keys::Held { mods: 0, altgr: false }, false, false);
+        assert_eq!(v.phase, Phase::Finishing);
+        v.cancel();
+
+        // Off ignores key presses cleanly.
+        v.set_chord(&[]);
+        assert_eq!(v.trigger, keys::Trigger::Off);
+        v.tick_keys_with(3.0, keys::Held { mods: keys::CONTROL | keys::OPTION, altgr: false }, true, false);
+        assert_eq!(v.phase, Phase::Idle);
         let _ = std::fs::remove_file(wav);
     }
 }

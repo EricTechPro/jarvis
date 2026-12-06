@@ -28,7 +28,11 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 use sidecar::spawn_sidecar;
-use voice::{init_hotkeys, set_esc, set_hotkey, start_voice, stop_voice, to_voice, voice_binary};
+use voice::{
+    clear_hotkey, init_hotkeys, probe_all_free_hotkeys, probe_free_hotkeys, set_esc, set_hotkey,
+    start_voice, stop_voice, to_voice, voice_binary, SLOT_LIST, SLOT_SNAP, SLOT_SUMMON,
+    SLOT_TALK, SLOT_WRITE,
+};
 
 static GENERATION: AtomicUsize = AtomicUsize::new(0);
 /// The overlay window the sidekick lives in. It moves to whichever screen the cursor is on.
@@ -56,8 +60,16 @@ struct Sidecar(Mutex<Option<ChildStdin>>);
 struct Roster(Mutex<Vec<String>>);
 /// The voice helper and how many times it has died on its own since it was last wanted.
 struct Voice(Mutex<Option<Child>>, AtomicUsize);
-/// Talk chord passed to the voice helper, e.g. ["control", "option"].
-struct TalkChord(Mutex<Vec<String>>);
+/// Talk binding passed to the voice helper: a 2-modifier chord, a custom global hotkey, or off.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TalkBinding {
+    Pair(Vec<String>),
+    Hotkey(String),
+    Off,
+}
+
+/// Active talk binding for restarting the voice helper if it exits unexpectedly.
+struct TalkChord(Mutex<TalkBinding>);
 /// macOS: the highlight chord passed to the voice helper (held to circle part of the screen), empty when off.
 struct HighlightChord(Mutex<Vec<String>>);
 /// Windows: the downloaded speech model's folder (the sidecar owns the download and says where it is).
@@ -1786,19 +1798,75 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         }
         Some("onboarding") => open_onboarding(app, msg.get("mode").and_then(Value::as_str)),
         Some("keybinds") => {
-            for (slot, which) in [(0usize, "summon"), (1, "snap"), (2, "list")] {
-                if let Some(accel) = msg.get(which).and_then(Value::as_str) {
-                    if let Err(e) = set_hotkey(slot, accel) {
-                        eprintln!("{which} shortcut {accel}: {e}");
-                        to_sidecar(app, &json!({ "type": "keybind_error", "which": which, "accel": accel, "error": e }));
-                    }
+            // Clear any slots being turned off or switched to modifier-chord polling first, so another slot
+            // moving onto a newly freed shortcut never trips a false intra-Jarvis collision.
+            for (slot, which) in [(SLOT_SUMMON, "summon"), (SLOT_SNAP, "snap"), (SLOT_LIST, "list")] {
+                match msg.get(which) {
+                    Some(Value::Null) => clear_hotkey(slot),
+                    Some(Value::String(s)) if s.trim().is_empty() || s.eq_ignore_ascii_case("off") => clear_hotkey(slot),
+                    _ => {}
                 }
+            }
+            if let Some(mods) = msg.get("write").and_then(Value::as_array) {
+                let names: Vec<String> = mods.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+                if let Some(mask) = tap::mask(&names) {
+                    clear_hotkey(SLOT_WRITE);
+                    WRITE_CHORD.store(mask, Ordering::Relaxed);
+                }
+            } else if matches!(msg.get("write"), None | Some(Value::Null))
+                || msg.get("write").and_then(Value::as_str).is_some_and(|s| s.trim().is_empty() || s.eq_ignore_ascii_case("off"))
+            {
+                clear_hotkey(SLOT_WRITE);
+                WRITE_CHORD.store(0, Ordering::Relaxed);
             }
             if let Some(mods) = msg.get("talk").and_then(Value::as_array) {
                 let mods: Vec<String> = mods.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
                 if mods.len() == 2 {
-                    *app.state::<TalkChord>().0.lock().unwrap() = mods.clone();
+                    clear_hotkey(SLOT_TALK);
+                    *app.state::<TalkChord>().0.lock().unwrap() = TalkBinding::Pair(mods.clone());
                     to_voice(app, &json!({ "cmd": "chord", "mods": mods }));
+                }
+            } else if matches!(msg.get("talk"), Some(Value::Null))
+                || msg.get("talk").and_then(Value::as_str).is_some_and(|s| s.trim().is_empty() || s.eq_ignore_ascii_case("off"))
+            {
+                clear_hotkey(SLOT_TALK);
+                *app.state::<TalkChord>().0.lock().unwrap() = TalkBinding::Off;
+                to_voice(app, &json!({ "cmd": "chord", "mods": [] }));
+            }
+
+            let mut emit_err = |slot: usize, which: &str, accel: &str, err: voice::HotkeyError| {
+                eprintln!("{which} shortcut {accel}: {err}");
+                let suggestions = probe_free_hotkeys(slot, Some(accel), 4);
+                to_sidecar(app, &json!({
+                    "type": "keybind_error",
+                    "which": which,
+                    "accel": accel,
+                    "reason": err.reason,
+                    "error": err.message,
+                    "suggestions": suggestions,
+                }));
+            };
+
+            for (slot, which) in [(SLOT_SUMMON, "summon"), (SLOT_SNAP, "snap"), (SLOT_LIST, "list")] {
+                if let Some(accel) = msg.get(which).and_then(Value::as_str).filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("off")) {
+                    if let Err(e) = set_hotkey(slot, accel) {
+                        emit_err(slot, which, accel, e);
+                    }
+                }
+            }
+            if let Some(accel) = msg.get("write").and_then(Value::as_str).filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("off")) {
+                match set_hotkey(SLOT_WRITE, accel) {
+                    Ok(()) => WRITE_CHORD.store(0, Ordering::Relaxed),
+                    Err(e) => emit_err(SLOT_WRITE, "write", accel, e),
+                }
+            }
+            if let Some(accel) = msg.get("talk").and_then(Value::as_str).filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("off")) {
+                match set_hotkey(SLOT_TALK, accel) {
+                    Ok(()) => {
+                        *app.state::<TalkChord>().0.lock().unwrap() = TalkBinding::Hotkey(accel.to_owned());
+                        to_voice(app, &json!({ "cmd": "chord", "hotkey": accel }));
+                    }
+                    Err(e) => emit_err(SLOT_TALK, "talk", accel, e),
                 }
             }
             // The highlight pair (macOS helper only); none means it's off, so the helper draws with no keys.
@@ -1807,11 +1875,10 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                 *app.state::<HighlightChord>().0.lock().unwrap() = mods.clone();
                 to_voice(app, &json!({ "cmd": "highlight", "mods": mods }));
             }
-            // The type-to-ask pair; none sent (Wayland) switches the tap off.
-            let write = msg.get("write").and_then(Value::as_array).and_then(|m| {
-                tap::mask(&m.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
-            });
-            WRITE_CHORD.store(write.unwrap_or(0), Ordering::Relaxed);
+        }
+        Some("probe_hotkeys") => {
+            let count = msg.get("count").and_then(Value::as_u64).unwrap_or(4).clamp(1, 8) as usize;
+            to_sidecar(app, &json!({ "type": "free_hotkeys", "free": probe_all_free_hotkeys(count) }));
         }
         // Listen right away, hands-free (after an area snap: snap, then just talk).
         // wait: seconds the mic waits for words (auto-listen's setting, #44).
@@ -1928,7 +1995,7 @@ fn main() {
         .manage(Sidecar(Mutex::new(None)))
         .manage(Roster(Mutex::new(vec!["sidekick".into()])))
         .manage(Voice(Mutex::new(None), AtomicUsize::new(0)))
-        .manage(TalkChord(Mutex::new(vec!["control".into(), "option".into()])))
+        .manage(TalkChord(Mutex::new(TalkBinding::Pair(vec!["control".into(), "option".into()]))))
         .manage(HighlightChord(Mutex::new(vec!["control".into(), "command".into()])))
         .manage(VoiceModel(Mutex::new(None)))
         .manage(PermGuide(Mutex::new(None)))

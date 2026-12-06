@@ -35,11 +35,119 @@ export const seesPointer = (platform, session) => platform !== 'linux' || sessio
  *  user binds keys to `jarvis --summon`, `--talk` and the rest in the desktop's keyboard settings. */
 export const hasHotkeys = (platform, session) => platform !== 'linux' || session === 'x11';
 
-/** The pairs offered for the talk keys (held to talk), the default first: the setup guide's lists. On a PC no Win key
- *  (letting go of it opens Start) and no Alt+Shift (it switches keyboard layout). */
+/** Canonical modifier order for accelerator strings (matches global-hotkey / Tauri). */
+export const MODIFIER_ORDER = ['Control', 'Alt', 'Shift', 'Command'];
+
+const MODIFIER_ALIASES = {
+  control: 'Control',
+  ctrl: 'Control',
+  alt: 'Alt',
+  option: 'Alt',
+  shift: 'Shift',
+  command: 'Command',
+  cmd: 'Command',
+  win: 'Command',
+  super: 'Command',
+  meta: 'Command',
+};
+
+/** Function keys that may be bound standalone without modifiers (avoids F1-F7 app conflicts). */
+export const STANDALONE_FN_KEYS = new Set(['F8', 'F9', 'F10', 'F11', 'F12']);
+
+/** Allowed trailing key codes for global shortcuts. */
+export const SHORTCUT_KEYS = [
+  ...Array.from({ length: 26 }, (_, i) => `Key${String.fromCharCode(65 + i)}`),
+  ...Array.from({ length: 10 }, (_, i) => `Digit${i}`),
+  'Space',
+  ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
+  'Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Comma', 'Period', 'Slash',
+];
+
+const SHORTCUT_KEY_MAP = new Map(SHORTCUT_KEYS.map((k) => [k.toLowerCase(), k]));
+for (let i = 0; i < 26; i++) {
+  const ch = String.fromCharCode(65 + i);
+  SHORTCUT_KEY_MAP.set(ch.toLowerCase(), `Key${ch}`);
+}
+for (let i = 0; i < 10; i++) {
+  SHORTCUT_KEY_MAP.set(String(i), `Digit${i}`);
+}
+
+/**
+ * Normalizes and validates a global hotkey accelerator string.
+ * Accepts any combo with Control, Alt, or Command/Win/Super plus a supported key,
+ * or standalone F8-F12 without modifiers. Returns canonical string or null.
+ *
+ * @param {unknown} accel - Candidate accelerator string (e.g. "Control+Alt+Space", "F8").
+ * @returns {string|null} Canonical accelerator string or null if invalid.
+ */
+export function normalizeShortcut(accel) {
+  if (typeof accel !== 'string') return null;
+  const parts = accel.split('+').map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const rawKey = parts.pop();
+  const key = SHORTCUT_KEY_MAP.get(rawKey.toLowerCase());
+  if (!key) return null;
+  const mods = new Set();
+  for (const part of parts) {
+    const norm = MODIFIER_ALIASES[part.toLowerCase()];
+    if (!norm) return null;
+    mods.add(norm);
+  }
+  const hasPrimaryMod = mods.has('Control') || mods.has('Alt') || mods.has('Command');
+  if (!hasPrimaryMod && !(mods.size === 0 && STANDALONE_FN_KEYS.has(key))) return null;
+  const ordered = MODIFIER_ORDER.filter((m) => mods.has(m));
+  return [...ordered, key].join('+');
+}
+
+/**
+ * Returns true if `accel` is a valid customizable global shortcut accelerator.
+ *
+ * @param {unknown} accel - Candidate accelerator string.
+ * @returns {boolean}
+ */
+export const validShortcut = (accel) => normalizeShortcut(accel) !== null;
+
+/**
+ * Returns the default keybindings for a fresh install on the given platform.
+ * Windows defaults use the Ctrl+Alt family to avoid colliding with Windows/browser Ctrl+Shift shortcuts.
+ *
+ * @param {string} platform - Node `process.platform` string.
+ * @returns {{ talk: string[], write: string|string[], summon: string, snap: string, list: string, highlight?: string[] }}
+ */
+export function defaultKeys(platform) {
+  if (platform === 'win32') {
+    return {
+      talk: ['control', 'option'],
+      write: 'Control+Alt+Space',
+      summon: 'Control+Alt+KeyS',
+      snap: 'Control+Alt+KeyA',
+      list: 'Control+Alt+KeyL',
+    };
+  }
+  if (platform === 'darwin') {
+    return {
+      talk: ['control', 'option'],
+      write: ['option', 'command'],
+      highlight: ['control', 'command'],
+      summon: 'Control+Alt+KeyS',
+      snap: 'Control+Alt+KeyA',
+      list: 'Control+Alt+KeyL',
+    };
+  }
+  return {
+    talk: ['control', 'option'],
+    write: ['control', 'shift'],
+    summon: 'Control+Alt+KeyS',
+    snap: 'Control+Alt+KeyA',
+    list: 'Control+Alt+KeyL',
+  };
+}
+
+/** The pairs offered for the talk keys (held to talk), the default first. On a PC no Win key
+ *  (letting go of it opens Start); Alt+Shift is offered last with a keyboard-layout hint. */
 export const talkChords = (platform) => (platform === 'darwin'
   ? [['control', 'option'], ['option', 'command'], ['control', 'command'], ['control', 'shift'], ['option', 'shift']]
-  : [['control', 'option'], ['control', 'shift']]);
+  : [['control', 'option'], ['control', 'shift'], ['option', 'shift']]);
 
 /** The pairs offered for the type-to-ask shortcut (a quick tap of two modifier keys), the default first. The setup
  *  guide's rule for the talk keys: on a PC no Win key (it opens Start) and no Alt+Shift (it switches keyboard layout). */
@@ -50,13 +158,68 @@ export const writeChords = (platform) => (platform === 'darwin'
 /** Two modifier pairs are the same keys, whichever order they're written in. */
 export const samePair = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === 2 && b.length === 2 && a.every((m) => b.includes(m)) && b.every((m) => a.includes(m));
 
-/** The type-to-ask pair in use: the saved one when it's on offer and isn't the talk pair, else the first on offer that
- *  isn't. So a config from before this shortcut, or a talk pair already set to its default, still gets one.
- *  Saved as 'off': the tap is off, so null (it can clash with another app's shortcut, like Wispr Flow's). */
+/**
+ * Resolves the active Talk binding: a 2-modifier hold/tap pair, a custom accelerator string, or null when off.
+ *
+ * @param {string} platform - Node `process.platform`.
+ * @param {unknown} saved - Saved `config.keys.talk` value.
+ * @returns {string[]|string|null}
+ */
+export function talkChord(platform, saved) {
+  if (saved === 'off') return null;
+  if (typeof saved === 'string') {
+    const norm = normalizeShortcut(saved);
+    if (norm) return norm;
+  }
+  const offered = talkChords(platform);
+  if (Array.isArray(saved)) {
+    const match = offered.find((c) => samePair(c, saved));
+    if (match) return match;
+  }
+  return offered[0];
+}
+
+/**
+ * Resolves the active Type-to-me binding: a custom accelerator string, a 2-modifier tap pair (never matching
+ * `talk` when both are modifier pairs), or null when off.
+ *
+ * @param {string} platform - Node `process.platform`.
+ * @param {string[]|string|null} talk - Active talk binding.
+ * @param {unknown} saved - Saved `config.keys.write` value.
+ * @returns {string[]|string|null}
+ */
 export function writeChord(platform, talk, saved) {
   if (saved === 'off') return null;
+  if (typeof saved === 'string') {
+    const norm = normalizeShortcut(saved);
+    if (norm) return norm;
+  }
   const offered = writeChords(platform);
-  return offered.find((c) => samePair(c, saved) && !samePair(c, talk)) ?? offered.find((c) => !samePair(c, talk)) ?? offered[0];
+  if (Array.isArray(saved)) {
+    const match = offered.find((c) => samePair(c, saved));
+    if (match && !samePair(match, talk)) return match;
+    if (match && samePair(match, talk)) {
+      return offered.find((c) => !samePair(c, talk)) ?? defaultKeys(platform).write;
+    }
+  }
+  if (platform === 'win32') {
+    const def = defaultKeys('win32').write;
+    if (def !== talk) return def;
+  }
+  return offered.find((c) => !samePair(c, talk)) ?? offered[0];
+}
+
+/**
+ * Resolves a single hotkey slot (`summon`, `snap`, `list`), returning canonical accelerator or null when `'off'`.
+ *
+ * @param {unknown} saved - Saved value for the slot.
+ * @param {string} fallback - Default accelerator string.
+ * @returns {string|null}
+ */
+export function hotkeySlot(saved, fallback) {
+  if (saved === 'off') return null;
+  if (typeof saved === 'string') return normalizeShortcut(saved) ?? fallback;
+  return fallback;
 }
 
 /** The highlight keys (held to circle part of the screen, macOS only for now): the saved pair, else Control+Command,
