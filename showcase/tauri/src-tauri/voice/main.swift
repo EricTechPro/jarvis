@@ -700,9 +700,11 @@ final class Voice {
         if #available(macOS 26, *), SpeechTranscriber.isAvailable { _ = AnalyzerRecognizer.prepare() }
     }
 
-    // The talk chord: any two of ⌃ ⌥ ⌘ ⇧ (default ⌃⌥). Set with --chord or {"cmd":"chord"}.
+    // The talk chord: any two of ⌃ ⌥ ⌘ ⇧ (default ⌃⌥), a custom hotkey (hotkeyDown via shell), or nil (off).
     private static let allMods: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand, .maskShift]
-    private var chordMask: CGEventFlags = [.maskControl, .maskAlternate]
+    private var chordMask: CGEventFlags? = [.maskControl, .maskAlternate]
+    private var hotkeyMode = false
+    private var hotkeyDown = false
     static func mask(_ names: [String]) -> CGEventFlags? {
         var m: CGEventFlags = []
         for n in names {
@@ -717,18 +719,33 @@ final class Voice {
         return names.count == 2 && m.rawValue.nonzeroBitCount == 2 ? m : nil
     }
     func setChord(_ names: [String]) {
+        if names.isEmpty || (names.count == 1 && names[0].lowercased() == "off") {
+            if phase == .wake { stopWake() } else if phase != .idle { cancel() }
+            chordMask = nil; hotkeyMode = false; hotkeyDown = false; blocked = true
+            return log("talk chord: off")
+        }
         guard let m = Self.mask(names) else { return log("ignored chord \(names)") }
         if phase == .wake { stopWake() } else if phase != .idle { cancel() }
-        chordMask = m; blocked = true
+        chordMask = m; hotkeyMode = false; hotkeyDown = false; blocked = true
         if highlightMask == m { highlightMask = nil; log("highlight chord off: it was the new talk chord") }
         log("talk chord: \(names.joined(separator: "+"))")
     }
+    func setHotkey(_ accel: String) {
+        if accel.trimmingCharacters(in: .whitespaces).isEmpty || accel.lowercased() == "off" {
+            return setChord([])
+        }
+        if phase == .wake { stopWake() } else if phase != .idle { cancel() }
+        chordMask = nil; hotkeyMode = true; hotkeyDown = false; blocked = false
+        log("talk hotkey: \(accel)")
+    }
+    func talkDown() { guard hotkeyMode else { return }; hotkeyDown = true }
+    func talkUp() { hotkeyDown = false }
 
     // The highlight chord: held to circle part of the screen (default ⌃⌘), never the talk chord; nil is off.
     // Set with --highlight or {"cmd":"highlight"} (an empty list or "off" switches it off).
     enum Chord { case talk, highlight }
     private var highlightMask: CGEventFlags? = [.maskControl, .maskCommand]
-    static func highlightMask(_ names: [String], talk: CGEventFlags) -> CGEventFlags? {
+    static func highlightMask(_ names: [String], talk: CGEventFlags?) -> CGEventFlags? {
         guard let m = mask(names), m != talk else { return nil }
         return m
     }
@@ -739,8 +756,8 @@ final class Voice {
         log(m == nil ? "highlight chord off" : "highlight chord: \(names.joined(separator: "+"))")
     }
     /// Which chord the modifier keys are, exactly (an extra modifier makes it neither).
-    static func pressed(_ f: CGEventFlags, talk: CGEventFlags, highlight: CGEventFlags?) -> Chord? {
-        if f == talk { return .talk }
+    static func pressed(_ f: CGEventFlags, talk: CGEventFlags?, highlight: CGEventFlags?) -> Chord? {
+        if let t = talk, f == t { return .talk }
         if let h = highlight, f == h { return .highlight }
         return nil
     }
@@ -871,28 +888,28 @@ final class Voice {
         defer { ink.setArmed(Self.inks(highlight: highlighting, phase: phase)); ink.follow(); wave.tick(); buddy.tick() }
         let now = uptime()
         let f = CGEventSource.flagsState(.combinedSessionState).intersection(Self.allMods)
-        let pressed = Self.pressed(f, talk: chordMask, highlight: highlightMask)
+        let pressed: Chord? = (hotkeyMode && hotkeyDown) ? .talk : Self.pressed(f, talk: chordMask, highlight: highlightMask)
         // A chord newly pressed (not one still held from a shortcut or a take that was dropped).
         let started = pressed != nil && pressed != prevPressed && !blocked ? pressed : nil
         defer { prevPressed = pressed }
         // The chord this take listens to: the one that started it.
-        let mask = highlighting ? (highlightMask ?? chordMask) : chordMask
-        let held = f.intersection(mask)
-        let down = held == mask // once talking, a stray extra modifier doesn't count as letting go
-        let extra = !f.subtracting(mask).isEmpty
+        let useHotkey = hotkeyMode && !highlighting
+        let mask = highlighting ? highlightMask : chordMask
+        let down = useHotkey ? hotkeyDown : (mask.map { f.intersection($0) == $0 } ?? false) // once talking, a stray extra modifier doesn't count as letting go
+        let extra = useHotkey ? false : (mask.map { !f.subtracting($0).isEmpty } ?? false)
         let chord = pressed == .talk
         defer { prevChord = chord }
-        if f.intersection(chordMask.union(highlightMask ?? [])).isEmpty { blocked = false }
+        if f.intersection((chordMask ?? []).union(highlightMask ?? [])).isEmpty && !hotkeyDown { blocked = false }
 
-        // Debounced release: true only once ⌃⌥ has been up for releaseDebounce.
+        // Debounced release: true only once the trigger has been up for releaseDebounce.
         let released: Bool = {
             if down { releasedAt = nil; return false }
             if releasedAt == nil { releasedAt = now }
             return now - (releasedAt ?? now) >= Self.releaseDebounce
         }()
 
-        // A highlight is checked for a shortcut for its whole hold (checksShortcut); a talk only while armed.
-        if down && Self.checksShortcut(highlight: highlighting, phase: phase) {
+        // A highlight is checked for a shortcut for its whole hold (checksShortcut); a talk chord only while armed.
+        if down && !useHotkey && Self.checksShortcut(highlight: highlighting, phase: phase) {
             let keys = keysDown()
             let shortcut = highlighting
                 ? Self.highlightShortcut(extra: extra, heldAtArm: heldAtArm, now: keys, mouse: Self.mouseDown())
@@ -1112,6 +1129,7 @@ final class Voice {
 
     func externalCancel() {
         if phase == .armed || phase == .holding || phase == .handsFree { cancel() }
+        hotkeyDown = false
         blocked = true
     }
 
@@ -1728,7 +1746,11 @@ if let i = args.firstIndex(of: "--request"), i + 1 < args.count {
 var signalSources: [DispatchSourceSignal] = []
 let voice = Voice()
 if args.contains("--no-mute") { OutputMute.enabled = false }
-if let i = args.firstIndex(of: "--chord"), i + 1 < args.count { voice.setChord(args[i + 1].components(separatedBy: ",")) }
+if let i = args.firstIndex(of: "--chord"), i + 1 < args.count {
+    let c = args[i + 1]
+    if c.hasPrefix("hotkey:") { voice.setHotkey(String(c.dropFirst(7))) }
+    else { voice.setChord(c.components(separatedBy: ",")) }
+}
 if let i = args.firstIndex(of: "--highlight"), i + 1 < args.count { voice.setHighlight(args[i + 1] == "off" ? [] : args[i + 1].components(separatedBy: ",")) }
 if LiveTest.url != nil { OutputMute.enabled = false; voice.setWake(true); LiveTest.start() }
 // The Mac is going to sleep: the app hangs up a Live call, so no session keeps running (and costing) while it sleeps.
@@ -1746,7 +1768,11 @@ Thread.detachNewThread {
         // The sidekick following the cursor in its cursor form, drawn here (buddy.swift) until the page takes it back.
         case "buddy": DispatchQueue.main.async { if msg["on"] as? Bool == true { voice.buddy.show(msg) } else { voice.buddy.hide() } }
         case "buddy_alpha": if let a = msg["a"] as? Double { DispatchQueue.main.async { voice.buddy.setHidden(a < 0.5) } }
-        case "chord": if let mods = msg["mods"] as? [String] { DispatchQueue.main.async { voice.setChord(mods) } }
+        case "chord":
+            if let accel = msg["hotkey"] as? String { DispatchQueue.main.async { voice.setHotkey(accel) } }
+            else if let mods = msg["mods"] as? [String] { DispatchQueue.main.async { voice.setChord(mods) } }
+        case "talk_down": DispatchQueue.main.async { voice.talkDown() }
+        case "talk_up": DispatchQueue.main.async { voice.talkUp() }
         // The highlight chord (held to circle part of the screen); an empty list switches it off.
         case "highlight": if let mods = msg["mods"] as? [String] { DispatchQueue.main.async { voice.setHighlight(mods) } }
         case "watch_clicks": let on = msg["on"] as? Bool == true; DispatchQueue.main.async { voice.watchClicks = on }
