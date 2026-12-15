@@ -23,8 +23,11 @@
     return (m && BY_EXT.get(m[1].toLowerCase())) || 'other';
   };
 
-  // ---------- pixel-art file icons: 12x12 grids in the teal family ----------
-  const INK = { k: '#051214', d: '#0e5c60', m: '#28c4b8', a: '#78ffe2', h: '#e6fffa' };
+  // ---------- pixel-art file icons: 12x12 grids in the active theme's LED family ----------
+  const inkOf = () => {
+    const led = R.theme?.led ?? ['#051214', '#0e5c60', '#28c4b8', '#78ffe2', '#e6fffa'];
+    return { k: led[0], d: led[1], m: led[2], a: led[3], h: led[4] };
+  };
   const blank = () => Array.from({ length: 12 }, () => Array(12).fill('.'));
   const put = (g, cells, ch) => { for (const [r, c] of cells) if (g[r]?.[c] != null) g[r][c] = ch; };
   const row = (g, r, c0, c1, ch) => { for (let c = c0; c <= c1; c++) g[r][c] = ch; };
@@ -63,6 +66,7 @@
   // An inline SVG, one rect per lit cell (crisp at any scale). Decorative: the tile's button carries the name.
   const icon = (kind) => {
     if (icons.has(kind)) return icons.get(kind);
+    const INK = inkOf();
     const g = (GRIDS[kind] ?? GRIDS.other)();
     let rects = '';
     g.forEach((r, y) => r.forEach((ch, x) => { if (INK[ch]) rects += `<rect x="${x}" y="${y}" width="1" height="1" fill="${INK[ch]}"/>`; }));
@@ -72,7 +76,9 @@
   };
 
   // ---------- the mini agent ----------
-  const PAL = [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]].map((c) => `rgb(${c.join(',')})`);
+  const palCss = (t) => (t?.pal ?? [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]]).map((c) => `rgb(${c.join(',')})`);
+  let PAL = palCss(R.theme);
+  R.onTheme?.((t) => { PAL = palCss(t); icons.clear(); });
   const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const ease = (u) => 1 - Math.pow(1 - clamp(u, 0, 1), 3);
@@ -161,7 +167,7 @@
       blob(ctx, cx, cy - hop + (1 - sy) * r, r, sx, sy, 0, cell); eyes(ctx, cx, cy - hop, r, sx, sy, cell, 1, [0, -1]);
       // A pixel "?" in a small bubble, top right.
       const px = Math.max(1, Math.round(dpr)), bx = S - 8 * dpr, by = 0;
-      ctx.fillStyle = 'rgba(5,18,20,0.95)'; ctx.fillRect(bx - px, by, 7 * px, 9 * px);
+      ctx.fillStyle = R.theme?.GLASS_SOLID ?? 'rgba(5,18,20,0.95)'; ctx.fillRect(bx - px, by, 7 * px, 9 * px);
       bits(ctx, ASK, bx, by + px, px, G?.ACC ?? '#78ffe2');
       return;
     }

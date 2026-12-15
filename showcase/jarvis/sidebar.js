@@ -10,11 +10,16 @@
   const S = { on: false, seen: 0, enabled: true, game: false };
   const el = document.createElement('div');
   el.setAttribute('aria-hidden', 'true');
-  Object.assign(el.style, {
-    position: 'fixed', top: '0', right: '0', bottom: '0', width: `${W_PANEL}px`, pointerEvents: 'none',
-    background: 'linear-gradient(90deg, rgba(12,22,24,0) 0%, rgba(12,22,24,0.72) 14%, rgba(12,22,24,0.82) 100%)',
-    borderLeft: '1px solid rgba(120,255,226,0.18)', opacity: '0', transition: 'opacity 0.35s ease',
-  });
+  const styleSidebar = (t) => {
+    const bg = t?.SIDEBAR_RGB ?? '12,22,24', acc = t?.ACC_RGB ?? '120,255,226';
+    Object.assign(el.style, {
+      position: 'fixed', top: '0', right: '0', bottom: '0', width: `${W_PANEL}px`, pointerEvents: 'none',
+      background: `linear-gradient(90deg, rgba(${bg},0) 0%, rgba(${bg},0.72) 14%, rgba(${bg},0.82) 100%)`,
+      borderLeft: `1px solid rgba(${acc},0.18)`, opacity: el.style.opacity || '0', transition: 'opacity 0.35s ease',
+    });
+  };
+  styleSidebar(R.theme);
+  R.onTheme?.(styleSidebar);
   // First in the page, so Jarvis and the cards (drawn after it) are on top of it.
   const mount = () => document.body?.prepend(el);
   if (document.body) mount(); else addEventListener('DOMContentLoaded', mount);
