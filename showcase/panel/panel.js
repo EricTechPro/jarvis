@@ -268,6 +268,7 @@
   // only while the panel is up and each canvas is on screen.
   const LED = [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]];
   const live = new Set();
+  window.Jarvis?.onTheme?.((t) => { for (const { me } of live) me.setPalette(t.pal); });
   let pointer = null; // the cursor in page px, for their eyes
   addEventListener('pointermove', (e) => { pointer = [e.clientX, e.clientY]; }, { passive: true });
   document.addEventListener('mouseleave', () => { pointer = null; });
@@ -295,13 +296,14 @@
     const me = {
       pose: null, look, form,
       kit: Jarvis.ditherKit({
-        id: 'panel', label: 'Panel', matrix: true, pixel: 1.3, glow: 0.55, speed: 80, pal: LED,
+        id: 'panel', label: 'Panel', matrix: true, pixel: 1.3, glow: 0.55, speed: 80, pal: window.Jarvis?.theme?.pal ?? LED,
         // busy: no acts of its own; pose: whatever's going on, except while it's acting something out.
         plugin: (kit) => { K = kit; return { busy: () => true, pose: () => (clock < actUntil ? null : POSES[me.pose]?.(clock) ?? null) }; },
       }).create(env),
       act(name) { if (!K || REDUCED.matches) return; K.startAct(name); actUntil = clock + (ACT_SECS[name] ?? 3); },
       setLook(l) { if (l === me.look) return; me.look = l; me.kit.setLook(l); },
       setForm(f) { if (f === me.form) return; me.form = f; me.kit.setForm(f); },
+      setPalette(pal) { me.kit.setPalette?.(pal); },
       appear(v = 'materialize') { me.kit.appear(REDUCED.matches ? 'crt' : v, w / 2, h * y); },
       step(dt) {
         clock += dt; env.t += dt; env.reduced = REDUCED.matches;
@@ -334,7 +336,7 @@
   // The same size and detail as the look tiles (fewer dots than that and the faces turn to noise).
   const avatar = liveJarvis($('avatar'), 100, 74, { y: 0.55 });
   const QUIPS = { jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?' };
-  let quipTimer = 0, seen = { look: null, update: null, opened: 0 };
+  let quipTimer = 0, seen = { look: null, theme: null, update: null, opened: 0 };
   function quip(text, secs = 2.6) {
     const q = $('saying'), n = $('by');
     clearTimeout(quipTimer);
@@ -342,13 +344,15 @@
     quipTimer = setTimeout(() => { q.classList.remove('on'); n.classList.remove('quiet'); }, secs * 1000);
   }
   function react() {
+    if (state.theme) window.Jarvis?.setTheme?.(state.theme);
     if (!avatar) return;
     avatar.pose = state.busy ? 'think' : state.status.state === 'off' ? 'concerned' : null;
     if (seen.look && state.look !== seen.look) { avatar.setLook(state.look); avatar.act('wave'); quip(QUIPS[state.look] ?? 'Hi!'); }
     else avatar.setLook(state.look);
+    if (seen.theme && state.theme && state.theme !== seen.theme) avatar.act('wave');
     avatar.setForm(state.size);
     if (state.update.available && state.update.available !== seen.update && seen.look) { avatar.act('hype'); quip(`Jarvis ${state.update.available} is here!`); }
-    seen.look = state.look; seen.update = state.update.available;
+    seen.look = state.look; seen.theme = state.theme ?? seen.theme; seen.update = state.update.available;
   }
 
   // ---------------------------------------------------------------- Home
@@ -722,11 +726,38 @@
         toggle('Its models can see images', 'Most servers don\'t say, so tell me.', a.images, () => { a.images = !a.images; render(`img:${ADD}`); }, `img:${ADD}`)) : null);
   }
   function appearancePage() {
-    const tabs = [['look', 'Look'], ['size', 'Size']], t = pageTab('appearance', tabs);
+    const tabs = [['look', 'Look'], ['size', 'Size'], ['theme', 'Theme']], t = pageTab('appearance', tabs);
     const head = el('div', { className: 'mhead' }, tabRow('Appearance', 'look-panel', tabs, t, (id) => { ui.tabs.appearance = id; }));
-    return [head, tabPanel('look-panel', t, t === 'look'
+    const body = t === 'look'
       ? group(null, 'Each look has its own name and voice.', null, lookTiles())
-      : group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS)))];
+      : t === 'size'
+        ? group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS))
+        : group(null, 'The colour of my glow, panel and drawings.', null, themeTiles());
+    return [head, tabPanel('look-panel', t, body)];
+  }
+  // Colour theme presets as pixel tiles showing each preset's five LED levels.
+  function themeTiles() {
+    const list = state.themes ?? (window.Jarvis?.THEMES ?? []).map((x) => [x.id, x.label]);
+    const current = state.theme ?? window.Jarvis?.DEFAULT_THEME ?? 'teal';
+    return el('div', { className: 'themes', role: 'radiogroup', 'aria-label': 'Theme' }, list.map(([id, name]) => {
+      const def = window.Jarvis?.themes?.[id];
+      const on = current === id;
+      const bar = el('span', { className: 'swatches', 'aria-hidden': 'true' }, ...(def?.led ?? []).map((hex, i) => {
+        const s = el('span', { className: `swatch${i >= 3 ? ' glow' : ''}` });
+        s.style.setProperty('--sw', hex);
+        return s;
+      }));
+      if (def) {
+        bar.style.setProperty('--t-bg', def.bg);
+        bar.style.setProperty('--t-line', def.css['--line-hi']);
+      }
+      const b = el('button', {
+        className: 'px themetile', type: 'button', role: 'radio', 'aria-checked': String(on), tabIndex: on ? 0 : -1,
+        'data-k': `theme:${id}`, 'data-tip': on ? `Using ${name}.` : (def?.tip ?? `Switch to ${name}.`),
+        on: { click: () => { if (current !== id) { window.Jarvis?.setTheme?.(id); act(`theme:${id}`); } } },
+      }, bar, el('span', { className: 'name', textContent: name }));
+      return b;
+    }));
   }
   // The looks as live tiles: each one's character, playing, at the size picked below. Kept between renders (a state update mustn't restart
   // them); hovering or focusing one makes it wave; picking it makes it cheer.
@@ -1370,6 +1401,7 @@
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
+      theme: q.get('theme') || 'teal', themes: (window.Jarvis?.THEMES ?? []).map((x) => [x.id, x.label]),
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',
@@ -1435,6 +1467,7 @@
       if (args.msg?.type === 'copy_problem') setTimeout(() => window.__panel({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }), 150);
       const id = args.msg?.id ?? '';
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('theme:')) { s.theme = id.slice(6); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'secondbrainclear') { s.secondBrain = { saved: null, using: null, missing: false, found: [] }; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

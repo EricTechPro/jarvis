@@ -4,8 +4,12 @@
   const R = window.Jarvis;
   if (!R || typeof document === 'undefined') return;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const ACC = '#78ffe2', HOT = '#e6fffa', MID = '#28c4b8', DEEP = '#0e5c60', EDGE = 'rgba(3,39,34,0.6)';
-  const GLASS = 'rgba(6,22,24,0.94)', TEXT = '#dcfff6', DIM = '#8ab8b0', CORAL = '#ff8a7a', NOTE = '#e9a196';
+  const FALLBACK = {
+    ACC: '#78ffe2', HOT: '#e6fffa', MID: '#28c4b8', DEEP: '#0e5c60', EDGE: 'rgba(3,39,34,0.6)',
+    EDGE_SOFT: 'rgba(3,39,34,0.25)', GLASS: 'rgba(6,22,24,0.94)', TEXT: '#dcfff6', DIM: '#8ab8b0',
+    INK_DARK: '#032722', MUTED: '#3f8f88', ACC_RGB: '120,255,226', CORAL: '#ff8a7a', NOTE: '#e9a196',
+  };
+  const T = () => R.theme ?? FALLBACK;
   const MONO = '"Martian Mono", "Jarvis Arabic", ui-monospace, monospace';
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const rgba = (h, a) => `rgba(${hex(h).join(',')},${a})`;
@@ -37,9 +41,10 @@
 
   // Dark glass with a soft shadow, the accent edge with its glow, and a glint along the top.
   function chrome(c, x, y, w, h, o = {}) {
-    const path = o.path || steppedPath(x, y, w, h, o.corner ?? 8, o.tail), edge = o.edge || ACC;
+    const t = T();
+    const path = o.path || steppedPath(x, y, w, h, o.corner ?? 8, o.tail), edge = o.edge || t.ACC;
     c.save();
-    c.fillStyle = GLASS; c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = 14; c.shadowOffsetY = 4; c.fill(path);
+    c.fillStyle = t.GLASS; c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = 14; c.shadowOffsetY = 4; c.fill(path);
     c.shadowColor = rgba(edge, 0.7); c.shadowBlur = 8; c.shadowOffsetY = 0; c.strokeStyle = edge; c.lineWidth = 1.5; c.globalAlpha *= 0.9; c.stroke(path);
     if (o.glint !== false && w > 24) { c.globalAlpha *= 0.6; c.shadowBlur = 0; c.strokeStyle = '#ffffff'; c.lineWidth = 1; c.beginPath(); c.moveTo(x + 12, y + 1.5); c.lineTo(x + Math.min(w * 0.45, 90), y + 1.5); c.stroke(); }
     c.restore();
@@ -95,34 +100,49 @@
     if (u <= 0) return;
     const path = new Path2D(); pts.slice(0, n).forEach((q, i) => (i ? path.lineTo(q[0], q[1]) : path.moveTo(q[0], q[1])));
     c.save(); c.lineCap = 'round'; c.lineJoin = 'round';
-    c.strokeStyle = EDGE; c.lineWidth = w + 2; c.stroke(path);
+    c.strokeStyle = T().EDGE; c.lineWidth = w + 2; c.stroke(path);
     c.shadowColor = rgba(color, 0.7); c.shadowBlur = 6; c.strokeStyle = color; c.lineWidth = w; c.stroke(path);
     c.restore();
   }
 
-  // A pixel button like the drawings' chips (ink.js): filled is teal with dark ink, otherwise dark glass with a teal
+  // A pixel button like the drawings' chips (ink.js): filled is accent with dark ink, otherwise dark glass with an accent
   // edge and light ink. focus adds a bright ring, so the keyboard's choice shows; down presses it into its shadow.
-  const CHIP_F = `700 11px ${MONO}`, INK_DARK = '#032722';
+  const CHIP_F = `700 11px ${MONO}`;
   const mix = (a, b, k) => `rgb(${hex(a).map((v, i) => Math.round(v + (hex(b)[i] - v) * k)).join(',')})`;
   const chipW = (label) => Math.round(textW(label, CHIP_F) + 22);
   function chip(c, x, y, w, h, label, o = {}) {
+    const t = T();
     c.save();
-    if (o.focus) { c.strokeStyle = HOT; c.lineWidth = 2; c.stroke(steppedPath(x - 3.5, y - 3.5, w + 7, h + 9, 6)); }
+    if (o.focus) { c.strokeStyle = t.HOT; c.lineWidth = 2; c.stroke(steppedPath(x - 3.5, y - 3.5, w + 7, h + 9, 6)); }
     if (o.down) c.translate(0, 2);
-    c.fillStyle = o.filled ? mix(ACC, '#000000', 0.62) : 'rgba(0,0,0,0.45)'; c.fill(steppedPath(x, y + (o.down ? 1 : 3), w, h, 4));
+    c.fillStyle = o.filled ? mix(t.ACC, '#000000', 0.62) : 'rgba(0,0,0,0.45)'; c.fill(steppedPath(x, y + (o.down ? 1 : 3), w, h, 4));
     const face = steppedPath(x, y, w, h, 4);
     if (o.filled) {
-      c.fillStyle = o.hover ? mix(ACC, '#ffffff', 0.3) : ACC; c.fill(face);
-      c.fillStyle = 'rgba(255,255,255,0.55)'; c.fillRect(x + 4, y + 1, w - 8, 1.5); c.fillStyle = 'rgba(3,39,34,0.25)'; c.fillRect(x + 4, y + h - 2.5, w - 8, 1.5);
+      c.fillStyle = o.hover ? mix(t.ACC, '#ffffff', 0.3) : t.ACC; c.fill(face);
+      c.fillStyle = 'rgba(255,255,255,0.55)'; c.fillRect(x + 4, y + 1, w - 8, 1.5); c.fillStyle = t.EDGE_SOFT; c.fillRect(x + 4, y + h - 2.5, w - 8, 1.5);
     } else {
-      c.fillStyle = GLASS; c.fill(face);
-      if (o.hover) { c.fillStyle = rgba(ACC, 0.16); c.fill(face); }
-      c.strokeStyle = ACC; c.lineWidth = 1.5; c.stroke(face);
+      c.fillStyle = t.GLASS; c.fill(face);
+      if (o.hover) { c.fillStyle = rgba(t.ACC, 0.16); c.fill(face); }
+      c.strokeStyle = t.ACC; c.lineWidth = 1.5; c.stroke(face);
     }
-    c.font = CHIP_F; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = o.filled ? INK_DARK : TEXT;
+    c.font = CHIP_F; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = o.filled ? t.INK_DARK : t.TEXT;
     c.fillText(String(label ?? ''), x + w / 2, y + h / 2 + 0.5);
     c.restore();
   }
 
-  R.glass = { ACC, HOT, MID, DEEP, EDGE, GLASS, TEXT, DIM, CORAL, NOTE, MONO, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23 };
+  R.glass = {
+    get ACC() { return T().ACC; },
+    get HOT() { return T().HOT; },
+    get MID() { return T().MID; },
+    get DEEP() { return T().DEEP; },
+    get EDGE() { return T().EDGE; },
+    get GLASS() { return T().GLASS; },
+    get TEXT() { return T().TEXT; },
+    get DIM() { return T().DIM; },
+    get MUTED() { return T().MUTED; },
+    get ACC_RGB() { return T().ACC_RGB; },
+    get CORAL() { return T().CORAL; },
+    get NOTE() { return T().NOTE; },
+    MONO, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23,
+  };
 })();

@@ -23,11 +23,12 @@
   };
   const sidekick = Jarvis.ditherKit({
     id: 'guide', label: 'Guide', matrix: true, pixel: 1.3, glow: 0.55, speed: 80,
-    pal: [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]],
+    pal: Jarvis.theme?.pal ?? [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]],
     // busy: no random acts; pose: whatever the current step wants, except while acting something out.
     // calm while a quip is up: the act keeps its gesture but drops its icon, which would sit on the bubble.
     plugin: (kit) => { K = kit; return { busy: () => true, calm: () => !!quipText && clock < quipUntil, pose: () => (clock < actUntil ? null : poseFn?.(clock) ?? null) }; },
   }).create(env);
+  Jarvis.onTheme?.((t) => sidekick.setPalette?.(t.pal));
   const m = sidekick.mover;
   sidekick.vanish(null, true);
 
@@ -1411,9 +1412,14 @@
         quip(msg.ok ? 'Copied!' : "Couldn't copy. Select it instead?");
         break;
       }
+      case 'theme': {
+        Jarvis.setTheme?.(msg.theme);
+        break;
+      }
       case 'state': {
         const first = !state;
         state = msg;
+        if (msg.theme) Jarvis.setTheme?.(msg.theme);
         $('lite-switch').setAttribute('aria-checked', String(!!msg.lite));
         if (Jarvis.sfx) Jarvis.sfx.enabled = msg.sound !== false;
         if (first) { sidekick.setLook?.(msg.look); sidekick.setForm?.(msg.size); }
