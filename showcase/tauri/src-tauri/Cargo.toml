@@ -1,5 +1,5 @@
 [package]
-name = "cosmos"
+name = "jarvis"
 version = "0.2.12"
 edition = "2021"
 license = "AGPL-3.0-only"
