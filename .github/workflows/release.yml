@@ -15,8 +15,8 @@
 #
 # Asset names are stable (no version in them) so https://github.com/EricTechPro/jarvis/releases/latest/download/<name>
 # always points at the newest published release. get.sh and get.ps1 download these names:
-#   Jarvis-macos-arm64.dmg  Jarvis-macos-x64.dmg  Jarvis-windows-x64-setup.exe
-#   Jarvis-linux-x64.AppImage  Jarvis-linux-x64.deb  Jarvis-linux-x64.rpm
+#   Cosmos-macos-arm64.dmg  Cosmos-macos-x64.dmg  Cosmos-windows-x64-setup.exe
+#   Cosmos-linux-x64.AppImage  Cosmos-linux-x64.deb  Cosmos-linux-x64.rpm
 name: Release
 
 on:
@@ -356,15 +356,15 @@ jobs:
             const api = Object.fromEntries(JSON.parse(fs.readFileSync("assets.json", "utf8")).assets.map((a) => [a.name, a.apiUrl]));
             const link = (f) => { if (!api[f]) throw new Error(`${f} is not on the release`); return api[f]; };
             const platforms = {
-              "darwin-aarch64": "Jarvis-macos-arm64.app.tar.gz",
-              "darwin-x86_64": "Jarvis-macos-x64.app.tar.gz",
-              "windows-x86_64": "Jarvis-windows-x64-setup.exe",
+              "darwin-aarch64": "Cosmos-macos-arm64.app.tar.gz",
+              "darwin-x86_64": "Cosmos-macos-x64.app.tar.gz",
+              "windows-x86_64": "Cosmos-windows-x64-setup.exe",
             };
             // The Linux beta leg may have failed: its AppImage is listed only when it and its signature are there.
-            const linux = "Jarvis-linux-x64.AppImage";
+            const linux = "Cosmos-linux-x64.AppImage";
             if (api[linux] && fs.existsSync("sigs/" + linux + ".sig")) platforms["linux-x86_64"] = linux;
             else console.log("No Linux AppImage on this release: latest.json leaves Linux out.");
-            const out = { version: VER, notes: `Jarvis ${VER}`, pub_date: new Date().toISOString(), platforms: {} };
+            const out = { version: VER, notes: `Cosmos ${VER}`, pub_date: new Date().toISOString(), platforms: {} };
             for (const [k, f] of Object.entries(platforms)) out.platforms[k] = { signature: sig(f + ".sig"), url: link(f) };
             fs.writeFileSync("latest.json", JSON.stringify(out, null, 2));
           '
