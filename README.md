@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/art/jarvis-orb.gif" width="180" alt="Cosmos, a glowing orb of light that ripples as it speaks">
+<img src="docs/art/codex-clipboard-f4825c83-f0cb-45a6-83a1-dc1e4d4ab21e.gif" width="180" alt="Cosmos, a glowing black hole with a violet and blue accretion disk">
 
 <h1>Cosmos</h1>
 
@@ -53,12 +53,12 @@ cd cosmo/showcase/tauri
 # how-it-works.md
 
 1. Hold ⌃ + ⌥ and talk
-2. Jarvis reads your notes
+2. Cosmos reads your notes
 3. It answers out loud
 4. It points, draws or clicks
 ```
 
-<p align="center"><img src="docs/art/jarvis-shows-you-how.gif" width="49%" alt="Jarvis rings the button to click"> <img src="docs/art/jarvis-explains.gif" width="49%" alt="Jarvis sketches an answer on screen"></p>
+<p align="center"><img src="docs/art/codex-clipboard-f4825c83-f0cb-45a6-83a1-dc1e4d4ab21e.gif" width="49%" alt="Cosmos, a glowing black hole with a violet and blue accretion disk"> <img src="docs/art/codex-clipboard-f4825c83-f0cb-45a6-83a1-dc1e4d4ab21e.gif" width="49%" alt="Cosmos, a glowing black hole with a violet and blue accretion disk"></p>
 
 ## Second brain
 
