@@ -33,18 +33,18 @@
 }
 
 :root {
-  --bg: #051214;
-  --panel: #071a1c;
-  --ink: #e8fffa;
-  --ink-2: #b4d8d1;
-  --ink-3: #8ab8b0;
-  --accent: #78ffe2;
-  --accent-hi: #a8ffed;
-  --accent-lo: #5ce6c9;
-  --accent-ink: #032722;
-  --line: #1d4a48;
-  --line-hi: #2f7c74;
-  --line-hot: #4fbfa9;
+  --bg: #080b1f;
+  --panel: #10152e;
+  --ink: #f0edff;
+  --ink-2: #c9c4e8;
+  --ink-3: #a09ac8;
+  --accent: #a98bff;
+  --accent-hi: #d3c4ff;
+  --accent-lo: #7d68e8;
+  --accent-ink: #160d35;
+  --line: #34305c;
+  --line-hi: #6558a0;
+  --line-hot: #8d7be0;
   --danger: #ffb4a8;
   --ease: cubic-bezier(.2, .8, .2, 1);
   --display: "Doto", ui-monospace, monospace;
@@ -55,8 +55,8 @@
 html, body { margin: 0; height: 100%; }
 body {
   background:
-    radial-gradient(520px 420px at 150px 330px, rgba(40, 170, 150, 0.16), transparent 70%),
-    radial-gradient(circle at 50% 50%, rgba(80, 210, 190, 0.09) 0.9px, transparent 1.3px) 0 0 / 8px 8px,
+    radial-gradient(520px 420px at 150px 330px, rgba(107, 73, 198, 0.22), transparent 70%),
+    radial-gradient(circle at 50% 50%, rgba(155, 125, 255, 0.12) 0.9px, transparent 1.3px) 0 0 / 8px 8px,
     var(--bg);
   color: var(--ink);
   font: 400 12px/1.55 var(--mono);
