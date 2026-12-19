@@ -1,11 +1,11 @@
 [package]
-name = "jarvis"
+name = "cosmos"
 version = "0.2.12"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Jarvis: an AI desktop companion (based on Roamies)"
-repository = "https://github.com/EricTechPro/jarvis"
-homepage = "https://github.com/EricTechPro/jarvis"
+description = "Cosmos: a cosmic AI desktop companion (based on Jarvis and Roamies)"
+repository = "https://github.com/quiquirito57-del/cosmo"
+homepage = "https://github.com/quiquirito57-del/cosmo"
 
 [build-dependencies]
 tauri-build = { version = "=2.7.6", features = [] }
