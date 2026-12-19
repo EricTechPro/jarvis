@@ -1,5 +1,4 @@
-// JARVIS look for the sidekick: no face and no body, the way the films show Stark's AI. A globe of LED points
-// with a lit heart (the Wave Sphere study), rippled by the voice. The cursor form is a HUD reticle, and the
+// COSMOS look for the sidekick: a tiny black hole surrounded by a luminous accretion disk. The cursor form is a HUD reticle, and the
 // moments the goo blob acts out (heart, bolt, alarm, anger, flame) become HUD read-outs here.
 // Everything else (following, bubbles, tools, sizes) is the same sidekick; 10-dither.js calls into this when
 // the look is 'jarvis'. Pure drawing: it only writes LED cells through the kit it's given.
@@ -9,7 +8,7 @@
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const smooth = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
-  // Points spread evenly over a sphere (golden spiral). Enough to read as a globe at the default size.
+  // Points spread over a sphere (golden spiral), used as the luminous matter around the black hole.
   const sphere = (n) => Array.from({ length: n }, (_, i) => {
     const y = 1 - (2 * (i + 0.5)) / n, r = Math.sqrt(1 - y * y), a = i * 2.39996;
     return [Math.cos(a) * r, y, Math.sin(a) * r];
@@ -55,31 +54,33 @@
       const shake = A === 'upset' && st.actA % 0.9 < 0.32 ? Math.sin(t * 48) * 0.6 : st.feel === 'angry' || st.feel === 'shout' ? Math.sin(t * 48) * 0.35 : 0;
       const breath = 1 + (st.sleepy > 0.5 ? 0.03 : 0.015) * Math.sin(t * 1.4);
       const wavy = mode === 'talk' || mode === 'listen' ? v : A === 'hype' ? 0.7 : 0.12;
+      // A dense, dark event horizon edged by a glowing violet accretion disk.
+      // Keep the sphere points as the disk's orbiting matter; leave its center completely black.
       for (const p of dots) {
-        // Ripples run over the surface: the voice raises them, a sound wave bulging the points outward.
         const band = Math.sin(p[1] * 7 - t * (mode === 'talk' ? 9 : 3)) * 0.5 + Math.sin(Math.atan2(p[2], p[0]) * 5 + t * 4) * 0.5;
-        const r = rad * breath * (1 + wavy * 0.16 * band);
         let x = p[0] * cyw + p[2] * syw, z = -p[0] * syw + p[2] * cyw;
         const y = p[1] * cp - z * sp; z = p[1] * sp + z * cp;
-        const px = cx + x * r * sx + shake, py = cy + y * r * sy;
-        if (z < -0.15) { if (th(Math.floor(px), Math.floor(py)) < 0.5) put(px, py, 1); continue; }
-        // Lit from the top left, brighter toward the viewer and on a ripple crest.
+        const px = cx + x * rad * sx + shake, py = cy + y * rad * sy;
+        const dist = Math.hypot(x, y);
+        if (dist < 0.43) continue; // event horizon
+        const disk = Math.abs(y + 0.12 * x) < 0.26 + wavy * 0.05;
+        const orbit = Math.sin(Math.atan2(y, x) * 3 - t * (mode === 'think' ? 4 : 1.4));
+        if (!disk && dist < 0.68) continue;
         const lam = clamp(-x * 0.45 - y * 0.6 + z * 0.66, 0, 1);
-        const lv = 1 + lam * 1.6 + Math.max(0, band) * wavy * 1.4 + (z > 0.7 ? 0.4 : 0);
-        put(px, py, clamp(Math.round(lv), 1, L - 1));
+        const glow = disk ? 2.2 + Math.max(0, band + orbit * 0.5) * 1.3 + v : 0.5 + lam;
+        put(px, py, clamp(Math.round(glow), 1, L - 1));
       }
-      // The heart: a bright core that swells with the voice; it dims to a dot asleep and closes on a blink.
-      const open = st.open, sleepy = st.sleepy > 0.5;
-      const low = st.feel === 'sad' || st.feel === 'cry' || st.feel === 'tired'; // a sad voice: the heart shrinks
-      const hr = Math.max(1, Math.round(rad * (sleepy ? 0.1 : 0.17 + v * 0.07) * (A === 'hype' ? 1.25 : low ? 0.75 : 1)));
-      const hx = Math.round(cx + st.look[0] * rad * 0.18), hy = Math.round(cy + st.look[1] * rad * 0.14);
-      const hh = Math.max(0, Math.round(hr * (st.wide > 0.5 ? 1.25 : Math.min(1, open))));
-      for (let y = -hr - 1; y <= hr + 1; y++) for (let x = -hr - 1; x <= hr + 1; x++) {
-        const d = Math.hypot(x / (hr + 0.5), y / (hh + 0.5 || 0.5));
-        if (d > 1.35) continue;
-        put(hx + x, hy + y, d < 0.55 ? L : d < 1 ? L - 1 : 2);
+      // A violet photon ring and an opaque center make the singularity read clearly at small sizes.
+      const ringR = rad * (0.48 + 0.015 * Math.sin(t * 2));
+      for (let i = 0; i < 96; i++) {
+        const a = i * TAU / 96 + t * (mode === 'think' ? 1.8 : 0.32);
+        const pulse = (mode === 'talk' || mode === 'listen') ? v * 0.08 : 0;
+        put(cx + Math.cos(a) * ringR * (1 + pulse), cy + Math.sin(a) * ringR * 0.56, (i % 5 === 0) ? L - 1 : 2);
       }
-      if (hh === 0) for (let x = -hr; x <= hr; x++) put(hx + x, hy, L);
+      const holeR = Math.max(2, Math.round(rad * 0.34));
+      for (let y = -holeR; y <= holeR; y++) for (let x = -holeR; x <= holeR; x++) {
+        if (x * x + y * y <= holeR * holeR) put(cx + x, cy + y, 0);
+      }
       // Thinking: a short arc of light sweeping round the globe, like the HUD scanning.
       if (mode === 'think') for (let i = 0; i < 10; i++) {
         const a = t * 3.2 - i * 0.07;
