@@ -54,11 +54,12 @@ pub struct Sink {
     channels: usize,
     mono: Vec<f32>,
     out: Vec<f32>,
+    live: Arc<AtomicBool>,
 }
 
 impl Sink {
-    pub fn new(buf: Arc<Mutex<Vec<f32>>>, tx: Sender<Ev>) -> Self {
-        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new() }
+    pub fn new(buf: Arc<Mutex<Vec<f32>>>, tx: Sender<Ev>, live: Arc<AtomicBool>) -> Self {
+        Sink { buf, tx, resampler: None, channels: 1, mono: Vec::new(), out: Vec::new(), live }
     }
 
     fn start(&mut self, rate: u32, channels: usize) {
@@ -81,7 +82,16 @@ impl Sink {
         if let Some(r) = self.resampler.as_mut() {
             r.push(&self.mono, &mut self.out);
         }
-        self.buf.lock().unwrap().extend_from_slice(&self.out);
+        if self.live.load(Ordering::Relaxed) {
+            let mut pcm = Vec::with_capacity(self.out.len() * 2);
+            for sample in &self.out {
+                let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                pcm.extend_from_slice(&value.to_le_bytes());
+            }
+            if !pcm.is_empty() { let _ = self.tx.send(Ev::Pcm(pcm)); }
+        } else {
+            self.buf.lock().unwrap().extend_from_slice(&self.out);
+        }
         let _ = self.tx.send(Ev::Level(level));
     }
 }
