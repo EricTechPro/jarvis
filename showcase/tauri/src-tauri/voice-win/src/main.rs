@@ -3,7 +3,8 @@
 // permission), records the default microphone and
 // transcribes on this PC with NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX via parakeet-rs). Parakeet isn't a
 // streaming model, so live text comes from re-reading the take about once a second.
-// Hold the chord = push-to-talk (release sends). Quick tap = hands-free (ends on a pause or another tap).
+// Classic: hold the chord = push-to-talk (release sends); quick tap = hands-free. Live: a tap opens or closes the
+// Gemini call, whose 16 kHz mic stream is forwarded as PCM without loading the speech model.
 // While the chord is held, moving the cursor round something circles it (ink.rs); the circled area goes out with
 // what was said, as on macOS (Windows only). On Wayland no app can watch the keyboard, so there {"cmd":"toggle"}
 // (sent for `jarvis --talk`, which people bind to a key) starts a take, and sends it when it comes again or on a
@@ -55,6 +56,7 @@ pub enum Ev {
     StdinClosed,
     Level(f64),
     AudioFailed(MicError),
+    Pcm(Vec<u8>),
     Text { take: u64, text: String, last: bool, wake: bool },
     EngineFailed(String),
 }
@@ -233,6 +235,8 @@ struct Voice {
     test_audio: Option<PathBuf>,
     ink: ink::Ink,
     // Wake word: on in settings; held off while Jarvis answers and speaks; resting just after a take.
+    live_mode: bool,
+    live_capture: Arc<std::sync::atomic::AtomicBool>,
     wake_on: bool,
     wake_hold: bool,
     wake: wake::WakeWord,
@@ -296,6 +300,8 @@ impl Voice {
             wake_reading: false,
             woke: false,
             wake_words: 0,
+            live_mode: false,
+            live_capture: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tx,
             t0: Instant::now(),
         }
@@ -378,6 +384,11 @@ impl Voice {
                     log("not a talk: the chord was part of a shortcut");
                     self.cancel();
                     self.blocked = true;
+                } else if self.live_mode {
+                    if released {
+                        self.phase = Phase::Idle;
+                        emit(json!({ "type": "live_toggle" }));
+                    }
                 } else if released {
                     self.phase = Phase::HandsFree;
                     self.show_listening("handsfree", now);
@@ -437,7 +448,7 @@ impl Voice {
         self.read_len = 0;
         self.heard_len = 0;
         // Start the mic now so the first word isn't lost (a shortcut cancels it a moment later).
-        if self.engine.is_some() && keys::mic_allowed() {
+        if !self.live_mode && self.engine.is_some() && keys::mic_allowed() {
             self.start_audio();
         }
     }
@@ -471,7 +482,7 @@ impl Voice {
     fn open_audio(&mut self) -> Result<(), MicError> {
         self.buf.lock().unwrap().clear();
         self.floor = NoiseFloor::default();
-        let sink = Sink::new(self.buf.clone(), self.tx.clone());
+        let sink = Sink::new(self.buf.clone(), self.tx.clone(), self.live_capture.clone());
         let started = match &self.test_audio {
             Some(p) => audio::play_file(p, sink).map_err(|e| MicError::new("failed", e)),
             None => audio::open_mic(sink),
@@ -490,6 +501,40 @@ impl Voice {
 
     fn stop_audio(&mut self) {
         self.source = None;
+    }
+
+    fn set_live_mode(&mut self, on: bool) {
+        if self.live_mode == on { return; }
+        self.live_mode = on;
+        if on {
+            self.stop_wake();
+            if self.phase != Phase::Idle { self.cancel(); }
+        } else {
+            self.set_live_capture(false);
+        }
+        log(if on { "Live mode on" } else { "Live mode off" });
+    }
+
+    fn set_live_capture(&mut self, on: bool) {
+        if on && !self.live_mode { return; }
+        if on == self.live_capture.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        if !on {
+            self.live_capture.store(false, std::sync::atomic::Ordering::Relaxed);
+            self.stop_audio();
+            return;
+        }
+        self.stop_audio();
+        self.buf.lock().unwrap().clear();
+        match audio::open_mic(Sink::new(self.buf.clone(), self.tx.clone(), self.live_capture.clone())) {
+            Ok(source) => {
+                self.live_capture.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.source = Some(source);
+            }
+            Err(e) => {
+                emit(mic_error(&e));
+                self.live_capture.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 
     // While listening: re-read the whole take now and then, for live text and pause detection.
@@ -698,7 +743,7 @@ impl Voice {
 
     // Never asks for anything: wake listening starts only once the model is there and the mic is allowed.
     fn wake_allowed(&mut self, now: f64) -> bool {
-        if !self.wake_on || self.wake_hold || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
+        if self.live_mode || !self.wake_on || self.wake_hold || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
             return false;
         }
         if !keys::mic_allowed() {
@@ -834,6 +879,8 @@ impl Voice {
                     self.stop_wake(); // wake listening starts again on the new mic
                 }
                 Some("wake") => self.set_wake(msg.get("on").and_then(Value::as_bool) == Some(true)),
+                Some("live_mode") => self.set_live_mode(msg.get("on").and_then(Value::as_bool) == Some(true)),
+                Some("live_capture") => self.set_live_capture(msg.get("on").and_then(Value::as_bool) == Some(true)),
                 Some("wake_name") => {
                     let ok = self.wake.set_name(msg.get("word").and_then(Value::as_str));
                     log(if !ok { "wake name refused" } else if self.wake.custom().is_some() { "wake name: custom" } else { "wake name: Jarvis" });
@@ -849,6 +896,9 @@ impl Voice {
             },
             Ev::StdinClosed => return true,
             Ev::Level(v) => self.on_level(v),
+            Ev::Pcm(bytes) => {
+                emit(json!({ "type": "pcm", "data": base64(&bytes) }));
+            }
             Ev::AudioFailed(e) => {
                 log(&format!("audio stream: {} ({})", e.detail, e.reason));
                 if self.phase == Phase::Wake {
@@ -859,6 +909,9 @@ impl Voice {
                 } else if matches!(self.phase, Phase::Armed | Phase::Holding | Phase::HandsFree) {
                     emit(mic_error(&e));
                     self.cancel();
+                } else if self.live_capture.load(std::sync::atomic::Ordering::Relaxed) {
+                    emit(mic_error(&e));
+                    self.set_live_capture(false);
                 }
             }
             Ev::Text { take, text, wake: true, .. } => self.on_wake_text(take, text),
@@ -870,6 +923,22 @@ impl Voice {
         }
         false
     }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0] as u32;
+        let b = chunk.get(1).copied().unwrap_or(0) as u32;
+        let c = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (a << 16) | (b << 8) | c;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
 }
 
 fn arg(args: &[String], name: &str) -> Option<String> {
