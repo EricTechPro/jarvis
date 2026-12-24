@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { ClaudeCodeAgent } from './claudecode.mjs';
 import { CodexAgent } from './codex.mjs';
+import { VertexAgent } from './vertex.mjs';
 import { agentEvents } from './agentstream.mjs';
 import { createTools } from './tools.mjs';
 import { guardTools } from './loopguard.mjs';
@@ -118,6 +119,7 @@ async function run({ agent: a, model: md, content }) {
   // allowed (checked again for every turn, so turning actions off mid-run reaches the next one); researchers and
   // operators stay read-only.
   else if (route === 'codex') agent = new CodexAgent({ ...common, codex: md.codex, cwd: a.dir, write: () => allow && (a.type === 'maker' || a.type === 'organizer') });
+  else if (md.route === 'vertex') agent = new VertexAgent({ ...common, ...(md.vertex ?? {}) });
   else {
     agent = new Agent({
       ...common, provider: md.provider, maxTurnExtensions: 0, baseUrl: md.baseUrl, transportSessionId: a.id ? `jarvis-agent-${a.id}` : undefined,

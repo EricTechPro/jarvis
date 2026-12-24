@@ -11,6 +11,7 @@ const KEYS = [
   [/\bxai-[A-Za-z0-9_-]{16,}/g, '<key>'],
   [/\bAIza[0-9A-Za-z_-]{30,}/g, '<key>'],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '<key>'],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '<private-key>'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '<token>'],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 <token>'],
   [/([?&](?:key|token|access_token|refresh_token|api_key|apikey|code|sig|signature)=)[^&\s"']+/gi, '$1<redacted>'],

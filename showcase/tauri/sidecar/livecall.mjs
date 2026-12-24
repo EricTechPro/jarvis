@@ -11,6 +11,9 @@ import { toolLog } from './safety.mjs';
 
 const ERRORS = {
   key: 'Live mode needs a Gemini key. Add one on the Speaking page in Settings, or switch to Classic.',
+  vertex_config: 'Vertex AI Live is not configured. Set vertexProject and vertexLocation in settings.json (or GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION), or switch to Classic.',
+  vertex_auth: 'Vertex AI Live authentication failed. Check Application Default Credentials (gcloud auth application-default login) and project access, or switch to Classic.',
+  live_backend: 'Invalid liveBackend setting. Use "aistudio" or "vertex" in settings.json, or switch to Classic.',
   quota: 'Gemini Live is out of quota for now. Switch to Classic to keep talking?',
   network: "I couldn't reach Gemini Live. Check the internet, or switch to Classic.",
   dropped: 'The Live call dropped. Switch to Classic to keep talking?',
@@ -216,7 +219,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       try { b = await makeBrain((e) => onEvent(me, e)); } catch (err) {
         if (me !== call) return;
         dropOpening();
-        return fail('network', err?.message);
+        return fail(err?.reason ?? 'network', err?.message);
       }
       if (me !== call) return b.stop(); // hung up (a mode switch, sleep) while it was being made
       opening = false;

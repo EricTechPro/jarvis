@@ -14,21 +14,35 @@
 //   {type:'toolCancel', ids}       Gemini dropped those calls (you cut in): abort them
 //   {type:'error', reason, message}  reason: key | quota | network | dropped; the call is over
 import { DEFAULT_LIVE_MODEL } from './voicemode.mjs';
+import { redactVertexMessage, resolveVertexConfig, sanitizeVertexError } from './vertex.mjs';
 
 export const LIVE_IN_RATE = 16000;
 export const LIVE_OUT_RATE = 24000;
 const RETRIES = 3; // reconnects in a row with nothing heard back before giving up
 
-// The real socket, loaded only when a call is made.
+// The real socket, loaded only when a call is made (Google AI Studio API key).
 export const geminiConnect = (key, load = () => import('@google/genai')) => async (params) => {
   const { GoogleGenAI } = await load();
   // v1alpha on purpose: @google/genai 3.0.0 defaults to v1, which has no Live endpoint (websocket handshake 404s).
   return new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1alpha' } }).live.connect(params);
 };
 
-export function reasonFor(text) {
+// Vertex AI Live socket via Application Default Credentials (no API key; SDK defaults to v1beta1 for Vertex).
+export const vertexConnect = (opts = {}, load = () => import('@google/genai')) => async (params) => {
+  const cfg = resolveVertexConfig(opts);
+  if (!cfg.ok) throw Object.assign(new Error(cfg.message), { code: `vertex_${cfg.reason}`, reason: cfg.reason });
+  const { GoogleGenAI } = await load();
+  return new GoogleGenAI({
+    vertexai: true,
+    project: cfg.project,
+    location: cfg.location,
+    ...(opts.googleAuthOptions ? { googleAuthOptions: opts.googleAuthOptions } : {}),
+  }).live.connect(params);
+};
+
+export function reasonFor(text, { vertex = false } = {}) {
   const s = String(text ?? '');
-  if (/api[ _-]?key|permission[ _-]?denied|unauthori[sz]ed|response: 40[13]\b/i.test(s)) return 'key';
+  if (/api[ _-]?key|permission[ _-]?denied|unauthori[sz]ed|unauthenticated|application default credentials|could not load the default credentials|response: 40[13]\b/i.test(s)) return vertex ? 'vertex_auth' : 'key';
   if (/quota|resource[ _-]?exhausted|rate[ -]?limit/i.test(s)) return 'quota';
   return null;
 }
@@ -39,9 +53,10 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
 
 /**
  * key, systemInstruction and tools may be values or functions (read again on every connect, so a reconnect gets
- * fresh context). connect defaults to the real Gemini socket for the key.
+ * fresh context). Pass `vertex` ({ project, location, googleAuthOptions }, or a function returning it) to connect
+ * to Google Cloud Vertex AI via ADC instead of an AI Studio API key; there is no silent fallback between them.
  */
-export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect }) {
+export function createLive({ emit, key, vertex, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect }) {
   let session = null, gen = 0, handle = null, stopped = true, tries = 0;
   let turn = 0, audioOut = false, heard = '', said = '';
   let userTurn = true; // the next words heard start a new turn of theirs
@@ -115,9 +130,11 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
   }
 
   function onClose(e) {
-    const why = reasonFor(e?.reason);
-    if (why) return fail(why, e.reason);
-    if (!handle) return fail('dropped', e?.reason || `The Live call closed (code ${e?.code ?? '?'})`);
+    const isVertex = !!val(vertex);
+    const cleanReason = e?.reason ? redactVertexMessage(e.reason) : '';
+    const why = reasonFor(cleanReason, { vertex: isVertex });
+    if (why) return fail(why, cleanReason);
+    if (!handle) return fail('dropped', cleanReason || `The Live call closed (code ${e?.code ?? '?'})`);
     open(true);
   }
 
@@ -129,10 +146,19 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     session = null;
     try { old?.close(); } catch {}
     if (!resuming) setState('connecting');
-    const k = val(key);
-    if (!k) return fail('key', 'No Gemini key: add one on the keys card');
+    const vOpt = val(vertex);
+    let dial;
+    if (vOpt) {
+      const cfg = resolveVertexConfig(vOpt);
+      if (!cfg.ok) return fail('vertex_config', cfg.message);
+      dial = connect ?? vertexConnect(vOpt);
+    } else {
+      const k = val(key);
+      if (!k) return fail('key', 'No Gemini key: add one on the keys card');
+      dial = connect ?? geminiConnect(k);
+    }
     try {
-      const s = await (connect ?? geminiConnect(k))({
+      const s = await dial({
         model,
         config: config(),
         callbacks: {
@@ -146,7 +172,9 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
       setState('listening');
     } catch (err) {
       if (g !== gen || stopped) return;
-      fail(reasonFor(err?.message) ?? 'network', err?.message);
+      const safe = vOpt ? sanitizeVertexError(err) : err;
+      const safeMsg = redactVertexMessage(safe?.message ?? safe);
+      fail(reasonFor(safeMsg, { vertex: !!vOpt }) ?? 'network', safeMsg);
     }
   }
 
