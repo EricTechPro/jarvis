@@ -549,4 +549,68 @@ const collect = async (stream) => {
   assert.match(side, /micSettingsUrl\(process\.platform\)/);
 }
 
+// ---------- 10. Stage D2: Classic/Live audio guards, CLI Live, error wording & 1008 classification ----------
+{
+  // Vertex config, model/region, and platform-neutral mic permission error texts.
+  const vcfg = liveErrorText('vertex_config');
+  assert.match(vcfg, /vertexLiveLocation/);
+  assert.match(vcfg, /GOOGLE_CLOUD_LIVE_LOCATION/);
+  assert.doesNotMatch(vcfg, /\bvertexLocation\b/);
+  assert.doesNotMatch(vcfg, /\bGOOGLE_CLOUD_LOCATION\b/);
+
+  const vmodel = liveErrorText('vertex_model');
+  assert.match(vmodel, /liveModel/);
+  assert.match(vmodel, /vertexLiveLocation/);
+  assert.match(vmodel, /GOOGLE_CLOUD_LIVE_LOCATION/);
+
+  const micPerm = liveErrorText('mic_permission');
+  assert.doesNotMatch(micPerm, /macOS/i);
+  assert.match(micPerm, /Privacy settings/);
+
+  // Vertex WS close code 1008 publisher-model error classifies as vertex_model (auth, quota & AI Studio unchanged).
+  const modelClose = 'Publisher model projects/example-project/locations/global/publishers/google/models/gemini-3.8-live was not found or your project does not have access to it.';
+  assert.equal(reasonFor(modelClose, { vertex: true, code: 1008 }), 'vertex_model');
+  assert.equal(reasonFor('your project does not have access to this model', { vertex: true, code: 1008 }), 'vertex_model');
+  assert.equal(reasonFor('PERMISSION_DENIED: your project does not have access', { vertex: true, code: 1008 }), 'vertex_auth');
+  assert.equal(reasonFor('RESOURCE_EXHAUSTED: quota exceeded', { vertex: true, code: 1008 }), 'quota');
+  assert.equal(reasonFor('Policy violation: bad input', { vertex: true, code: 1008 }), null);
+  assert.equal(reasonFor('your project does not have access', { vertex: false, code: 1008 }), null);
+  assert.equal(reasonFor('does not have access', { vertex: true, code: 1011 }), null);
+  assert.equal(reasonFor('UNAUTHENTICATED: bad creds', { vertex: true, code: 1008 }), 'vertex_auth');
+  assert.equal(reasonFor('API key not valid.', { vertex: false, code: 1007 }), 'key');
+  assert.equal(reasonFor('Internal error', { vertex: true, code: 1011 }), null);
+
+  // Full createLive close handling emits reason 'vertex_model' on 1008 publisher-model close.
+  const out = [];
+  let dropFn;
+  const live = createLive({
+    vertex: { project: 'example-project', location: 'global' },
+    connect: async (params) => {
+      dropFn = (code, reason) => params.callbacks.onclose({ code, reason });
+      return { sendRealtimeInput() {}, sendToolResponse() {}, close() {} };
+    },
+    emit: (e) => out.push(e),
+    model: 'gemini-3.8-live',
+  });
+  await live.start();
+  dropFn(1008, modelClose);
+  await tick();
+  const err = out.find((e) => e.type === 'error');
+  assert.equal(err?.reason, 'vertex_model');
+
+  // Sidekick wiring: Classic TTS never starts or stops over an open Live call; CLI --talk works in Live without Parakeet.
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /const voice = liveCall\.open \? null : \(VOICE_ON\(\) \? speech\.start\(\) : \(speech\.stop\(\), null\)\);/);
+  assert.match(side, /function speakLine\(text, mood = 'happy'\) \{\r?\n  say\(text, mood\);\r?\n  const v = config\.replies === 'voice' && !liveCall\.open \? speech\.start\(\) : null;/);
+  assert.match(side, /async function playTour\(\) \{[^]*?VOICE_ON\(\) && !liveCall\.open \? speech\.start\(\) : null;/);
+  assert.match(side, /async function playShowcase\(\) \{[^]*?VOICE_ON\(\) && !liveCall\.open \? speech\.start\(\) : null;/);
+  assert.match(side, /if \(changed && VOICE_ON\(\) && !busy && !liveCall\.open\)/);
+  assert.match(side, /if \(mode === 'text'\) \{ if \(!liveCall\.open\) speech\.stop\(\); speech\.stopWarm\?\.\(\); \}/);
+  assert.match(side, /if \(VOICE_ON\(\) && !liveCall\.open\) speech\.prewarm\(\);/);
+  assert.match(side, /if \(action !== 'talk' \|\| !VOICE_OK\) return;\r?\n  if \(liveTalk\(\)\) \{ send\(\{ type: 'talk_toggle' \}\); return; \}/);
+  assert.match(side, /let liveCallOpen = \(\) => false;/);
+  assert.match(side, /isLive: \(\) => liveCallOpen\(\),/);
+  assert.match(side, /liveCallOpen = \(\) => liveCall\.open;/);
+}
+
 console.log('vertex tests: passed');

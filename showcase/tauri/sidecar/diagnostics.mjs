@@ -19,6 +19,8 @@ const KEYS = [
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>'],
 ];
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// GCP Vertex AI resource paths in raw logs/errors (e.g. "projects/<id>/locations/global/...").
+const GCP_PROJECT_RE = /\b(projects\/)[a-z][a-z0-9-]{4,29}(?=\/locations\/)/gi;
 
 /** Scrubs secrets and personal details from text: keys and tokens, emails, the home folder (as ~) and the user name. */
 export function redact(text, { home = os.homedir(), user = safeUser() } = {}) {
@@ -28,6 +30,7 @@ export function redact(text, { home = os.homedir(), user = safeUser() } = {}) {
     for (const h of new Set([home, home.replace(/\\/g, '/'), home.replace(/\\/g, '\\\\')])) s = s.replace(new RegExp(escapeRe(h), 'gi'), '~');
   }
   for (const [re, to] of KEYS) s = s.replace(re, to);
+  s = s.replace(GCP_PROJECT_RE, '$1<project>');
   if (user && user.length > 2) s = s.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRe(user)}(?![A-Za-z0-9])`, 'gi'), '<user>');
   return s;
 }
@@ -43,7 +46,7 @@ function safeUser() {
 export function scrubConfig(value, key = '') {
   if (Array.isArray(value)) return value.map((v) => scrubConfig(v, key));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubConfig(v, k)]));
-  if (typeof value === 'string' && /key|token|secret|password|auth|cookie|name$|email/i.test(key) && !/^keys?$/i.test(key)) return value ? '<redacted>' : '';
+  if (typeof value === 'string' && /key|token|secret|password|auth|cookie|name$|email|^vertexproject$/i.test(key) && !/^keys?$/i.test(key)) return value ? '<redacted>' : '';
   return value;
 }
 

@@ -565,8 +565,10 @@
       const a = getAgent();
       if (m.show || !a.visible) { if (a.show({ summoned: true })) a.act('wave'); }
       else {
-        // Sent away mid-answer: it stops talking too, like Esc (#108).
-        if (responding || Jarvis.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'hide' }); Jarvis.voiceOut?.stop(); }
+        // Sent away mid-answer: it stops talking too, like Esc (#108). During a Live call, hang up cleanly instead of
+        // muting playback while leaving the microphone open.
+        if (liveOn) send({ type: 'live_hangup', via: 'hide' });
+        else if (responding || Jarvis.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'hide' }); Jarvis.voiceOut?.stop(); }
         a.hide();
       }
       return;

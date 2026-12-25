@@ -381,7 +381,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(swift, /func setLiveCapture[^]{0,200}if phase == \.wake \{ stopWake\(\) \}/, "the call's mic takes over from wake listening");
   const voiceRs = fs.readFileSync(new URL('../../src-tauri/src/voice.rs', import.meta.url), 'utf8');
   assert.match(voiceRs, /Some\("live_wake"\) => Some\(json!\(\{ "type": "live_wake" \}\)\)/, 'Rust passes live_wake on to the sidecar');
-  assert.match(src, /m\.type === 'live_hangup'\) \{ if \(!liveCall\.hangUp\(m\.via === 'esc' \? 'esc' : 'tap'\)\) ui\(\{ kind: 'live', state: 'closed' \}\); \}/,
+  assert.match(src, /m\.type === 'live_hangup'\) \{ if \(!liveCall\.hangUp\(m\.via === 'esc' \? 'esc' : m\.via === 'hide' \? 'hide' : 'tap'\)\) ui\(\{ kind: 'live', state: 'closed' \}\); \}/,
     "the overlay's Esc hangs up through the same path, and with no call left (a respawned sidecar) it still tells the overlay the call is closed so Esc is let go");
   // Live mode starts the helper even with Classic talking off (macOS and Windows: helpers with a Live mic).
   assert.match(src, /const liveTalk = \(\) => canLiveTalk\(process\.platform, voiceModeOf\(config\)\);/);

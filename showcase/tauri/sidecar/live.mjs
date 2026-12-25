@@ -40,10 +40,11 @@ export const vertexConnect = (opts = {}, load = () => import('@google/genai')) =
   }).live.connect(params);
 };
 
-export function reasonFor(text, { vertex = false } = {}) {
+export function reasonFor(text, { vertex = false, code = null } = {}) {
   const s = String(text ?? '');
   if (/api[ _-]?key|permission[ _-]?denied|unauthori[sz]ed|unauthenticated|application default credentials|could not load the default credentials|response: 40[13]\b/i.test(s)) return vertex ? 'vertex_auth' : 'key';
   if (/quota|resource[ _-]?exhausted|rate[ -]?limit/i.test(s)) return 'quota';
+  if (vertex && (code === 1008 || /publisher model|model.{0,40}not found|not supported.*location/i.test(s)) && /not found|lacks access|does not have access|not supported|publisher model/i.test(s)) return 'vertex_model';
   return null;
 }
 
@@ -132,7 +133,7 @@ export function createLive({ emit, key, vertex, model = DEFAULT_LIVE_MODEL, voic
   function onClose(e) {
     const isVertex = !!val(vertex);
     const cleanReason = e?.reason ? redactVertexMessage(e.reason) : '';
-    const why = reasonFor(cleanReason, { vertex: isVertex });
+    const why = reasonFor(cleanReason, { vertex: isVertex, code: e?.code });
     if (why) return fail(why, cleanReason);
     if (!handle) return fail('dropped', cleanReason || `The Live call closed (code ${e?.code ?? '?'})`);
     open(true);
@@ -174,7 +175,7 @@ export function createLive({ emit, key, vertex, model = DEFAULT_LIVE_MODEL, voic
       if (g !== gen || stopped) return;
       const safe = vOpt ? sanitizeVertexError(err) : err;
       const safeMsg = redactVertexMessage(safe?.message ?? safe);
-      fail(reasonFor(safeMsg, { vertex: !!vOpt }) ?? 'network', safeMsg);
+      fail(reasonFor(safeMsg, { vertex: !!vOpt, code: err?.code }) ?? 'network', safeMsg);
     }
   }
 
