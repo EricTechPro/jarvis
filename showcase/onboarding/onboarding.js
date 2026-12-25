@@ -366,12 +366,17 @@
   const ai = {
     busy: null, loginId: null, status: '', timer: null, mode: 'signin', key: null, keyBusy: null,
     version: null, // 'classic' | 'live' once picked here; until then the saved voice mode
+    backend: null, // 'aistudio' | 'vertex' once picked here; until then the saved liveBackend
+    vertexNote: null, vertexSaving: false, vertexAdvance: false,
     ver: () => ai.version ?? (state?.voiceMode === 'live' ? 'live' : 'classic'),
-    // Live speaks with the Gemini key: its own voice key or the AI's Gemini key, either counts.
+    liveBackend: () => ai.backend ?? (state?.liveBackend === 'vertex' ? 'vertex' : 'aistudio'),
+    // Live speaks with the Gemini key (AI Studio), or Vertex AI ADC (never blocks other supported ADC environments).
     geminiOn: () => !!state?.geminiKey || !!(state?.apikey ?? []).find((p) => p.id === 'gemini')?.connected,
-    ready: () => (ai.ver() === 'live' ? ai.geminiOn() : !!state?.connected),
+    vertexOn: () => Boolean(state?.vertexProject || state?.vertexStatus?.projectFromEnv || state?.vertexStatus?.adcDetected),
+    ready: () => (ai.ver() === 'live' ? (ai.liveBackend() === 'vertex' ? true : ai.geminiOn()) : !!state?.connected),
     render() {
       const live = ai.ver() === 'live';
+      const vertex = live && ai.liveBackend() === 'vertex';
       if (live) ai.key = 'gemini';
       const kept = $('ai-version').contains(document.activeElement); // a re-render keeps keyboard focus on the pick
       $('ai-version').replaceChildren(...[['classic', 'Classic', 'Type or talk, any AI you have'], ['live', 'Live', 'Talk out loud in real time, uses Gemini']].map(([id, name, sub]) => {
@@ -383,12 +388,38 @@
         return b;
       }));
       if (kept) $('ai-version').querySelector('[aria-checked="true"]')?.focus();
-      $('ai-lead').textContent = live ? (ai.geminiOn() ? "Live talks through Gemini. Your Gemini key is connected, you're set." : 'Live talks through Gemini. Paste a Gemini API key, it is free to get.')
+      $('live-backend').hidden = !live;
+      if (live) {
+        $('live-backend').replaceChildren(...[['aistudio', 'Google AI Studio', 'Gemini API key'], ['vertex', 'Google Cloud Vertex AI', 'Application Default Credentials']].map(([id, name, sub]) => {
+          const checked = ai.liveBackend() === id;
+          const b = el('button', { className: 'px prov', type: 'button', role: 'radio', tabIndex: checked ? 0 : -1 },
+            el('span', { textContent: name }), led(checked ? 'on' : ''), el('small', { textContent: sub }));
+          b.setAttribute('aria-checked', String(checked));
+          b.onclick = () => ai.pickBackend(id);
+          return b;
+        }));
+      }
+      $('ai-lead').textContent = vertex
+        ? 'Live talks through Google Cloud Vertex AI using Application Default Credentials (ADC).'
+        : live ? (ai.geminiOn() ? "Live talks through Gemini. Your Gemini key is connected, you're set." : 'Live talks through Gemini. Paste a Gemini API key, it is free to get.')
         : ai.mode === 'key' ? 'Pick where your key is from, then paste it.' : "Sign in with an AI account you have. Using GG Coder? You're already in.";
       $('providers').hidden = live || ai.mode !== 'signin';
       $('key-providers').hidden = live || ai.mode !== 'key';
       $('key-toggle').hidden = live;
       $('key-toggle').textContent = ai.mode === 'key' ? 'Sign in instead' : 'Use an API key instead';
+      $('vertex-form').hidden = !vertex;
+      if (vertex) {
+        const vs = state?.vertexStatus ?? { adcDetected: false, projectFromEnv: false };
+        if (document.activeElement !== $('vx-project')) $('vx-project').value = state?.vertexProject ?? '';
+        if (document.activeElement !== $('vx-live-loc')) $('vx-live-loc').value = state?.vertexLiveLocation || 'asia-south1';
+        if (document.activeElement !== $('vx-text-loc')) $('vx-text-loc').value = state?.vertexLocation || 'global';
+        const hasProj = Boolean(String(state?.vertexProject ?? '').trim()) || !!vs.projectFromEnv;
+        $('vx-status').textContent = ai.vertexNote ?? (!vs.adcDetected
+          ? 'No local ADC file detected. For local setup run: gcloud auth application-default login. Other supported ADC environments still work.'
+          : !hasProj
+            ? 'ADC detected. Enter a Google Cloud project ID or set GOOGLE_CLOUD_PROJECT.'
+            : 'Ready (using Application Default Credentials). Never paste a service-account JSON key.');
+      }
       const gem = (state?.apikey ?? []).find((p) => p.id === 'gemini');
       $('providers').replaceChildren(...(state?.oauth ?? []).map((p) => {
         const busy = ai.busy === p.id;
@@ -410,8 +441,8 @@
         return b;
       }));
       const k = (state?.apikey ?? []).find((p) => p.id === ai.key);
-      // The key field: Live's Gemini key, the Gemini card's, or the one picked under Use an API key instead.
-      $('key-form').hidden = !k || !(live || ai.mode === 'key' || ai.key === 'gemini');
+      // The key field: Live's AI Studio Gemini key, the Gemini card's, or the one picked under Use an API key instead.
+      $('key-form').hidden = vertex || !k || !(live || ai.mode === 'key' || ai.key === 'gemini');
       if (k) {
         const on = k.connected || (k.id === 'gemini' && ai.geminiOn());
         $('key-label').textContent = on ? `${k.name} is connected. Paste a new key to replace it` : `Paste your ${k.name} API key`;
@@ -441,10 +472,64 @@
     pickVersion(id) {
       if (ai.version === id) return;
       ai.version = id; ai.mode = 'signin'; ai.key = id === 'live' ? 'gemini' : null;
+      ai.vertexNote = null; ai.vertexAdvance = false;
       $('login-error').hidden = true;
       send({ type: 'ob_voicemode', mode: id });
       quip(id === 'live' ? 'Ooh, real-time talk!' : 'Classic it is', 2.4);
       ai.render();
+    },
+    pickBackend(id) {
+      if (ai.liveBackend() === id) return;
+      ai.backend = id;
+      ai.vertexNote = null; ai.vertexAdvance = false;
+      $('login-error').hidden = true;
+      send({ type: 'ob_livebackend', backend: id });
+      ai.render();
+    },
+    vertexDraft() {
+      return {
+        project: $('vx-project').value.trim(),
+        liveLocation: $('vx-live-loc').value.trim() || 'asia-south1',
+        location: $('vx-text-loc').value.trim() || 'global',
+      };
+    },
+    vertexDirty() {
+      if (!state || ai.ver() !== 'live' || ai.liveBackend() !== 'vertex') return false;
+      const d = ai.vertexDraft();
+      return d.project !== String(state.vertexProject ?? '').trim()
+        || d.liveLocation !== (state.vertexLiveLocation || 'asia-south1')
+        || d.location !== (state.vertexLocation || 'global');
+    },
+    saveVertex(advance = false) {
+      if (ai.vertexSaving) return;
+      const d = ai.vertexDraft();
+      ai.vertexSaving = true;
+      ai.vertexAdvance = advance;
+      $('login-error').hidden = true;
+      $('vx-save').disabled = true;
+      send({ type: 'ob_vertex', ...d });
+    },
+    onVertex(msg) {
+      ai.vertexSaving = false;
+      $('vx-save').disabled = false;
+      const advance = ai.vertexAdvance;
+      ai.vertexAdvance = false;
+      if (msg.ok) {
+        $('login-error').hidden = true;
+        ai.vertexNote = msg.message || 'Vertex AI Live settings saved.';
+        $('vx-status').textContent = ai.vertexNote;
+        if (advance && at('ai')) forward();
+      } else {
+        ai.vertexNote = null;
+        $('login-error').textContent = msg.error || 'Could not save Vertex settings.';
+        $('login-error').hidden = false;
+      }
+    },
+    next() {
+      if (ai.ver() !== 'live' || ai.liveBackend() !== 'vertex') return false;
+      if (ai.vertexSaving) return true;
+      if (ai.vertexDirty()) { ai.saveVertex(true); return true; }
+      return false;
     },
     // What the waiting card says: Claude's download progress, else how to get out of it.
     waitText() {
@@ -533,6 +618,13 @@
     poseFn = POSE.think();
     send({ type: 'ob_apikey', provider: ai.key, key });
     $('key-input').value = '';
+  });
+  for (const id of ['vx-project', 'vx-live-loc', 'vx-text-loc']) {
+    $(id).addEventListener('input', () => { ai.vertexNote = null; });
+  }
+  $('vertex-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    ai.saveVertex(false);
   });
 
   // ---------------------------------------------------------------- step 3: how replies come
@@ -1330,7 +1422,7 @@
     { name: 'perms', enter: 'materialize', next: 'Continue', onEnter: perms.enter, onLeave: perms.leave, ready: () => perms.done(), get skip() { return !isMac(); } },
     // Why the model matters (Jarvis isn't a chatbot): read before picking one.
     { name: 'brain', enter: 'drop', next: 'Got it', onEnter: () => setTimeout(() => { if (at('brain')) quip('I need a good brain!'); }, 650) },
-    { name: 'ai', enter: 'crt', next: 'Continue', onEnter: ai.enter, onLeave: ai.leave, ready: () => ai.ready(), skip: true },
+    { name: 'ai', enter: 'crt', next: 'Continue', onEnter: ai.enter, onLeave: ai.leave, ready: () => ai.ready(), onNext: () => ai.next(), skip: true },
     { name: 'voice', enter: 'materialize', next: 'Continue', onEnter: replies.enter, onLeave: replies.leave, ready: () => replies.ready(), skip: true },
     { name: 'demo', enter: 'crt', next: 'Continue', onEnter: demo.enter, onLeave: demo.leave },
     { name: 'keys', enter: 'materialize', next: 'Continue', onEnter: keys.enter, onLeave: keys.leave },
@@ -1423,6 +1515,7 @@
         break;
       }
       case 'login': ai.onLogin(msg); break;
+      case 'vertex': ai.onVertex(msg); break;
       case 'brain': brain.on(msg); break;
       case 'fish': replies.onFish(msg); break;
       case 'ask':
@@ -1477,6 +1570,11 @@
       bind: q.get('session') === 'wayland' ? Object.fromEntries(['summon', 'talk', 'ask', 'list', 'panel'].map((k) => [k, `'/home/sam/Apps/Jarvis 0.1.33.AppImage' --${k}`])) : null,
       // &voicemode=live: Live picked in an earlier run (the Gemini key field shows straight away).
       voiceMode: q.get('voicemode') === 'live' ? 'live' : 'classic',
+      liveBackend: q.get('livebackend') === 'vertex' ? 'vertex' : 'aistudio',
+      vertexProject: '',
+      vertexLocation: 'global',
+      vertexLiveLocation: 'asia-south1',
+      vertexStatus: { adcDetected: q.get('adc') === '1', projectFromEnv: false },
       tts: q.get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: q.get('gemini') === '1', geminiVoice: 'Kore', liveVoice: 'Kore',
       geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
       keys: q.get('platform') === 'win32' ? { talk: ['control', 'option'], write: ['control', 'shift'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA' } : { talk: ['control', 'option'], write: win ? ['control', 'shift'] : ['option', 'command'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA' }, connected: null,
@@ -1528,6 +1626,8 @@
           window.__onboard?.({ kind: 'login', provider: m.provider, phase: 'done' }); window.__onboard?.({ ...st });
         }, 900);
       } else if (m.type === 'ob_voicemode') { st.voiceMode = m.mode === 'live' ? 'live' : 'classic'; reply({ ...st }); }
+      else if (m.type === 'ob_livebackend') { st.liveBackend = m.backend === 'vertex' ? 'vertex' : 'aistudio'; reply({ ...st }); }
+      else if (m.type === 'ob_vertex') { Object.assign(st, { vertexProject: m.project || '', vertexLiveLocation: m.liveLocation || 'asia-south1', vertexLocation: m.location || 'global' }); reply({ ...st }); reply({ kind: 'vertex', ok: true, message: 'Vertex AI Live settings saved.' }); }
       else if (m.type === 'ob_replies') { st.replies = m.mode; reply({ ...st }); reply({ kind: 'say', text: m.mode === 'voice' ? 'Voice is on!' : 'Text only from now on.' }, 50); }
       else if (m.type === 'ob_fishkey' || m.type === 'ob_geminikey') {
         // A key of "bad" is refused, like a wrong one.

@@ -548,3 +548,65 @@ console.log('bundled beats: passed');
   assert.ok(out.filter((m) => 'feel' in m).every((m) => m.id === r.id && m.kind === 'speech'));
   console.log('speaker feeling tests: passed');
 }
+
+{ // Stage D2.1: while a Live call is open, Classic TTS still aborts any active handle but never emits speech stop.
+  let liveOpen = true;
+  const out = [], local = [];
+  class FakeLocal {
+    constructor() { this.aborted = false; local.push(this); }
+    open() { return this; } say() {} end() {} abort() { this.aborted = true; }
+  }
+  const sp = createSpeaker({
+    emit: (m) => out.push(m),
+    isLive: () => liveOpen,
+    FishVoiceImpl: FakeVoice,
+    account: async () => ({ ok: true, credit: 1 }),
+    beatPhrases: [],
+    bundled: () => null,
+    LocalVoiceImpl: FakeLocal,
+    localStatus: async () => ({ ok: true, voices: [] }),
+  });
+
+  sp.setKey('fish-key'); await tick();
+  sp.start();
+  const activeFish = made.at(-1);
+  out.length = 0;
+
+  sp.stop();
+  assert.ok(activeFish.aborted, 'active Classic handle still aborted during Live');
+  assert.deepEqual(out, [], 'stop() does not emit speech stop during Live');
+
+  sp.setProvider('voicestudio'); await tick();
+  assert.deepEqual(out, [], 'setProvider(voicestudio) does not emit speech stop during Live');
+
+  sp.start();
+  const activeLocal = local.at(-1);
+  out.length = 0;
+  sp.setProvider('fish');
+  assert.ok(activeLocal.aborted, 'active VoiceStudio handle still aborted on provider switch');
+  assert.deepEqual(out, [], 'setProvider(fish) does not emit speech stop during Live');
+
+  sp.setKey('fish-key'); await tick();
+  sp.start();
+  const activeFish2 = made.at(-1);
+  out.length = 0;
+  sp.setKey(null);
+  assert.ok(activeFish2.aborted, 'active Classic handle still aborted on setKey(null)');
+  assert.deepEqual(out, [], 'setKey(null) does not emit speech stop during Live');
+
+  // Outside Live: existing stop emission behaviour is completely preserved.
+  liveOpen = false;
+  sp.setKey('fish-key'); await tick();
+  out.length = 0;
+  sp.stop();
+  assert.deepEqual(out, [{ kind: 'speech', stop: true }], 'stop() emits stop when Live is closed');
+  sp.setProvider('voicestudio'); await tick();
+  assert.deepEqual(out.at(-1), { kind: 'speech', stop: true }, 'setProvider emits stop when Live is closed');
+  sp.setProvider('fish');
+  assert.deepEqual(out.at(-1), { kind: 'speech', stop: true }, 'switching back emits stop when Live is closed');
+  sp.setKey('fish-key'); await tick();
+  out.length = 0;
+  sp.setKey(null);
+  assert.deepEqual(out, [{ kind: 'speech', stop: true }], 'setKey(null) emits stop when Live is closed');
+  console.log('speaker isLive stop-suppression tests: passed');
+}

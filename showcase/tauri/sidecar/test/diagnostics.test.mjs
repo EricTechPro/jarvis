@@ -25,8 +25,10 @@ assert.equal(redact('C:\\Users\\Jane\\.gg and C:/Users/Jane/x and {"p":"C:\\\\Us
 assert.equal(redact('c:\\users\\jane\\Downloads', win), '~\\Downloads', 'Windows paths in any case');
 
 // Settings: secrets and names go, the rest (what's on, which model, the talk keys) stays.
-const cfg = scrubConfig({ provider: 'anthropic', userName: 'Jane', fishKey: 'abc', keys: { talk: ['control', 'option'], summon: 'Control+Alt+KeyS' }, sound: true, fishKeySaved: true, email: '' });
-assert.deepEqual(cfg, { provider: 'anthropic', userName: '<redacted>', fishKey: '<redacted>', keys: { talk: ['control', 'option'], summon: 'Control+Alt+KeyS' }, sound: true, fishKeySaved: true, email: '' });
+const cfg = scrubConfig({ provider: 'anthropic', userName: 'Jane', fishKey: 'abc', keys: { talk: ['control', 'option'], summon: 'Control+Alt+KeyS' }, sound: true, fishKeySaved: true, email: '', vertexProject: 'my-gcp-project-123', vertexLocation: 'global', vertexLiveLocation: 'asia-south1', liveBackend: 'vertex' });
+assert.deepEqual(cfg, { provider: 'anthropic', userName: '<redacted>', fishKey: '<redacted>', keys: { talk: ['control', 'option'], summon: 'Control+Alt+KeyS' }, sound: true, fishKeySaved: true, email: '', vertexProject: '<redacted>', vertexLocation: 'global', vertexLiveLocation: 'asia-south1', liveBackend: 'vertex' });
+assert.equal(scrubConfig({ vertexProject: '' }).vertexProject, '');
+assert.equal(scrubConfig({ vertexProject: null }).vertexProject, null);
 
 // Long logs keep their newest lines, from a whole line.
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-diag-'));
@@ -50,11 +52,15 @@ assert.deepEqual(act.map(([title]) => title), ['Activity log 2026-11-09.log', 'A
 assert.ok(act[1][1].startsWith('2026-11-10 event'), 'the newest day comes whole');
 
 // The report: a header saying where to send it, each section, all of it scrubbed.
-const report = buildReport({ now: new Date('2026-11-11T09:30:00Z'), version: '1.2.3', sections: [['System', { platform: 'win32' }], ['Voice helper log', '/Users/jane/x sk-ant-api03-AbCdEfGhIjKlMnOpQrSt'], ['Empty', '']] }, who);
+const report = buildReport({ now: new Date('2026-11-11T09:30:00Z'), version: '1.2.3', sections: [['System', { platform: 'win32' }], ['Voice helper log', '/Users/jane/x sk-ant-api03-AbCdEfGhIjKlMnOpQrSt'], ['Activity log 2026-12-25.log', 'Publisher model projects/my-gcp-project-123/locations/global/publishers/google/models/gemini-3.8-live was not found\n/Users/jane/projects/website/src/index.js\nprojects/app/readme.md'], ['Empty', '']] }, who);
 assert.match(report, /^Jarvis diagnostics\nMade 2026-11-11T09:30:00\.000Z by Jarvis 1\.2\.3\./);
 assert.match(report, /github\.com\/EricTechPro\/jarvis\/issues/);
 assert.match(report, /-------- System -+\n\{\n {2}"platform": "win32"\n\}/);
 assert.match(report, /-------- Voice helper log -+\n~\/x <key>\n/);
+assert.match(report, /projects\/<project>\/locations\/global\//, 'GCP project ID redacted in raw logs');
+assert.ok(!report.includes('my-gcp-project-123'), 'GCP project ID does not leak into exported diagnostics');
+assert.ok(report.includes('~/projects/website/src/index.js'), 'normal local projects/ folder is not over-redacted');
+assert.ok(report.includes('projects/app/readme.md'), 'non-GCP projects/ path is not over-redacted');
 assert.match(report, /-------- Empty -+\n\(none\)/);
 assert.ok(!report.includes('jane') && !report.includes('AbCdEf'));
 assert.equal(reportName(new Date('2026-11-11T09:30:05Z')), 'jarvis-diagnostics-2026-11-11-09-30-05.log');
