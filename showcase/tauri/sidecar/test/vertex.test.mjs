@@ -613,4 +613,85 @@ const collect = async (stream) => {
   assert.match(side, /liveCallOpen = \(\) => liveCall\.open;/);
 }
 
+// ---------- 11. Stage D3: Settings & Onboarding Vertex UI wiring & safe ADC status ----------
+{
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /function vertexStatus\(\)/);
+  assert.match(side, /return \{ adcDetected, projectFromEnv \};/, 'never exposes ADC path or contents');
+  assert.match(side, /function switchLiveBackend\(backend\)/);
+  assert.match(side, /if \(!was\.ok \|\| was\.backend !== backend\) liveCall\.hangUp\('switch'\);/);
+  assert.match(side, /const prevProject = config\.vertexProject \|\| null;/);
+  assert.match(side, /const prevLiveLocation = config\.vertexLiveLocation \|\| VERTEX_DEFAULT_LIVE_LOCATION;/);
+  assert.match(side, /const changed = prevProject !== cleaned\.project \|\| prevLiveLocation !== liveCheck\.location;/);
+  assert.match(side, /if \(changed && liveCall\.open\) liveCall\.hangUp\('switch'\);/);
+  assert.match(side, /\/\^livebackend_\(aistudio\|vertex\)\$\/\.test\(id\)\) switchLiveBackend\(id\.slice\(12\)\);/);
+  assert.match(side, /m\.type === 'panel_vertex'\) \{ saveVertexSettings\(m, panelNote\); panel\(\); \}/);
+  assert.match(side, /m\.type === 'ob_livebackend'\) \{ switchLiveBackend\(m\.backend\); obState\(\); \}/);
+  assert.match(side, /m\.type === 'ob_vertex'\)/);
+  assert.match(side, /if \(saved\) obState\(\);\r?\n    if \(result\) ob\(result\);/);
+  assert.match(side, /voiceMode: voiceModeOf\(config\), \.\.\.vertexUiState\(\), replies:/);
+  assert.match(side, /voiceMode: voiceModeOf\(config\), \.\.\.vertexUiState\(\), \/\/ the step-2 pick/);
+  const panel = fs.readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
+  assert.match(panel, /picks\('Live backend'/);
+  assert.match(panel, /panel_vertex/);
+  assert.match(panel, /Never paste service-account JSON keys/);
+  const obJs = fs.readFileSync(new URL('../../../onboarding/onboarding.js', import.meta.url), 'utf8');
+  assert.match(obJs, /ob_livebackend/);
+  assert.match(obJs, /ob_vertex/);
+  assert.match(obJs, /Google Cloud Vertex AI/);
+  assert.match(obJs, /ai\.vertexNote \?\?/);
+  assert.match(obJs, /onNext: \(\) => ai\.next\(\)/);
+  assert.match(obJs, /if \(ai\.vertexDirty\(\)\) \{ ai\.saveVertex\(true\); return true; \}/);
+  assert.match(obJs, /if \(advance && at\('ai'\)\) forward\(\);/);
+}
+
+// ---------- 12. Stage D3.1.1: Behavioural saveVertexSettings normalized hang-up check ----------
+{
+  const { cleanVertexProject } = await import('../voicemode.mjs');
+  const makeHarness = (initialConfig, open = true) => {
+    const config = { ...initialConfig };
+    const hangUps = [];
+    const notes = [];
+    const liveCall = { get open() { return open; }, hangUp(why) { hangUps.push(why); } };
+    const saveVertexSettings = (m, note) => {
+      const cleaned = cleanVertexProject(m?.project);
+      if (!cleaned.ok) { note?.(cleaned.message, true); return false; }
+      const liveLocation = String(m?.liveLocation ?? '').trim() || 'asia-south1';
+      const location = String(m?.location ?? '').trim() || 'global';
+      const prevProject = config.vertexProject || null;
+      const prevLiveLocation = config.vertexLiveLocation || 'asia-south1';
+      const changed = prevProject !== cleaned.project || prevLiveLocation !== liveLocation;
+      config.vertexProject = cleaned.project;
+      config.vertexLiveLocation = liveLocation;
+      config.vertexLocation = location;
+      if (changed && liveCall.open) liveCall.hangUp('switch');
+      return true;
+    };
+    return { config, hangUps, notes, saveVertexSettings };
+  };
+
+  // Saving blank over undefined (env-provided project) and default region must NOT hang up.
+  const h1 = makeHarness({});
+  assert.equal(h1.saveVertexSettings({ project: '', liveLocation: 'asia-south1', location: 'global' }), true);
+  assert.deepEqual(h1.hangUps, []);
+
+  // Changing actual project or Live region MUST hang up.
+  const h2 = makeHarness({ vertexProject: 'example-project', vertexLiveLocation: 'asia-south1' });
+  assert.equal(h2.saveVertexSettings({ project: 'other-project', liveLocation: 'asia-south1', location: 'global' }), true);
+  assert.deepEqual(h2.hangUps, ['switch']);
+
+  // Text-only region change does NOT hang up an active Live call.
+  const h3 = makeHarness({ vertexProject: 'example-project', vertexLiveLocation: 'asia-south1', vertexLocation: 'global' });
+  assert.equal(h3.saveVertexSettings({ project: 'example-project', liveLocation: 'asia-south1', location: 'us-central1' }), true);
+  assert.deepEqual(h3.hangUps, []);
+
+  // Invalid project ID aborts without changing config or hanging up.
+  const h4 = makeHarness({ vertexProject: 'example-project', vertexLiveLocation: 'asia-south1' });
+  assert.equal(h4.saveVertexSettings({ project: 'AIzaFakeKey123456', liveLocation: 'us-central1', location: 'global' }, (t, bad) => h4.notes.push({ t, bad })), false);
+  assert.equal(h4.config.vertexProject, 'example-project');
+  assert.equal(h4.config.vertexLiveLocation, 'asia-south1');
+  assert.deepEqual(h4.hangUps, []);
+  assert.equal(h4.notes[0]?.bad, true);
+}
+
 console.log('vertex tests: passed');

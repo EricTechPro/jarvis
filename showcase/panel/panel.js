@@ -775,6 +775,42 @@
       ) : null,
     ];
   }
+  function vertexLiveRows() {
+    const backend = state.liveBackend === 'vertex' ? 'vertex' : 'aistudio';
+    const vs = state.vertexStatus ?? { adcDetected: false, projectFromEnv: false };
+    const projectVal = state.vertexProject ?? '';
+    const liveLocVal = state.vertexLiveLocation || 'asia-south1';
+    const textLocVal = state.vertexLocation || 'global';
+    const hasProject = Boolean(String(projectVal).trim()) || !!vs.projectFromEnv;
+    const statusText = !vs.adcDetected
+      ? 'No local ADC file detected. For local setup run: gcloud auth application-default login. Other supported ADC environments still work.'
+      : !hasProject
+        ? 'ADC detected. Enter a Google Cloud project ID below or set GOOGLE_CLOUD_PROJECT.'
+        : 'Ready (using Google Cloud Application Default Credentials).';
+    const projInput = el('input', { id: 'vx-project', type: 'text', value: projectVal, placeholder: 'Optional if GOOGLE_CLOUD_PROJECT is set', autocomplete: 'off', spellcheck: false, 'aria-label': 'Google Cloud project ID' });
+    const liveInput = el('input', { id: 'vx-live-loc', type: 'text', value: liveLocVal, placeholder: 'asia-south1', autocomplete: 'off', spellcheck: false, 'aria-label': 'Vertex Live region' });
+    const textInput = el('input', { id: 'vx-text-loc', type: 'text', value: textLocVal, placeholder: 'global', autocomplete: 'off', spellcheck: false, 'aria-label': 'Vertex text region' });
+    const form = el('form', { className: 'reveal', 'data-anim': 'vertex-live', on: { submit: (e) => {
+      e.preventDefault();
+      send({ type: 'panel_vertex', project: projInput.value, liveLocation: liveInput.value, location: textInput.value });
+    } } },
+      el('p', { className: 'sub', textContent: 'Google Cloud project ID (optional)' }),
+      el('span', { className: 'px field' }, projInput),
+      el('p', { className: 'sub', textContent: 'Vertex Live region' }),
+      el('span', { className: 'px field' }, liveInput),
+      el('p', { className: 'sub', textContent: 'Vertex text region' }),
+      el('span', { className: 'px field' }, textInput),
+      el('div', { className: 'setting' },
+        el('small', { className: !vs.adcDetected || !hasProject ? 'late' : '', textContent: statusText }),
+        el('button', { className: 'px btn primary', type: 'submit', 'data-k': 'vertex-save', textContent: 'Save' })),
+      el('p', { className: 'why wrap', textContent: 'Uses Application Default Credentials only. Never paste service-account JSON keys or access tokens.' }));
+    return [
+      el('p', { className: 'sub', textContent: 'Live backend' }),
+      picks('Live backend', [['aistudio', 'Google AI Studio'], ['vertex', 'Google Cloud Vertex AI']], backend, (x) => act(`livebackend_${x}`), 'livebackend',
+        { aistudio: 'Uses your Google AI Studio Gemini API key.', vertex: 'Uses Google Cloud Vertex AI with Application Default Credentials (ADC).' }),
+      backend === 'vertex' ? form : null,
+    ];
+  }
   const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
@@ -785,7 +821,8 @@
     return [
       group('Voice mode', 'How I talk with you.', null,
         picks('Voice mode', [['classic', 'Classic'], ['live', 'Live']], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
-          { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' })),
+          { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' }),
+        state.voiceMode === 'live' ? vertexLiveRows() : null),
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
@@ -1370,6 +1407,12 @@
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
+      voiceMode: new URLSearchParams(location.search).get('voicemode') === 'live' ? 'live' : 'classic',
+      liveBackend: new URLSearchParams(location.search).get('livebackend') === 'vertex' ? 'vertex' : 'aistudio',
+      vertexProject: '',
+      vertexLocation: 'global',
+      vertexLiveLocation: 'asia-south1',
+      vertexStatus: { adcDetected: new URLSearchParams(location.search).get('adc') === '1', projectFromEnv: false },
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',

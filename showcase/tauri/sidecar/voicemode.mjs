@@ -19,6 +19,31 @@ export function resolveLiveBackend(config) {
   };
 }
 
+/** Sets config.liveBackend to 'aistudio' or 'vertex'; returns false (nothing changed) for any other value. */
+export function setLiveBackend(config, backend) {
+  if (typeof backend !== 'string' || !LIVE_BACKENDS.includes(backend)) return false;
+  config.liveBackend = backend;
+  return true;
+}
+
+const GCP_PROJECT_ID_RE = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+const KEY_LIKE_RE = /^(?:aiza|sk-|ghp_|ya29\.)/i;
+
+/** Validates an optional GCP project ID (empty -> null for env fallback); rejects JSON/keys and malformed IDs. */
+export function cleanVertexProject(raw) {
+  if (raw == null) return { ok: true, project: null };
+  if (typeof raw !== 'string') return { ok: false, message: 'Project ID must be text.' };
+  const p = raw.trim();
+  if (!p) return { ok: true, project: null };
+  if (/[{}\s"']|private_key/i.test(p) || KEY_LIKE_RE.test(p)) {
+    return { ok: false, message: 'Enter only the Google Cloud project ID (never paste a JSON key or token).' };
+  }
+  if (!GCP_PROJECT_ID_RE.test(p)) {
+    return { ok: false, message: 'Project ID must be 6–30 characters using lowercase letters, digits, and hyphens, starting with a letter and ending with a letter or digit.' };
+  }
+  return { ok: true, project: p };
+}
+
 /** Whether a provider stays selected during another provider's sign-in or sign-out. */
 export const shouldKeepProvider = (current, removed, isSignedIn) => !!current && current !== removed && (current === 'vertex' || !!isSignedIn(current));
 

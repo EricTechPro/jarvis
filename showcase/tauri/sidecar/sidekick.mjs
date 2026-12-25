@@ -34,7 +34,7 @@ import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
-import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, resolveLiveBackend, setLiveVoice, setVoiceMode, shouldKeepProvider, voiceModeOf } from './voicemode.mjs';
+import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, cleanVertexProject, liveVoiceOf, resolveLiveBackend, setLiveBackend, setLiveVoice, setVoiceMode, shouldKeepProvider, voiceModeOf } from './voicemode.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
@@ -55,7 +55,7 @@ import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
-import { VERTEX_DEFAULT_LIVE_LOCATION, VERTEX_DEFAULT_LOCATION, VERTEX_DEFAULT_MODEL, VertexAgent, resolveVertexConfig } from './vertex.mjs';
+import { VERTEX_DEFAULT_LIVE_LOCATION, VERTEX_DEFAULT_LOCATION, VERTEX_DEFAULT_MODEL, VertexAgent, resolveVertexConfig, resolveVertexLiveConfig } from './vertex.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -546,6 +546,60 @@ const canRun = (p, id) => !!signedIn.get(p) && seesImages(p, id) && getAuthStora
 const runnable = (p) => getModelsForProvider(p).filter((m) => canRun(p, m.id));
 const vertexOpts = () => ({ project: config.vertexProject || undefined, location: config.vertexLocation || VERTEX_DEFAULT_LOCATION });
 const vertexLiveOpts = () => ({ project: config.vertexProject || undefined, location: config.vertexLiveLocation || process.env.GOOGLE_CLOUD_LIVE_LOCATION || VERTEX_DEFAULT_LIVE_LOCATION });
+// Existence-only ADC check: never reads, parses, logs, or returns credential file contents or paths.
+function vertexStatus() {
+  const candidates = [];
+  if (process.env.GOOGLE_APPLICATION_CREDENTIALS) candidates.push(process.env.GOOGLE_APPLICATION_CREDENTIALS);
+  if (process.env.CLOUDSDK_CONFIG) candidates.push(path.join(process.env.CLOUDSDK_CONFIG, 'application_default_credentials.json'));
+  candidates.push(process.platform === 'win32'
+    ? path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'gcloud', 'application_default_credentials.json')
+    : path.join(HOME, '.config', 'gcloud', 'application_default_credentials.json'));
+  const adcDetected = candidates.some((p) => { try { return !!p && existsSync(p); } catch { return false; } });
+  const projectFromEnv = Boolean((process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT || '').trim());
+  return { adcDetected, projectFromEnv };
+}
+const vertexUiState = () => {
+  const lb = resolveLiveBackend(config);
+  return {
+    liveBackend: lb.ok ? lb.backend : config.liveBackend,
+    vertexProject: config.vertexProject || '',
+    vertexLocation: config.vertexLocation || VERTEX_DEFAULT_LOCATION,
+    vertexLiveLocation: config.vertexLiveLocation || VERTEX_DEFAULT_LIVE_LOCATION,
+    vertexStatus: vertexStatus(),
+  };
+};
+function switchLiveBackend(backend) {
+  const was = resolveLiveBackend(config);
+  if (!setLiveBackend(config, backend)) return false;
+  if (!was.ok || was.backend !== backend) liveCall.hangUp('switch');
+  saveConfig(); menu();
+  return true;
+}
+function saveVertexSettings(m, note) {
+  const cleaned = cleanVertexProject(m?.project);
+  if (!cleaned.ok) { note?.(cleaned.message, true); return false; }
+  const liveLocation = String(m?.liveLocation ?? '').trim() || VERTEX_DEFAULT_LIVE_LOCATION;
+  const location = String(m?.location ?? '').trim() || VERTEX_DEFAULT_LOCATION;
+  const probeProject = cleaned.project || 'validation-only';
+  const liveCheck = resolveVertexLiveConfig({ project: probeProject, liveLocation });
+  if (!liveCheck.ok) { note?.(`Invalid Live region: ${liveCheck.message}`, true); return false; }
+  const textCheck = resolveVertexConfig({ project: probeProject, location });
+  if (!textCheck.ok) { note?.(`Invalid text region: ${textCheck.message}`, true); return false; }
+  const prevProject = config.vertexProject || null;
+  const prevLiveLocation = config.vertexLiveLocation || VERTEX_DEFAULT_LIVE_LOCATION;
+  const changed = prevProject !== cleaned.project || prevLiveLocation !== liveCheck.location;
+  config.vertexProject = cleaned.project;
+  config.vertexLiveLocation = liveCheck.location;
+  config.vertexLocation = textCheck.location;
+  if (changed && liveCall.open) liveCall.hangUp('switch');
+  saveConfig(); menu();
+  const st = vertexStatus();
+  const needsProj = !config.vertexProject && !st.projectFromEnv;
+  note?.(needsProj ? 'Vertex settings saved. Enter a project ID or set GOOGLE_CLOUD_PROJECT before calling.'
+    : st.adcDetected ? 'Vertex AI Live settings saved.'
+    : 'Vertex settings saved. For local ADC, run gcloud auth application-default login.', false);
+  return true;
+}
 function ensureModel() {
   if (config.provider === 'vertex') {
     if (!config.model) config.model = VERTEX_DEFAULT_MODEL;
@@ -2373,7 +2427,7 @@ function panelState() {
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    voiceMode: voiceModeOf(config), ...vertexUiState(), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -2635,6 +2689,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
+  else if (/^livebackend_(aistudio|vertex)$/.test(id)) switchLiveBackend(id.slice(12));
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {
@@ -2896,7 +2951,7 @@ function obState() {
     // global shortcuts (bind: the commands to bind in the desktop's settings instead) and no Cursor size.
     snap: SNAP_OK, circle: CIRCLE_OK, session: SESSION, bind: HOTKEYS_OK ? null : BIND, sizes: SIZES,
     step: config.onboardStep ?? 0,
-    voiceMode: voiceModeOf(config), // the step-2 pick: Classic (any brain) or Live (a Gemini Live call, needs a Gemini key)
+    voiceMode: voiceModeOf(config), ...vertexUiState(), // the step-2 pick: Classic (any brain) or Live (AI Studio or Vertex AI)
     oauth: signInCards(Object.keys(OAUTH), (id) => oauthOn.get(id), PROVIDER_LABELS),
     apikey: keyCards(AUTH_PROVIDERS, (id) => keyOn.get(id)),
     connected: current && signedIn.get(config.provider) ? { provider: PROVIDER_LABELS[config.provider] ?? config.provider, model: current.name } : null,
@@ -2970,6 +3025,13 @@ async function onGuide(m) {
   else if (m.type === 'chat_skip') { endIntro(); config.introDone = true; saveConfig(); menu(); }
   else if (m.type === 'chat_forget' && typeof m.id === 'string') { await forgetFact(m.id); ob({ kind: 'chat_facts', facts: introFacts() }); menu(); }
   else if (m.type === 'ob_voicemode') { switchVoiceMode(m.mode); obState(); } // Classic or Live, picked on step 2
+  else if (m.type === 'ob_livebackend') { switchLiveBackend(m.backend); obState(); }
+  else if (m.type === 'ob_vertex') {
+    let result = null;
+    const saved = saveVertexSettings(m, (text, bad) => { result = { kind: 'vertex', ok: !bad, error: bad ? text : null, message: bad ? null : text }; });
+    if (saved) obState();
+    if (result) ob(result);
+  }
   else if (m.type === 'ob_step') { config.onboardStep = Math.max(0, Math.min(9, m.step | 0)); saveConfig(); } // 0 to 9: the guide's ten steps
   // Voice needs a working key first: without one, the guide asks for it (ob_fishkey or ob_geminikey) instead.
   else if (m.type === 'ob_replies' && (m.mode === 'text' || (m.mode === 'voice' && speech.on))) { await voiceKeysLoaded; await setReplies(m.mode); }
@@ -3026,6 +3088,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
+  else if (m.type === 'panel_vertex') { saveVertexSettings(m, panelNote); panel(); }
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {
     retired.then((notes) => { if (notes.length) { retired = Promise.resolve([]); say(`${notes.join(' ')} Do it on the Model page in ${PANEL}.`, 'concerned'); } });
