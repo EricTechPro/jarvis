@@ -12,6 +12,7 @@ import com.nexus.companion.core.protocol.ProtocolConstants
 import com.nexus.companion.core.protocol.ResponseEnvelope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -137,7 +138,7 @@ class OkHttpDeviceTransportTest {
         )
         try {
             val receivedEnvs = mutableListOf<com.nexus.companion.core.protocol.DeviceEnvelope>()
-            val collector = launch {
+            val collector = launch(start = CoroutineStart.UNDISPATCHED) {
                 transport.incomingEnvelopes.collect { receivedEnvs.add(it) }
             }
             transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
@@ -191,186 +192,207 @@ class OkHttpDeviceTransportTest {
     }
 
     @Test
-    fun handlesRevokedBadAuthInvalidNonceAndAuthTimeoutWithoutInfiniteRetry() = runBlocking {
-        // 1. Revoked (4003) triggers onRevoked and stops in Error state.
-        run {
-            val (server, fp) = createTlsServer()
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            var revokedCalled = false
-            server.enqueue(
-                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        webSocket.close(DeviceCloseCodes.REVOKED, "revoked")
-                    }
-                }),
-            )
-            val transport = OkHttpDeviceTransport(
-                deviceId = "phone-001",
-                tokenProvider = { "tok_abcdefghijklmnop_12345" },
-                autoReconnect = true,
-                onRevoked = { revokedCalled = true },
-                scope = scope,
-            )
-            try {
-                transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
-                val state = withTimeout(5_000L) {
-                    transport.state.first { it is ConnectionState.Error }
-                } as ConnectionState.Error
-                assertEquals(DeviceErrorCodes.DEVICE_REVOKED, state.code)
-                assertTrue(revokedCalled)
-                assertEquals(1, server.requestCount)
-            } finally {
-                transport.disconnect()
-                scope.cancel()
-                server.shutdown()
-            }
-        }
-
-        // 2. Bad nonce closes with permanent error.
-        run {
-            val (server, fp) = createTlsServer()
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            server.enqueue(
-                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        webSocket.send(
-                            """{"v":1,"type":"auth_challenge","sessionId":"session_1234567890","nonce":"bad","hostId":"nexus-1","ts":1}""",
-                        )
-                    }
-                }),
-            )
-            val transport = OkHttpDeviceTransport(
-                deviceId = "phone-001",
-                tokenProvider = { "tok_abcdefghijklmnop_12345" },
-                autoReconnect = true,
-                scope = scope,
-            )
-            try {
-                transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
-                val state = withTimeout(5_000L) {
-                    transport.state.first { it is ConnectionState.Error }
-                } as ConnectionState.Error
-                assertEquals(DeviceErrorCodes.UNAUTHENTICATED, state.code)
-                assertEquals(1, server.requestCount)
-            } finally {
-                transport.disconnect()
-                scope.cancel()
-                server.shutdown()
-            }
-        }
-
-        // 3. Auth timeout hits bounded retry cap.
-        run {
-            val (server, fp) = createTlsServer()
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            repeat(2) {
-                server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {}))
-            }
-            val transport = OkHttpDeviceTransport(
-                deviceId = "phone-001",
-                tokenProvider = { "tok_abcdefghijklmnop_12345" },
-                autoReconnect = true,
-                authTimeoutMs = 200L,
-                maxTransientAuthRetries = 2,
-                scope = scope,
-            )
-            try {
-                transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
-                val state = withTimeout(5_000L) {
-                    transport.state.first { it is ConnectionState.Error }
-                } as ConnectionState.Error
-                assertEquals(DeviceErrorCodes.UNAUTHENTICATED, state.code)
-                assertFalse(transport.state.value is ConnectionState.Connected)
-            } finally {
-                transport.disconnect()
-                scope.cancel()
-                server.shutdown()
-            }
-        }
-
-        // 4. Invalid auth (4002) is non-retryable.
-        run {
-            val (server, fp) = createTlsServer()
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            server.enqueue(
-                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        webSocket.close(DeviceCloseCodes.BAD_AUTH, "bad_auth")
-                    }
-                }),
-            )
-            val transport = OkHttpDeviceTransport(
-                deviceId = "phone-001",
-                tokenProvider = { "tok_abcdefghijklmnop_12345" },
-                autoReconnect = true,
-                scope = scope,
-            )
-            try {
-                transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
-                val state = withTimeout(5_000L) {
-                    transport.state.first { it is ConnectionState.Error }
-                } as ConnectionState.Error
-                assertEquals(DeviceErrorCodes.UNAUTHENTICATED, state.code)
-                assertEquals(1, server.requestCount)
-            } finally {
-                transport.disconnect()
-                scope.cancel()
-                server.shutdown()
-            }
-        }
-
-        // 5. Transient close (4000 heartbeat_timeout) enters Reconnecting with bounded backoff and recovers.
-        run {
-            val (server, fp) = createTlsServer()
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val sessionId = "session_1234567890"
-            val nonce = "nonce_abcdefghijklmnop"
-            server.enqueue(
-                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        webSocket.close(DeviceCloseCodes.HEARTBEAT_TIMEOUT, "heartbeat_timeout")
-                    }
-                }),
-            )
-            server.enqueue(
-                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        webSocket.send(
-                            """{"v":1,"type":"auth_challenge","sessionId":"$sessionId","nonce":"$nonce","hostId":"nexus-test01","ts":1798500000000}""",
-                        )
-                    }
-
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        if (text.contains(""""type":"auth_response"""")) {
-                            webSocket.send(
-                                """{"v":1,"type":"auth_ok","sessionId":"$sessionId","deviceId":"phone-001","ts":1798500000001}""",
-                            )
-                        }
-                    }
-                }),
-            )
-            val transport = OkHttpDeviceTransport(
-                deviceId = "phone-001",
-                tokenProvider = { "tok_abcdefghijklmnop_12345" },
-                autoReconnect = true,
-                scope = scope,
-            )
-            try {
-                transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
-                val reconnecting = withTimeout(5_000L) {
-                    transport.state.first { it is ConnectionState.Reconnecting }
-                } as ConnectionState.Reconnecting
-                assertEquals(1, reconnecting.attempt)
-                assertEquals(ReconnectPolicy.delayMsForAttempt(1), reconnecting.nextDelayMs)
-                withTimeout(5_000L) {
-                    transport.state.first { it is ConnectionState.Connected }
+    fun revokedClose4003StopsWithoutRetry() = runBlocking {
+        val (server, fp) = createTlsServer()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var revokedCalled = false
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.close(DeviceCloseCodes.REVOKED, "revoked")
                 }
-                assertEquals(2, server.requestCount)
-            } finally {
-                transport.disconnect()
-                scope.cancel()
-                server.shutdown()
-            }
+            }),
+        )
+        val transport = OkHttpDeviceTransport(
+            deviceId = "phone-001",
+            tokenProvider = { "tok_abcdefghijklmnop_12345" },
+            autoReconnect = true,
+            onRevoked = { revokedCalled = true },
+            scope = scope,
+        )
+        try {
+            transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
+            val state = withTimeout(5_000L) {
+                transport.state.first { it is ConnectionState.Error }
+            } as ConnectionState.Error
+            assertEquals(DeviceErrorCodes.DEVICE_REVOKED, state.code)
+            assertTrue(revokedCalled)
+            assertEquals(1, server.requestCount)
+        } finally {
+            transport.disconnect()
+            scope.cancel()
+            server.shutdown()
         }
+    }
+
+    @Test
+    fun badNonceClosesWithPermanentError() = runBlocking {
+        val (server, fp) = createTlsServer()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(
+                        """{"v":1,"type":"auth_challenge","sessionId":"session_1234567890","nonce":"bad","hostId":"nexus-1","ts":1}""",
+                    )
+                }
+            }),
+        )
+        val transport = OkHttpDeviceTransport(
+            deviceId = "phone-001",
+            tokenProvider = { "tok_abcdefghijklmnop_12345" },
+            autoReconnect = true,
+            scope = scope,
+        )
+        try {
+            transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
+            val state = withTimeout(5_000L) {
+                transport.state.first { it is ConnectionState.Error }
+            } as ConnectionState.Error
+            assertEquals(DeviceErrorCodes.UNAUTHENTICATED, state.code)
+            assertEquals(1, server.requestCount)
+        } finally {
+            transport.disconnect()
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun authTimeoutHitsBoundedRetryCap() = runBlocking {
+        val (server, fp) = createTlsServer()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        repeat(2) {
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {}))
+        }
+        val transport = OkHttpDeviceTransport(
+            deviceId = "phone-001",
+            tokenProvider = { "tok_abcdefghijklmnop_12345" },
+            autoReconnect = true,
+            authTimeoutMs = 200L,
+            maxTransientAuthRetries = 2,
+            scope = scope,
+        )
+        try {
+            transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
+            val state = withTimeout(5_000L) {
+                transport.state.first { it is ConnectionState.Error }
+            } as ConnectionState.Error
+            assertEquals(DeviceErrorCodes.UNAUTHENTICATED, state.code)
+            assertFalse(transport.state.value is ConnectionState.Connected)
+        } finally {
+            transport.disconnect()
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun badAuthClose4002StopsWithoutRetry() = runBlocking {
+        val (server, fp) = createTlsServer()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.close(DeviceCloseCodes.BAD_AUTH, "bad_auth")
+                }
+            }),
+        )
+        val transport = OkHttpDeviceTransport(
+            deviceId = "phone-001",
+            tokenProvider = { "tok_abcdefghijklmnop_12345" },
+            autoReconnect = true,
+            scope = scope,
+        )
+        try {
+            transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
+            val state = withTimeout(5_000L) {
+                transport.state.first { it is ConnectionState.Error }
+            } as ConnectionState.Error
+            assertEquals(DeviceErrorCodes.UNAUTHENTICATED, state.code)
+            assertEquals(1, server.requestCount)
+        } finally {
+            transport.disconnect()
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun heartbeatTimeout4000ReconnectsWithBackoff() = runBlocking {
+        val (server, fp) = createTlsServer()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val sessionId = "session_1234567890"
+        val nonce = "nonce_abcdefghijklmnop"
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.close(DeviceCloseCodes.HEARTBEAT_TIMEOUT, "heartbeat_timeout")
+                }
+            }),
+        )
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(
+                        """{"v":1,"type":"auth_challenge","sessionId":"$sessionId","nonce":"$nonce","hostId":"nexus-test01","ts":1798500000000}""",
+                    )
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text.contains(""""type":"auth_response"""")) {
+                        webSocket.send(
+                            """{"v":1,"type":"auth_ok","sessionId":"$sessionId","deviceId":"phone-001","ts":1798500000001}""",
+                        )
+                    }
+                }
+            }),
+        )
+        val transport = OkHttpDeviceTransport(
+            deviceId = "phone-001",
+            tokenProvider = { "tok_abcdefghijklmnop_12345" },
+            autoReconnect = true,
+            scope = scope,
+        )
+        try {
+            transport.connect(NexusEndpoint(host = "localhost", port = server.port, hostCertFingerprint = fp))
+            val reconnecting = withTimeout(5_000L) {
+                transport.state.first { it is ConnectionState.Reconnecting }
+            } as ConnectionState.Reconnecting
+            assertEquals(1, reconnecting.attempt)
+            assertEquals(ReconnectPolicy.delayMsForAttempt(1), reconnecting.nextDelayMs)
+            withTimeout(5_000L) {
+                transport.state.first { it is ConnectionState.Connected }
+            }
+            assertEquals(2, server.requestCount)
+        } finally {
+            transport.disconnect()
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun truncatesMultibyteCloseReasonsToMax123Utf8BytesSafely() {
+        val threeByte = "अ".repeat(60) // 60 chars, 180 UTF-8 bytes
+        val truncatedThreeByte = OkHttpDeviceTransport.truncateUtf8Bytes(threeByte)
+        assertEquals(41, truncatedThreeByte.length)
+        assertEquals(123, truncatedThreeByte.toByteArray(Charsets.UTF_8).size)
+        assertEquals("अ".repeat(41), truncatedThreeByte)
+
+        val mixed = "a" + "अ".repeat(50) // 1 + 150 bytes; must stop at 1 + 40*3 = 121 bytes
+        val truncatedMixed = OkHttpDeviceTransport.truncateUtf8Bytes(mixed)
+        assertEquals(121, truncatedMixed.toByteArray(Charsets.UTF_8).size)
+        assertEquals("a" + "अ".repeat(40), truncatedMixed)
+
+        val fourByteEmoji = "😀".repeat(40) // 80 UTF-16 chars, 160 UTF-8 bytes
+        val truncatedEmoji = OkHttpDeviceTransport.truncateUtf8Bytes(fourByteEmoji)
+        assertEquals(120, truncatedEmoji.toByteArray(Charsets.UTF_8).size)
+        assertEquals("😀".repeat(30), truncatedEmoji)
+
+        val loneSurrogate = "ok" + '\uD83D' + "end"
+        val sanitized = OkHttpDeviceTransport.truncateUtf8Bytes(loneSurrogate)
+        assertEquals("ok\uFFFDend", sanitized)
+        assertTrue(sanitized.toByteArray(Charsets.UTF_8).size <= OkHttpDeviceTransport.MAX_CLOSE_REASON_BYTES)
     }
 }

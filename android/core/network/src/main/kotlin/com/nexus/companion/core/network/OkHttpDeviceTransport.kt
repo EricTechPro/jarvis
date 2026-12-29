@@ -171,7 +171,7 @@ class OkHttpDeviceTransport(
         activeSessionId = null
         val ws = activeSocket
         activeSocket = null
-        ws?.close(DeviceCloseCodes.NORMAL, reason.take(60))
+        ws?.close(DeviceCloseCodes.NORMAL, truncateUtf8Bytes(reason))
         job?.cancel()
         _state.value = ConnectionState.Disconnected
     }
@@ -278,7 +278,17 @@ class OkHttpDeviceTransport(
                     )
                 }
 
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    val replyCode = if (code in 1000..4999 && code !in RESERVED_CLOSE_CODES) code else DeviceCloseCodes.NORMAL
+                    webSocket.close(replyCode, truncateUtf8Bytes(reason))
+                    completeClose(code, reason)
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    completeClose(code, reason)
+                }
+
+                private fun completeClose(code: Int, reason: String) {
                     val outcome = mapCloseToOutcome(code, reason, authenticated)
                     if (!challengeDeferred.isCompleted) {
                         challengeDeferred.complete(Result.failure(IllegalStateException(reason.ifBlank { "closed:$code" })))
@@ -432,8 +442,45 @@ class OkHttpDeviceTransport(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val DEFAULT_AUTH_TIMEOUT_MS = 5_000L
+        const val MAX_CLOSE_REASON_BYTES = 123
+        val RESERVED_CLOSE_CODES: Set<Int> = setOf(1004, 1005, 1006, 1015)
+
+        /** Truncates [value] to at most [maxBytes] UTF-8 bytes without splitting code points or surrogate pairs. */
+        internal fun truncateUtf8Bytes(value: String, maxBytes: Int = MAX_CLOSE_REASON_BYTES): String {
+            if (maxBytes <= 0 || value.isEmpty()) return ""
+            val out = StringBuilder()
+            var usedBytes = 0
+            var index = 0
+            while (index < value.length) {
+                val ch = value[index]
+                val cp = if (Character.isHighSurrogate(ch) && index + 1 < value.length && Character.isLowSurrogate(value[index + 1])) {
+                    Character.toCodePoint(ch, value[index + 1])
+                } else if (Character.isSurrogate(ch)) {
+                    // Replace lone surrogate with U+FFFD (3 UTF-8 bytes) to keep output valid UTF-8.
+                    0xFFFD
+                } else {
+                    ch.code
+                }
+                val cpBytes = when {
+                    cp <= 0x7F -> 1
+                    cp <= 0x7FF -> 2
+                    cp <= 0xFFFF -> 3
+                    else -> 4
+                }
+                if (usedBytes + cpBytes > maxBytes) break
+                if (cp == 0xFFFD && Character.isSurrogate(ch)) {
+                    out.append('\uFFFD')
+                    index += 1
+                } else {
+                    out.appendCodePoint(cp)
+                    index += Character.charCount(cp)
+                }
+                usedBytes += cpBytes
+            }
+            return out.toString()
+        }
 
         fun formatHostForUrl(host: String): String {
             val trimmed = host.trim()
