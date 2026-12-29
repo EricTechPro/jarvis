@@ -10,6 +10,7 @@ import com.nexus.companion.core.protocol.PairingRequest
 import com.nexus.companion.core.protocol.ParseResult
 import com.nexus.companion.core.protocol.ProtocolConstants
 import com.nexus.companion.core.protocol.ResponseEnvelope
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -35,6 +36,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OkHttpDeviceTransportTest {
+    /** Mock-server listener that safely acknowledges client-initiated close handshakes once. */
+    private open class ClosingAckWebSocketListener : WebSocketListener() {
+        private val closeReplySent = AtomicBoolean(false)
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            if (!closeReplySent.compareAndSet(false, true)) return
+            val replyCode = if (code in 1000..4999 && code !in OkHttpDeviceTransport.RESERVED_CLOSE_CODES) {
+                code
+            } else {
+                DeviceCloseCodes.NORMAL
+            }
+            webSocket.close(replyCode, OkHttpDeviceTransport.truncateUtf8Bytes(reason))
+        }
+    }
+
     private fun createTlsServer(): Pair<MockWebServer, String> {
         val held = HeldCertificate.Builder()
             .addSubjectAlternativeName("localhost")
@@ -101,7 +117,7 @@ class OkHttpDeviceTransportTest {
         val nonce = "nonce_abcdefghijklmnop"
 
         server.enqueue(
-            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            MockResponse().withWebSocketUpgrade(object : ClosingAckWebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     webSocket.send(
                         """{"v":1,"type":"auth_challenge","sessionId":"$sessionId","nonce":"$nonce","hostId":"nexus-test01","ts":1798500000000}""",
@@ -230,7 +246,7 @@ class OkHttpDeviceTransportTest {
         val (server, fp) = createTlsServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         server.enqueue(
-            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            MockResponse().withWebSocketUpgrade(object : ClosingAckWebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     webSocket.send(
                         """{"v":1,"type":"auth_challenge","sessionId":"session_1234567890","nonce":"bad","hostId":"nexus-1","ts":1}""",
@@ -263,7 +279,7 @@ class OkHttpDeviceTransportTest {
         val (server, fp) = createTlsServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         repeat(2) {
-            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {}))
+            server.enqueue(MockResponse().withWebSocketUpgrade(ClosingAckWebSocketListener()))
         }
         val transport = OkHttpDeviceTransport(
             deviceId = "phone-001",
@@ -332,7 +348,7 @@ class OkHttpDeviceTransportTest {
             }),
         )
         server.enqueue(
-            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            MockResponse().withWebSocketUpgrade(object : ClosingAckWebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     webSocket.send(
                         """{"v":1,"type":"auth_challenge","sessionId":"$sessionId","nonce":"$nonce","hostId":"nexus-test01","ts":1798500000000}""",
