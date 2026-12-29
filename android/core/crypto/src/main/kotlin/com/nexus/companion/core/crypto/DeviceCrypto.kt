@@ -2,12 +2,12 @@ package com.nexus.companion.core.crypto
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 
 /** Public-only identity descriptor safe to share during pairing. */
 data class PublicKeyInfo(
@@ -129,9 +129,15 @@ class AndroidKeyStoreIdentityProvider : KeyStoreProvider, DeviceSigner {
         val encoded = cert.publicKey.encoded
         return PublicKeyInfo(
             algorithm = "ECDSA_P256_SHA256",
-            spkiBase64 = Base64.encodeToString(encoded, Base64.NO_WRAP),
+            spkiBase64 = Base64.getEncoder().encodeToString(encoded),
             fingerprintSha256 = CertificateFingerprint.sha256Hex(encoded),
         )
+    }
+
+    /** Exports ONLY the public key as SPKI PEM matching device-protocol.mjs PublicKeyPemSchema. */
+    fun getPublicKeyPem(keyAlias: String = KeyStoreProvider.DEFAULT_KEY_ALIAS): String? {
+        val cert = openKeyStore().getCertificate(keyAlias) ?: return null
+        return PublicKeyPemEncoder.encodeSpkiDerToPem(cert.publicKey.encoded)
     }
 
     override fun deleteIdentity(keyAlias: String) {
