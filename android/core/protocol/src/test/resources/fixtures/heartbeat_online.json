@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "heartbeat",
+  "sessionId": "session_abc123456789",
+  "ts": 1798500001000,
+  "deviceId": "tv-living",
+  "status": "online"
+}

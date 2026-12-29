@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.NexusCompanionTv" parent="android:Theme.Material.NoActionBar" />
+</resources>

@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "command",
+  "cmdId": "cmd-00000001",
+  "sessionId": "session_abc123456789",
+  "ts": 1798500000000,
+  "seq": 1,
+  "targetDeviceId": "phone-2",
+  "capability": "app.open",
+  "params": {
+    "app": "YouTube"
+  }
+}
