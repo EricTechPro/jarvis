@@ -35,4 +35,23 @@ class CapabilityRegistryTest {
         assertEquals(DeviceErrorCodes.UNSUPPORTED_PRIVILEGE, err.code)
         assertTrue(err.message.contains("reboot"))
     }
+
+    @Test
+    fun deviceKindAndMvpFilteringReflectApprovedScope() {
+        val phoneMvp = CapabilityRegistry.mvpForDeviceKind("android_phone").map { it.id }.toSet()
+        assertEquals(
+            setOf(
+                CapabilityIds.DEVICE_STATUS,
+                CapabilityIds.DEVICE_LOCATE,
+                CapabilityIds.MEDIA_CONTROL,
+                CapabilityIds.APP_OPEN,
+            ),
+            phoneMvp,
+        )
+        assertTrue(CapabilityRegistry.specFor(CapabilityIds.DEVICE_REBOOT)?.riskLevel == CapabilityRiskLevel.CRITICAL)
+        assertTrue(CapabilityRegistry.specFor(CapabilityIds.PHONE_CALL)?.requiresUserApproval == true)
+        assertFalse(CapabilityRegistry.forDeviceKind("android_phone").any { it.id == CapabilityIds.TV_NAV })
+        assertTrue(CapabilityRegistry.forDeviceKind("android_tv").any { it.id == CapabilityIds.TV_NAV })
+        assertTrue(CapabilityRegistry.all().all { it.description.isNotBlank() })
+    }
 }
