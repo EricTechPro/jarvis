@@ -5,6 +5,7 @@ import { Agent } from '@kenkaiiii/gg-agent';
 import { REDACTION_MARKER, environmentSecrets, redactText } from '@kenkaiiii/gg-ai';
 import { getLowestThinkingLevel, getModel, getSummaryModel } from '@kenkaiiii/gg-core';
 import { ClaudeCodeAgent } from './claudecode.mjs';
+import { VertexAgent } from './vertex.mjs';
 import { agentEvents } from './agentstream.mjs';
 import { redactArgs } from './safety.mjs';
 
@@ -28,16 +29,18 @@ export function sideThinking(provider, model, cap) {
   return LEVELS.indexOf(cap) < LEVELS.indexOf(lowest) ? cap : lowest;
 }
 
-async function once({ system, text, provider, model, cc, credsFor, cwd, signal, chatThinking }) {
+async function once({ system, text, provider, model, cc, credsFor, vertex, cwd, signal, chatThinking }) {
   const thinking = sideThinking(provider, model, chatThinking);
   const common = { model, system, tools: [], maxTurns: 1, thinking, signal };
   const agent = cc
     ? new ClaudeCodeAgent({ ...common, executable: cc.executable, env: cc.env, cwd })
-    : new Agent({
-      ...common, provider,
-      resolveCredentials: async () => { const c = await credsFor(model); return { apiKey: c.accessToken, ...(c.accountId !== undefined ? { accountId: c.accountId } : {}) }; },
-      baseUrl: (await credsFor(model).catch(() => null))?.baseUrl,
-    });
+    : provider === 'vertex'
+      ? new VertexAgent({ ...common, ...(vertex ?? {}) })
+      : new Agent({
+        ...common, provider,
+        resolveCredentials: async () => { const c = await credsFor(model); return { apiKey: c.accessToken, ...(c.accountId !== undefined ? { accountId: c.accountId } : {}) }; },
+        baseUrl: (await credsFor(model).catch(() => null))?.baseUrl,
+      });
   let out = '';
   for await (const e of agentEvents(agent.prompt(text))) {
     if (e.type === 'text_delta') out += e.text;

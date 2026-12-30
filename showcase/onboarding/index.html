@@ -57,9 +57,22 @@
     <section class="step" id="step-ai" data-name="Connect AI" aria-labelledby="h-2" hidden>
       <h1 id="h-2">Give me a brain</h1>
       <div class="providers two" id="ai-version" role="radiogroup" aria-label="Which version of Jarvis"></div>
+      <div class="providers two" id="live-backend" role="radiogroup" aria-label="Gemini Live backend" hidden></div>
       <p class="lead" id="ai-lead">Sign in with an AI account you have. Using GG Coder? You're already in.</p>
       <div class="providers" id="providers"></div>
       <div class="providers keys" id="key-providers" hidden></div>
+      <form class="inline" id="vertex-form" hidden>
+        <label for="vx-project">Google Cloud project ID (optional if GOOGLE_CLOUD_PROJECT is set)</label>
+        <span class="px field"><input id="vx-project" type="text" placeholder="my-gcp-project" autocomplete="off" spellcheck="false" maxlength="100"></span>
+        <label for="vx-live-loc">Vertex Live region</label>
+        <span class="px field"><input id="vx-live-loc" type="text" placeholder="asia-south1" autocomplete="off" spellcheck="false" maxlength="64"></span>
+        <label for="vx-text-loc">Vertex text region</label>
+        <div class="field-row">
+          <span class="px field"><input id="vx-text-loc" type="text" placeholder="global" autocomplete="off" spellcheck="false" maxlength="64"></span>
+          <button class="px btn primary" type="submit" id="vx-save">Save</button>
+        </div>
+        <p class="note" id="vx-status">Uses Google Cloud Application Default Credentials (ADC). Never paste a service-account JSON key.</p>
+      </form>
       <form class="inline" id="code-form" hidden>
         <label for="code-input" id="code-label">Paste the code from your browser</label>
         <div class="field-row">

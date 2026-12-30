@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, voiceModeOf, setVoiceMode, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
+import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, DEFAULT_LIVE_BACKEND, cleanVertexProject, setLiveBackend, voiceModeOf, setVoiceMode, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
 import { GEMINI_VOICES } from '../gemini.mjs';
 
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
@@ -22,6 +22,33 @@ assert.equal(setVoiceMode(c, 'classic'), true);
 assert.equal(c.voiceMode, 'classic');
 assert.equal(setVoiceMode(c, 'nope'), false);
 assert.equal(c.voiceMode, 'classic');
+
+// Live backend defaults to AI Studio; setLiveBackend accepts only 'aistudio' or 'vertex'.
+assert.equal(DEFAULT_LIVE_BACKEND, 'aistudio');
+assert.equal(setLiveBackend(c, 'vertex'), true);
+assert.equal(c.liveBackend, 'vertex');
+assert.equal(setLiveBackend(c, 'aistudio'), true);
+assert.equal(c.liveBackend, 'aistudio');
+assert.equal(setLiveBackend(c, 'bogus'), false);
+assert.equal(c.liveBackend, 'aistudio');
+assert.deepEqual(cleanVertexProject(''), { ok: true, project: null });
+assert.deepEqual(cleanVertexProject('   '), { ok: true, project: null });
+assert.deepEqual(cleanVertexProject(null), { ok: true, project: null });
+assert.deepEqual(cleanVertexProject('  example-project  '), { ok: true, project: 'example-project' });
+assert.deepEqual(cleanVertexProject('abc123'), { ok: true, project: 'abc123' });
+assert.deepEqual(cleanVertexProject(`a${'b'.repeat(28)}9`), { ok: true, project: `a${'b'.repeat(28)}9` });
+assert.equal(cleanVertexProject('abc12').ok, false, '5 chars is too short');
+assert.equal(cleanVertexProject(`a${'b'.repeat(30)}`).ok, false, '31 chars is too long');
+assert.equal(cleanVertexProject('1abcde').ok, false, 'must start with a letter');
+assert.equal(cleanVertexProject('abcde-').ok, false, 'must end with a letter or digit');
+assert.equal(cleanVertexProject('Example-Project').ok, false, 'must be lowercase');
+assert.equal(cleanVertexProject('my_project_1').ok, false, 'underscores rejected');
+assert.equal(cleanVertexProject('{"private_key":"secret"}').ok, false);
+assert.equal(cleanVertexProject('AIzaSyFakeKeyValue1234567890').ok, false, 'API key prefix rejected');
+assert.equal(cleanVertexProject('sk-proj-abc1234567890').ok, false, 'key-like prefix rejected');
+assert.equal(cleanVertexProject('ya29.fake-token-value').ok, false, 'token prefix rejected');
+assert.equal(cleanVertexProject('ghp_fakeToken1234567890').ok, false, 'token prefix rejected');
+assert.equal(cleanVertexProject('bad project with spaces').ok, false);
 
 // The Live voice: the configured one, else the one closest to the current look's voice.
 assert.equal(liveVoiceOf({ liveVoice: 'Kore' }, 'Charon'), 'Kore');
@@ -59,7 +86,7 @@ assert.match(page, /class="providers" id="providers"/, 'three sign-in cards a ro
 assert.match(guide, /send\(\{ type: 'ob_voicemode', mode: id \}\)/);
 assert.match(guide, /\['classic', 'Classic', 'Type or talk, any AI you have'\], \['live', 'Live', 'Talk out loud in real time, uses Gemini'\]/);
 assert.match(guide, /ver: \(\) => ai\.version \?\? \(state\?\.voiceMode === 'live' \? 'live' : 'classic'\)/, 'Classic unless Live was saved');
-assert.match(guide, /ready: \(\) => \(ai\.ver\(\) === 'live' \? ai\.geminiOn\(\) : !!state\?\.connected\)/, 'Live continues on a Gemini key');
+assert.match(guide, /ready: \(\) => \(ai\.ver\(\) === 'live' \? \(ai\.liveBackend\(\) === 'vertex' \? true : ai\.geminiOn\(\)\) : !!state\?\.connected\)/, 'Live continues on AI Studio key or Vertex ADC');
 assert.match(guide, /if \(live\) ai\.key = 'gemini';/, 'Live shows the Gemini key field straight away');
 assert.match(guide, /\.\.\.\(gem \? \[ai\.geminiCard\(gem\)\] : \[\]\)/, 'Classic lists a Gemini card after the sign-ins');
 assert.match(guide, /name: 'ai',[^\n]*ready: \(\) => ai\.ready\(\)/);

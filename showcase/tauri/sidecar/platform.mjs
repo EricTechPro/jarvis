@@ -79,6 +79,16 @@ export function cleanMics(m) {
 /** Voice in: Apple's speech on macOS, Parakeet on the PC on Windows and Linux. */
 export const hasVoice = (platform) => platform === 'darwin' || platform === 'win32' || platform === 'linux';
 
+/** Whether Gemini Live mode can run the platform voice helper without the Classic speech model (macOS and Windows). */
+export const canLiveTalk = (platform, voiceMode) => (platform === 'darwin' || platform === 'win32') && voiceMode === 'live';
+
+/** OS privacy settings URI for microphone permissions (null where the platform has none). */
+export const micSettingsUrl = (platform) => (platform === 'win32'
+  ? 'ms-settings:privacy-microphone'
+  : platform === 'darwin'
+    ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
+    : null);
+
 /** The speech model has to be downloaded first (Parakeet): Windows and Linux. */
 export const needsVoiceModel = (platform) => platform === 'win32' || platform === 'linux';
 

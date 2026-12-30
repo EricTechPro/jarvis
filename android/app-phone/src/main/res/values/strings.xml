@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Nexus Companion</string>
+    <string name="notif_channel_status_name">Connection status</string>
+    <string name="notif_channel_status_desc">Persistent status while connected to your Nexus desktop.</string>
+    <string name="notif_channel_alerts_name">Device alerts</string>
+    <string name="notif_channel_alerts_desc">Locate alerts and prompts requiring your tap.</string>
+    <string name="notif_action_disconnect">Disconnect</string>
+    <string name="notif_action_stop_locate">Stop ringing</string>
+    <string name="notif_status_disconnected">Disconnected</string>
+    <string name="notif_status_connecting">Connecting to Nexus desktop…</string>
+    <string name="notif_status_authenticating">Authenticating securely…</string>
+    <string name="notif_status_connected">Connected to %1$s</string>
+    <string name="notif_status_reconnecting">Reconnecting (attempt %1$d)…</string>
+    <string name="notif_status_error">Connection stopped: %1$s</string>
+    <string name="notif_locate_title">Finding your phone</string>
+    <string name="notif_locate_body">Nexus locate alert is active. Tap to stop.</string>
+</resources>

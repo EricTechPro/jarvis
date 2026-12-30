@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "response",
+  "cmdId": "cmd-00000001",
+  "sessionId": "session_abc123456789",
+  "ts": 1798500000500,
+  "deviceId": "phone-2",
+  "ok": true,
+  "status": "done",
+  "message": "Opened YouTube on Phone 2",
+  "data": {
+    "app": "YouTube"
+  }
+}

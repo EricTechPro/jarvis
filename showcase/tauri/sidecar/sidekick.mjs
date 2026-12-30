@@ -34,7 +34,7 @@ import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
-import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf } from './voicemode.mjs';
+import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, cleanVertexProject, liveVoiceOf, resolveLiveBackend, setLiveBackend, setLiveVoice, setVoiceMode, shouldKeepProvider, voiceModeOf } from './voicemode.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
@@ -55,10 +55,11 @@ import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
+import { VERTEX_DEFAULT_LIVE_LOCATION, VERTEX_DEFAULT_LOCATION, VERTEX_DEFAULT_MODEL, VertexAgent, resolveVertexConfig, resolveVertexLiveConfig } from './vertex.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
-import { canCircle, canSnap, cleanMics, highlightChord, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
+import { canCircle, canLiveTalk, canSnap, cleanMics, highlightChord, micSettingsUrl, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
 import { openAuth, accountKeys, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
 import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
@@ -114,11 +115,11 @@ const OAUTH = {
   // The current sign-in's ID token skips OpenAI's account picker.
   openai: async (cb, signal) => { const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null); return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal }); },
 };
-const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models' };
+const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), vertex: 'Vertex AI', local: 'Local models' };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
 const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
-const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gemini-3.8-flash' };
+const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gemini-3.8-flash', vertex: VERTEX_DEFAULT_MODEL };
 
 // ---------- config ----------
 // On Windows, Ctrl+Alt is AltGr on many keyboards (Ctrl+Alt+S types "ś" in Polish), so it uses Ctrl+Shift.
@@ -143,6 +144,10 @@ const DEFAULTS = {
   voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (speech to text, the brain, text to speech) or 'live' (a Gemini Live call)
   liveVoice: null, // the Gemini Live voice (a prebuilt one); null follows the look's Gemini voice
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
+  liveBackend: 'aistudio', // 'aistudio' (existing default) or 'vertex' (Google Cloud Vertex AI via ADC)
+  vertexProject: null, // GCP project ID for Vertex AI (falls back to GOOGLE_CLOUD_PROJECT)
+  vertexLocation: VERTEX_DEFAULT_LOCATION, // Vertex AI text location ('global' for gemini-3.8-flash)
+  vertexLiveLocation: VERTEX_DEFAULT_LIVE_LOCATION, // Vertex AI Live location ('asia-south1' for gemini-3.8-live), kept separate from vertexLocation
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
   tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
@@ -265,9 +270,11 @@ let voiceProblemAt = 0;
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
 // and model's are only made once.
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
+let liveCallOpen = () => false; // reassigned after liveCall is created, avoiding any TDZ at startup
 const speech = createSpeaker({
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
   emit: (m) => ui(m),
+  isLive: () => liveCallOpen(),
   log: (kind, data) => logLine(kind, data),
   // Once in a while, not on every reply: the text is there either way.
   onProblem: (what) => {
@@ -537,7 +544,68 @@ async function removeServer(id) {
 // Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits).
 const canRun = (p, id) => !!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k));
 const runnable = (p) => getModelsForProvider(p).filter((m) => canRun(p, m.id));
+const vertexOpts = () => ({ project: config.vertexProject || undefined, location: config.vertexLocation || VERTEX_DEFAULT_LOCATION });
+const vertexLiveOpts = () => ({ project: config.vertexProject || undefined, location: config.vertexLiveLocation || process.env.GOOGLE_CLOUD_LIVE_LOCATION || VERTEX_DEFAULT_LIVE_LOCATION });
+// Existence-only ADC check: never reads, parses, logs, or returns credential file contents or paths.
+function vertexStatus() {
+  const candidates = [];
+  if (process.env.GOOGLE_APPLICATION_CREDENTIALS) candidates.push(process.env.GOOGLE_APPLICATION_CREDENTIALS);
+  if (process.env.CLOUDSDK_CONFIG) candidates.push(path.join(process.env.CLOUDSDK_CONFIG, 'application_default_credentials.json'));
+  candidates.push(process.platform === 'win32'
+    ? path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'gcloud', 'application_default_credentials.json')
+    : path.join(HOME, '.config', 'gcloud', 'application_default_credentials.json'));
+  const adcDetected = candidates.some((p) => { try { return !!p && existsSync(p); } catch { return false; } });
+  const projectFromEnv = Boolean((process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT || '').trim());
+  return { adcDetected, projectFromEnv };
+}
+const vertexUiState = () => {
+  const lb = resolveLiveBackend(config);
+  return {
+    liveBackend: lb.ok ? lb.backend : config.liveBackend,
+    vertexProject: config.vertexProject || '',
+    vertexLocation: config.vertexLocation || VERTEX_DEFAULT_LOCATION,
+    vertexLiveLocation: config.vertexLiveLocation || VERTEX_DEFAULT_LIVE_LOCATION,
+    vertexStatus: vertexStatus(),
+  };
+};
+function switchLiveBackend(backend) {
+  const was = resolveLiveBackend(config);
+  if (!setLiveBackend(config, backend)) return false;
+  if (!was.ok || was.backend !== backend) liveCall.hangUp('switch');
+  saveConfig(); menu();
+  return true;
+}
+function saveVertexSettings(m, note) {
+  const cleaned = cleanVertexProject(m?.project);
+  if (!cleaned.ok) { note?.(cleaned.message, true); return false; }
+  const liveLocation = String(m?.liveLocation ?? '').trim() || VERTEX_DEFAULT_LIVE_LOCATION;
+  const location = String(m?.location ?? '').trim() || VERTEX_DEFAULT_LOCATION;
+  const probeProject = cleaned.project || 'validation-only';
+  const liveCheck = resolveVertexLiveConfig({ project: probeProject, liveLocation });
+  if (!liveCheck.ok) { note?.(`Invalid Live region: ${liveCheck.message}`, true); return false; }
+  const textCheck = resolveVertexConfig({ project: probeProject, location });
+  if (!textCheck.ok) { note?.(`Invalid text region: ${textCheck.message}`, true); return false; }
+  const prevProject = config.vertexProject || null;
+  const prevLiveLocation = config.vertexLiveLocation || VERTEX_DEFAULT_LIVE_LOCATION;
+  const changed = prevProject !== cleaned.project || prevLiveLocation !== liveCheck.location;
+  config.vertexProject = cleaned.project;
+  config.vertexLiveLocation = liveCheck.location;
+  config.vertexLocation = textCheck.location;
+  if (changed && liveCall.open) liveCall.hangUp('switch');
+  saveConfig(); menu();
+  const st = vertexStatus();
+  const needsProj = !config.vertexProject && !st.projectFromEnv;
+  note?.(needsProj ? 'Vertex settings saved. Enter a project ID or set GOOGLE_CLOUD_PROJECT before calling.'
+    : st.adcDetected ? 'Vertex AI Live settings saved.'
+    : 'Vertex settings saved. For local ADC, run gcloud auth application-default login.', false);
+  return true;
+}
 function ensureModel() {
+  if (config.provider === 'vertex') {
+    if (!config.model) config.model = VERTEX_DEFAULT_MODEL;
+    // Never silently fall back to another provider when Vertex AI was explicitly chosen.
+    return resolveVertexConfig(vertexOpts()).ok;
+  }
   if (config.provider && getModel(config.model) && canRun(config.provider, config.model)) return true;
   // A local model stays picked while its server is closed; the request says to open it.
   if (config.provider === 'local' && parseLocalModelId(config.model ?? '') && signedIn.get('local')) return true;
@@ -996,6 +1064,15 @@ async function agentModel(override) {
   }
   if (!use) throw failure ?? new Error(`No AI model is ready for an agent. Tell ${userName} to check the Model page in ${PANEL}.`);
   const provider = use.provider, model = use.model;
+  if (provider === 'vertex') {
+    const vcfg = resolveVertexConfig(vertexOpts());
+    if (!vcfg.ok) throw new Error(vcfg.message);
+    return {
+      provider: 'vertex', model, route: 'vertex', vertex: vertexOpts(),
+      thinking: thinkingFor(slot, provider, model),
+      budget: Math.round(getContextWindow(model, { provider }) * 0.6),
+    };
+  }
   const m = getModel(model), c = cc ? {} : await credsFor(provider, model).catch(() => ({}));
   return {
     provider, model, route: cc ? 'claude-code' : 'api', cc: cc ?? undefined,
@@ -1047,6 +1124,10 @@ function makeAgent(cc) {
     });
     return;
   }
+  if (config.provider === 'vertex') {
+    agent = new VertexAgent({ ...common, ...vertexOpts() });
+    return;
+  }
   agent = new Agent({
     ...common,
     provider: config.provider,
@@ -1079,7 +1160,7 @@ async function playTour() {
   const t = tourPending;
   if (!t || busy) return;
   tourPending = null;
-  const voice = VOICE_ON() ? speech.start() : null;
+  const voice = VOICE_ON() && !liveCall.open ? speech.start() : null;
   turnVoice = voice;
   // Like the rest of the app's drawings it can be cleared, and it also goes by itself a while after it's done.
   try { await ink.show(tourBeats(userName, lookName(), t.goal, { mac: MAC }), `tour-${++tours}`, { fade: 45 }); }
@@ -1095,7 +1176,7 @@ async function playShowcase() {
   endShowcase(null);
   ink.clear(); // a replay starts clean, even while the last one is still fading
   const me = showcase = { id: `showcase-${++showcases}`, watch: null, drawn: false };
-  const voice = VOICE_ON() ? speech.start() : null;
+  const voice = VOICE_ON() && !liveCall.open ? speech.start() : null;
   turnVoice = voice;
   try { await ink.show(showcaseBeats(userName, lookName()), me.id, { fade: 2.5 }); }
   catch (e) { console.error('showcase', e); if (showcase === me) endShowcase('failed'); }
@@ -1218,7 +1299,7 @@ function applyPendingFold() {
 // ---------- the memory pass ----------
 // Facts come only from here: what the fold call returns, and a pass over a conversation as it ends.
 async function sideRoute() {
-  return { provider: config.provider, model: config.model, cc: await claudeCodeRoute(), credsFor: (m) => credsFor(config.provider, m), cwd: WORKDIR, chatThinking: CHAT_THINKING };
+  return { provider: config.provider, model: config.model, cc: await claudeCodeRoute(), credsFor: (m) => credsFor(config.provider, m), ...(config.provider === 'vertex' ? { vertex: vertexOpts() } : {}), cwd: WORKDIR, chatThinking: CHAT_THINKING };
 }
 async function learnFacts(facts) {
   const added = [];
@@ -1368,6 +1449,10 @@ async function readyAgent() {
   await resumed;
   await voiceKeysLoaded;
   await refreshAuth({ cached: true });
+  if (config.provider === 'vertex') {
+    const vcfg = resolveVertexConfig(vertexOpts());
+    if (!vcfg.ok) return vcfg.message;
+  }
   if (!ensureModel()) { openPanel('model'); return 'Sign in to an AI provider first: I opened the Model page for you. Then ask me again!'; }
   if (config.provider === 'local') {
     if (!getModel(config.model)) await syncLocal();
@@ -1433,6 +1518,11 @@ const stir = desk.stir;
 const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system()}\n\n${l.turn}\n${l.memory}`; };
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
+    const lb = resolveLiveBackend(config);
+    if (!lb.ok) throw Object.assign(new Error(lb.message), { reason: lb.reason });
+    if (lb.backend === 'vertex') {
+      return createLiveBrain({ emit, vertex: vertexLiveOpts(), model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
+    }
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
   },
@@ -1445,6 +1535,7 @@ const liveCall = createLiveCall({
   // A hung-up call gets the memory pass a Classic conversation gets when it ends (logged as memory, why live_<how>).
   onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
 });
+liveCallOpen = () => liveCall.open;
 // news: the agent ids this system turn passes on.
 const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
 async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false) {
@@ -1475,7 +1566,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
-  const voice = VOICE_ON() ? speech.start() : (speech.stop(), null);
+  // Never start or stop Classic TTS while a Live call is open (speech.stop() would mute Live playback).
+  const voice = liveCall.open ? null : (VOICE_ON() ? speech.start() : (speech.stop(), null));
   turnVoice = voice;
   if (voice && intro) guideVoices.add(voice.id);
   const spoken = voice && new SpeechText((t) => voice.say(t), speech.localOpts?.());
@@ -1737,7 +1829,7 @@ async function oauthLogin(provider, id = `l${++loginSeq}`) {
     // Claude Code keeps Claude's token itself (signInWithClaudeCode saved the marker).
     if (provider !== 'anthropic') await auth.setCredentials(dualAuthProvider(provider)?.oauthKey ?? provider, creds);
     await refreshAuth();
-    if (!config.provider || !signedIn.get(config.provider)) { config.provider = null; ensureModel(); }
+    if (!shouldKeepProvider(config.provider, null, (p) => signedIn.get(p))) { config.provider = null; ensureModel(); }
     agent = null;
     if (onboarding) { tell({ phase: 'done' }); obState(); }
     else {
@@ -1798,7 +1890,7 @@ async function signOut(provider) {
   }
   await refreshAuth();
   if (provider === 'gemini') await syncGeminiVoiceKey();
-  if (config.provider === provider || !signedIn.get(config.provider)) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
+  if (!shouldKeepProvider(config.provider, provider, (p) => signedIn.get(p))) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
   agent = null; menu();
   say(`${label} is removed.`, 'happy'); panelNote(`${label} is removed.`);
 }
@@ -1821,8 +1913,8 @@ function setLook(l) {
   else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
   else speech.setLocalVoice(studioVoice());
   ui({ kind: 'look', look: l }); menu();
-  // Spoken only: the picker shows the words. Not over a reply, and a quick run of picks only says the last one.
-  if (changed && VOICE_ON() && !busy) {
+  // Spoken only: the picker shows the words. Not over a reply, not over an open Live call, and a quick run of picks only says the last one.
+  if (changed && VOICE_ON() && !busy && !liveCall.open) {
     speech.stop();
     const v = speech.start();
     if (onboarding) guideVoices.add(v.id);
@@ -1837,7 +1929,7 @@ async function setReplies(mode) {
   if (config.replies === mode) return;
   config.replies = mode; saveConfig();
   agentStale = true; // the spoken and written styles are different prompts
-  if (mode === 'text') { speech.stop(); speech.stopWarm?.(); } // no spoken replies: VoiceStudio isn't kept warm either
+  if (mode === 'text') { if (!liveCall.open) speech.stop(); speech.stopWarm?.(); } // no spoken replies: VoiceStudio isn't kept warm either
   menu(); if (onboarding) obState();
   if (mode === 'voice') speakLine('Voice is on. This is how I sound.');
   else say('Text only from now on.', 'happy');
@@ -1846,7 +1938,7 @@ async function setReplies(mode) {
 // A line from the app itself (not the model), shown and spoken.
 function speakLine(text, mood = 'happy') {
   say(text, mood);
-  const v = config.replies === 'voice' ? speech.start() : null;
+  const v = config.replies === 'voice' && !liveCall.open ? speech.start() : null;
   if (v && onboarding) guideVoices.add(v.id); // heard in the setup guide, where it was switched on
   if (v) { v.say(text); v.end(); }
 }
@@ -2335,7 +2427,7 @@ function panelState() {
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    voiceMode: voiceModeOf(config), ...vertexUiState(), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -2362,7 +2454,7 @@ const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.sp
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
 // Live mode on the Mac runs the helper even with Classic talking off: a call needs its chord and its mic, not the
 // speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
-const liveTalk = () => MAC && voiceModeOf(config) === 'live';
+const liveTalk = () => canLiveTalk(process.platform, voiceModeOf(config));
 const voiceConfig = () => {
   send({ type: 'voice_config', enabled: VOICE_OK && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: voiceModeOf(config) === 'live', ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
@@ -2410,7 +2502,7 @@ let mics = { list: [], auto: '' };
 const micPick = () => send({ type: 'voice_mic', id: config.mic ?? '' });
 function onVoice(m) {
   if (m.type === 'voice_state') { voiceBusy = m.state === 'listening' || m.state === 'processing'; stir(); }
-  if (m.type === 'voice_state' && m.state === 'listening') { interruptQuietly('listening'); speech.stop(); warmUp(); if (VOICE_ON()) speech.prewarm(); } // talking over it stops it
+  if (m.type === 'voice_state' && m.state === 'listening') { if (!liveCall.open) { interruptQuietly('listening'); speech.stop(); } warmUp(); if (VOICE_ON() && !liveCall.open) speech.prewarm(); } // talking over it stops it
   else if (m.type === 'voice_state' && m.state === 'processing') frontSoon = { at: Date.now(), p: whereNow() };
   else if (m.type === 'voice' && m.text?.trim()) {
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
@@ -2423,7 +2515,7 @@ function onVoice(m) {
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
   else if (m.type === 'voice_error') {
     if (m.code === 'live_mic') {
-      if (m.reason === 'permission') openUrl(`x-apple.systempreferences:com.apple.preference.security?${PRIVACY.microphone}`);
+      if (m.reason === 'permission') { const url = micSettingsUrl(process.platform); if (url) openUrl(url); }
       if (m.message) problem('hearing', `live_mic: ${m.message}`);
       return liveCall.fail(m.reason === 'permission' ? 'mic_permission' : 'mic', m.reason);
     }
@@ -2458,6 +2550,7 @@ async function onCli(action) {
   if (action === 'list') return showList({ seconds: 20, toggle: true });
   if (action === 'ask') return onMenu('ask');
   if (action !== 'talk' || !VOICE_OK) return;
+  if (liveTalk()) { send({ type: 'talk_toggle' }); return; }
   if (!config.voice) return say(`Voice is off. Switch it on on the Listening page in ${PANEL}.`, 'happy');
   if (!voiceReady()) return startVoiceDownload();
   send({ type: 'talk_toggle' });
@@ -2485,7 +2578,7 @@ function shellAnswer(m) {
 let barAsk = null;
 async function typeToAsk({ interrupt = false, value = '' } = {}) {
   warmUp();
-  if (VOICE_ON()) speech.prewarm(); // the reply may be spoken: its socket opens while they type
+  if (VOICE_ON() && !liveCall.open) speech.prewarm(); // the reply may be spoken: its socket opens while they type
   frontSoon = { at: Date.now(), p: whereNow() }; // and the front window, as for talking
   const ctl = barAsk = new AbortController();
   const text = await ask({ placeholder: 'Ask me anything…', bar: true, ...(value ? { value } : {}) }, ctl.signal);
@@ -2596,6 +2689,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
+  else if (/^livebackend_(aistudio|vertex)$/.test(id)) switchLiveBackend(id.slice(12));
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {
@@ -2857,7 +2951,7 @@ function obState() {
     // global shortcuts (bind: the commands to bind in the desktop's settings instead) and no Cursor size.
     snap: SNAP_OK, circle: CIRCLE_OK, session: SESSION, bind: HOTKEYS_OK ? null : BIND, sizes: SIZES,
     step: config.onboardStep ?? 0,
-    voiceMode: voiceModeOf(config), // the step-2 pick: Classic (any brain) or Live (a Gemini Live call, needs a Gemini key)
+    voiceMode: voiceModeOf(config), ...vertexUiState(), // the step-2 pick: Classic (any brain) or Live (AI Studio or Vertex AI)
     oauth: signInCards(Object.keys(OAUTH), (id) => oauthOn.get(id), PROVIDER_LABELS),
     apikey: keyCards(AUTH_PROVIDERS, (id) => keyOn.get(id)),
     connected: current && signedIn.get(config.provider) ? { provider: PROVIDER_LABELS[config.provider] ?? config.provider, model: current.name } : null,
@@ -2931,6 +3025,13 @@ async function onGuide(m) {
   else if (m.type === 'chat_skip') { endIntro(); config.introDone = true; saveConfig(); menu(); }
   else if (m.type === 'chat_forget' && typeof m.id === 'string') { await forgetFact(m.id); ob({ kind: 'chat_facts', facts: introFacts() }); menu(); }
   else if (m.type === 'ob_voicemode') { switchVoiceMode(m.mode); obState(); } // Classic or Live, picked on step 2
+  else if (m.type === 'ob_livebackend') { switchLiveBackend(m.backend); obState(); }
+  else if (m.type === 'ob_vertex') {
+    let result = null;
+    const saved = saveVertexSettings(m, (text, bad) => { result = { kind: 'vertex', ok: !bad, error: bad ? text : null, message: bad ? null : text }; });
+    if (saved) obState();
+    if (result) ob(result);
+  }
   else if (m.type === 'ob_step') { config.onboardStep = Math.max(0, Math.min(9, m.step | 0)); saveConfig(); } // 0 to 9: the guide's ten steps
   // Voice needs a working key first: without one, the guide asks for it (ob_fishkey or ob_geminikey) instead.
   else if (m.type === 'ob_replies' && (m.mode === 'text' || (m.mode === 'voice' && speech.on))) { await voiceKeysLoaded; await setReplies(m.mode); }
@@ -2987,6 +3088,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
+  else if (m.type === 'panel_vertex') { saveVertexSettings(m, panelNote); panel(); }
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {
     retired.then((notes) => { if (notes.length) { retired = Promise.resolve([]); say(`${notes.join(' ')} Do it on the Model page in ${PANEL}.`, 'concerned'); } });
@@ -3011,7 +3113,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'live_cancel') cancelHighlightOpen(liveCall);
   // A circle drawn with the highlight keys in a call: the circled area goes in as a look (the call stays as it is, or opens).
   else if (m.type === 'live_look') { if (voiceModeOf(config) === 'live') lookAtArea(liveCall, m.area, { prepare: fitImage, read: (f) => fs.readFile(f), remove: (f) => { fs.unlink(f).catch(() => {}); }, quiet: () => { interruptQuietly('live'); speech.stop(); } }).catch((e) => say(problem('screen', e).text, 'concerned')); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }
-  else if (m.type === 'live_hangup') { if (!liveCall.hangUp(m.via === 'esc' ? 'esc' : 'tap')) ui({ kind: 'live', state: 'closed' }); }
+  else if (m.type === 'live_hangup') { if (!liveCall.hangUp(m.via === 'esc' ? 'esc' : m.via === 'hide' ? 'hide' : 'tap')) ui({ kind: 'live', state: 'closed' }); }
   else if (m.type === 'live_pcm' && typeof m.data === 'string') liveCall.pcm(m.data);
   else if (m.type === 'system_sleep') liveCall.hangUp('sleep');
   else if (m.type === 'write_tap') onWriteTap();

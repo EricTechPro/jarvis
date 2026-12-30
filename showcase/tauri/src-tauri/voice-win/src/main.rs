@@ -50,11 +50,18 @@ fn mic_error(e: &MicError) -> Value {
     json!({ "type": "error", "code": "no_input", "reason": e.reason, "message": e.detail })
 }
 
+/// The error the app shows when the Live call's microphone can't be used (matches sidekick.mjs `live_mic`).
+fn live_mic_error(e: &MicError) -> Value {
+    let reason = if e.reason == "blocked" { "permission" } else { e.reason };
+    json!({ "type": "error", "code": "live_mic", "reason": reason, "message": e.detail })
+}
+
 pub enum Ev {
     Cmd(Value),
     StdinClosed,
     Level(f64),
     AudioFailed(MicError),
+    LiveFailed(MicError),
     Text { take: u64, text: String, last: bool, wake: bool },
     EngineFailed(String),
 }
@@ -248,6 +255,10 @@ struct Voice {
     // This take was started by the phrase, which took this many words: they aren't part of what was said.
     woke: bool,
     wake_words: usize,
+    // Gemini Live mode: the chord's tap emits live_toggle, wake emits live_wake, and live_capture owns live_source.
+    live_mode: bool,
+    live_wanted: bool,
+    live_source: Option<Source>,
     tx: Sender<Ev>,
     t0: Instant,
 }
@@ -296,6 +307,9 @@ impl Voice {
             wake_reading: false,
             woke: false,
             wake_words: 0,
+            live_mode: false,
+            live_wanted: false,
+            live_source: None,
             tx,
             t0: Instant::now(),
         }
@@ -320,7 +334,7 @@ impl Voice {
     fn tick(&mut self) {
         let now = self.now();
         self.tick_keys(now, keys::held());
-        self.ink.set_armed(matches!(self.phase, Phase::Armed | Phase::Holding), now);
+        self.ink.set_armed(!self.live_mode && matches!(self.phase, Phase::Armed | Phase::Holding), now);
         self.ink.follow(now);
         match self.phase {
             Phase::Holding | Phase::HandsFree => self.maybe_read(now),
@@ -378,6 +392,12 @@ impl Voice {
                     log("not a talk: the chord was part of a shortcut");
                     self.cancel();
                     self.blocked = true;
+                } else if self.live_mode {
+                    // Live mode: tapping the talk chord toggles the call; Parakeet is not needed.
+                    if released {
+                        self.phase = Phase::Idle;
+                        emit(json!({ "type": "live_toggle" }));
+                    }
                 } else if released {
                     self.phase = Phase::HandsFree;
                     self.show_listening("handsfree", now);
@@ -437,7 +457,8 @@ impl Voice {
         self.read_len = 0;
         self.heard_len = 0;
         // Start the mic now so the first word isn't lost (a shortcut cancels it a moment later).
-        if self.engine.is_some() && keys::mic_allowed() {
+        // In Live mode the call's mic is opened by live_capture, never by the chord.
+        if !self.live_mode && self.engine.is_some() && keys::mic_allowed() {
             self.start_audio();
         }
     }
@@ -648,8 +669,12 @@ impl Voice {
     }
 
     /// The talk shortcut where the keys can't be watched (`jarvis --talk`): the first one starts listening
-    /// hands-free, the next one sends what was said (so does a pause).
+    /// hands-free, the next one sends what was said (so does a pause). In Live mode it toggles the call.
     fn toggle(&mut self) {
+        if self.live_mode {
+            emit(json!({ "type": "live_toggle" }));
+            return;
+        }
         match self.phase {
             Phase::Idle | Phase::Wake => self.listen_now(None),
             Phase::Armed | Phase::Holding | Phase::HandsFree => {
@@ -696,9 +721,9 @@ impl Voice {
         }
     }
 
-    // Never asks for anything: wake listening starts only once the model is there and the mic is allowed.
+    // Never asks for anything: wake listening starts only once the model is there, no Live call wants the mic, and the mic is allowed.
     fn wake_allowed(&mut self, now: f64) -> bool {
-        if !self.wake_on || self.wake_hold || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
+        if !self.wake_on || self.wake_hold || self.live_wanted || self.live_source.is_some() || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
             return false;
         }
         if !keys::mic_allowed() {
@@ -796,6 +821,13 @@ impl Voice {
         };
         log(&format!("wake: heard the phrase (distance {})", scan.distance.unwrap_or(0)));
         let now = self.now();
+        if self.live_mode {
+            // In Live mode the wake phrase asks the sidecar to open a Live call instead of starting a Parakeet take.
+            self.stop_wake();
+            self.wake_cooldown_until = now + WAKE_COOLDOWN;
+            emit(json!({ "type": "live_wake" }));
+            return;
+        }
         // Same mic, same buffer from where the phrase began: the rest of the sentence is already the take's start.
         let start = self.utter.take().unwrap_or(0);
         {
@@ -817,6 +849,82 @@ impl Voice {
         self.show_listening("wake", now);
     }
 
+    // ---------- Gemini Live mode ----------
+
+    fn set_live_mode(&mut self, on: bool) {
+        if on == self.live_mode {
+            return;
+        }
+        if on {
+            // Cancel any active Parakeet wake/take before entering Live mode so modes never fight over the mic.
+            if self.phase == Phase::Wake {
+                self.stop_wake();
+            } else if self.phase != Phase::Idle {
+                self.cancel();
+            }
+        }
+        self.live_mode = on;
+        if !on {
+            self.set_live_capture(false);
+        }
+        log(if on { "live mode on" } else { "live mode off" });
+    }
+
+    fn set_live_capture(&mut self, on: bool) {
+        self.live_wanted = on;
+        if !on {
+            self.stop_live_capture();
+            return;
+        }
+        if !self.live_mode {
+            log("live capture refused: not in live mode");
+            self.live_wanted = false;
+            return;
+        }
+        if self.live_source.is_some() {
+            return;
+        }
+        // Close wake listening or any Parakeet capture before opening the Live stream (never overlap mic handles).
+        if self.phase == Phase::Wake {
+            self.stop_wake();
+        } else if self.phase != Phase::Idle {
+            self.cancel();
+        }
+        if self.test_audio.is_none() && !keys::mic_allowed() {
+            log("live mic: permission denied");
+            self.live_wanted = false;
+            emit(live_mic_error(&MicError::new("blocked", "Windows microphone permission is turned off.")));
+            return;
+        }
+        let started = match &self.test_audio {
+            Some(p) => audio::play_live_file(p).map_err(|e| MicError::new("failed", e)),
+            None => {
+                let tx = self.tx.clone();
+                audio::open_live_mic(move |e| {
+                    let _ = tx.send(Ev::LiveFailed(e));
+                })
+            }
+        };
+        match started {
+            Ok(src) => {
+                self.live_source = Some(src);
+                log("live capture started");
+            }
+            Err(e) => {
+                log(&format!("live mic: {} ({})", e.detail, e.reason));
+                self.live_wanted = false;
+                emit(live_mic_error(&e));
+            }
+        }
+    }
+
+    fn stop_live_capture(&mut self) {
+        if self.live_source.take().is_some() {
+            // Dropping Source drops the cpal::Stream / stops play_live_file and exits the PCM emitter thread cleanly.
+            log("live mic: closed");
+        }
+    }
+
     /// Returns true when Jarvis has gone (stdin closed) and the helper should exit.
     fn handle(&mut self, ev: Ev) -> bool {
         match ev {
@@ -824,6 +932,8 @@ impl Voice {
                 Some("cancel") => self.external_cancel(),
                 Some("listen") => self.listen_now(msg.get("wait").and_then(Value::as_f64)),
                 Some("toggle") => self.toggle(),
+                Some("live_mode") => self.set_live_mode(msg.get("on").and_then(Value::as_bool) == Some(true)),
+                Some("live_capture") => self.set_live_capture(msg.get("on").and_then(Value::as_bool) == Some(true)),
                 // The panel's mic picker: the list, and a pick (a name from it; none or "" is the default), used from the
                 // next time the mic opens.
                 Some("mics") => emit(audio::mics()),
@@ -847,7 +957,11 @@ impl Voice {
                 // Muting the speakers while listening is macOS-only for now.
                 _ => {}
             },
-            Ev::StdinClosed => return true,
+            Ev::StdinClosed => {
+                self.stop_live_capture();
+                self.stop_wake();
+                return true;
+            }
             Ev::Level(v) => self.on_level(v),
             Ev::AudioFailed(e) => {
                 log(&format!("audio stream: {} ({})", e.detail, e.reason));
@@ -860,6 +974,12 @@ impl Voice {
                     emit(mic_error(&e));
                     self.cancel();
                 }
+            }
+            Ev::LiveFailed(e) => {
+                log(&format!("live audio stream: {} ({})", e.detail, e.reason));
+                self.live_wanted = false;
+                self.stop_live_capture();
+                emit(live_mic_error(&e));
             }
             Ev::Text { take, text, wake: true, .. } => self.on_wake_text(take, text),
             Ev::Text { take, text, last, wake: false } => self.on_text(take, text, last),
@@ -954,7 +1074,9 @@ fn main() {
         voice.tick();
     }
     // Let the engine thread finish (a model still loading included) before exiting: tearing ONNX Runtime
-    // down under it crashes.
+    // down under it crashes. Release any active Live or wake mic stream first.
+    voice.stop_live_capture();
+    voice.stop_wake();
     drop(voice);
     if let Some(h) = engine_thread {
         let _ = h.join();
@@ -1234,6 +1356,86 @@ mod tests {
         v.handle(Ev::AudioFailed(MicError::new("lost", "unplugged")));
         assert_eq!(v.phase, Phase::Idle, "the take ends");
         assert!(v.source.is_none(), "the microphone is off");
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn live_mic_error_maps_blocked_to_permission_and_preserves_other_reasons() {
+        let blocked = live_mic_error(&MicError::new("blocked", "access denied"));
+        assert_eq!(blocked["code"], "live_mic");
+        assert_eq!(blocked["reason"], "permission");
+        assert_eq!(blocked["message"], "access denied");
+
+        for reason in ["busy", "missing", "lost", "failed"] {
+            let v = live_mic_error(&MicError::new(reason, "detail"));
+            assert_eq!(v["code"], "live_mic");
+            assert_eq!(v["reason"], reason);
+            assert_eq!(v["message"], "detail");
+        }
+    }
+
+    #[test]
+    fn live_mode_toggle_works_without_parakeet_model() {
+        let (tx, _events) = mpsc::channel();
+        let mut v = Voice::new(None, None, tx);
+        v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": true })));
+        assert!(v.live_mode);
+        let now = v.now();
+        v.tick_keys(now, keys::Held { mods: v.chord, altgr: false });
+        assert_eq!(v.phase, Phase::Armed);
+        assert!(v.source.is_none(), "live mode never opens the Parakeet mic on chord press");
+        // First release call starts the debounce timer; second call after RELEASE_DEBOUNCE completes the tap.
+        v.tick_keys(now + 0.01, keys::Held { mods: 0, altgr: false });
+        v.tick_keys(now + 0.01 + RELEASE_DEBOUNCE + 0.01, keys::Held { mods: 0, altgr: false });
+        assert_eq!(v.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn live_mode_wake_stops_wake_instead_of_opening_take() {
+        let (mut v, jobs, wav) = voice();
+        v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": true })));
+        wake_cmd(&mut v, "wake", true);
+        v.tick();
+        assert_eq!(v.phase, Phase::Wake);
+        let job = heard_something(&mut v, &jobs);
+        v.handle(Ev::Text { take: job.take, text: "Hey Jarvis".into(), last: false, wake: true });
+        assert_eq!(v.phase, Phase::Idle, "live wake does not enter a Parakeet take");
+        assert!(v.source.is_none(), "wake mic closed");
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn live_capture_and_wake_never_overlap_and_cleanup_releases_mic() {
+        let (mut v, _jobs, wav) = voice();
+        // Refused when live_mode is off.
+        v.handle(Ev::Cmd(json!({ "cmd": "live_capture", "on": true })));
+        assert!(!v.live_wanted);
+        assert!(v.live_source.is_none());
+
+        // Enable live_mode and wake, then start live_capture (uses test_audio WAV, no real mic).
+        v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": true })));
+        wake_cmd(&mut v, "wake", true);
+        v.tick();
+        assert_eq!(v.phase, Phase::Wake);
+        assert!(v.source.is_some());
+
+        v.handle(Ev::Cmd(json!({ "cmd": "live_capture", "on": true })));
+        assert!(v.live_wanted);
+        assert!(v.live_source.is_some());
+        assert_eq!(v.phase, Phase::Idle, "wake stopped before Live capture opened");
+        assert!(v.source.is_none(), "wake mic released");
+        assert!(!v.wake_allowed(v.now()), "wake stays blocked while Live capture is active");
+
+        // Error drops live_source and clears live_wanted.
+        v.handle(Ev::LiveFailed(MicError::new("lost", "unplugged")));
+        assert!(!v.live_wanted);
+        assert!(v.live_source.is_none());
+
+        // StdinClosed cleanly stops active Live capture and requests exit.
+        v.handle(Ev::Cmd(json!({ "cmd": "live_capture", "on": true })));
+        assert!(v.live_source.is_some());
+        assert!(v.handle(Ev::StdinClosed));
+        assert!(v.live_source.is_none());
         let _ = std::fs::remove_file(wav);
     }
 }

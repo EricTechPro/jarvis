@@ -1,0 +1,96 @@
+name: Android Companion CI
+
+on:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.11.1 with caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Run Kotlin/JVM unit tests
+        run: >
+          gradle
+          :core:protocol:test
+          :core:capabilities:test
+          :core:crypto:testDebugUnitTest
+          :core:network:testDebugUnitTest
+          :core:store:testDebugUnitTest
+          :app-phone:testDebugUnitTest
+          --no-daemon --stacktrace
+
+      - name: Assemble phone debug APK
+        run: gradle :app-phone:assembleDebug --no-daemon --stacktrace
+
+      - name: Assemble TV debug APK
+        run: gradle :app-tv:assembleDebug --no-daemon --stacktrace
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          mkdir -p artifacts/phone artifacts/tv
+          cp app-phone/build/outputs/apk/debug/*.apk artifacts/phone/
+          cp app-tv/build/outputs/apk/debug/*.apk artifacts/tv/
+          (cd artifacts/phone && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd artifacts/tv && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload phone debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexus-phone-debug-apk
+          path: android/artifacts/phone/
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Upload TV debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexus-tv-debug-apk
+          path: android/artifacts/tv/
+          if-no-files-found: error
+          retention-days: 5
