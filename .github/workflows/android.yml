@@ -62,6 +62,7 @@ jobs:
           :core:crypto:testDebugUnitTest
           :core:network:testDebugUnitTest
           :core:store:testDebugUnitTest
+          :app-phone:testDebugUnitTest
           --no-daemon --stacktrace
 
       - name: Assemble phone debug APK

@@ -1,100 +1,185 @@
 package com.nexus.companion.phone
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import com.nexus.companion.core.capabilities.CapabilityRegistry
-import com.nexus.companion.core.network.ConnectionState
-import com.nexus.companion.core.network.NexusEndpoint
-import com.nexus.companion.core.protocol.ProtocolConstants
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nexus.companion.phone.service.CompanionService
+import com.nexus.companion.phone.ui.AppRoute
+import com.nexus.companion.phone.ui.CompanionViewModel
+import com.nexus.companion.phone.ui.DashboardScreen
+import com.nexus.companion.phone.ui.PairingScreen
+import com.nexus.companion.phone.ui.PermissionsScreen
+import com.nexus.companion.phone.ui.SettingsScreen
 
-/** Minimal D4.8 phone shell displaying placeholder state backed by shared :core modules. */
+/** Single-activity Compose Material 3 shell for the Nexus Phone Companion MVP (D4.9c). */
 class MainActivity : ComponentActivity() {
+    private lateinit var app: NexusCompanionApp
+    private lateinit var viewModel: CompanionViewModel
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val rationale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            false
+        }
+        viewModel.recordNotificationPermissionResult(granted = granted, shouldShowRationale = rationale)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        app = application as NexusCompanionApp
+        viewModel = ViewModelProvider(this, CompanionViewModel.Factory(app))[CompanionViewModel::class.java]
+
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    PhoneShellScreen(
-                        connectionState = ConnectionState.Disconnected,
-                        capabilityCount = CapabilityRegistry.all().size,
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+                Scaffold(
+                    bottomBar = {
+                        NavigationBar {
+                            for (route in AppRoute.entries) {
+                                NavigationBarItem(
+                                    selected = uiState.route == route,
+                                    onClick = { viewModel.selectRoute(route) },
+                                    icon = { Text(route.badge, style = MaterialTheme.typography.labelLarge) },
+                                    label = { Text(route.label) },
+                                )
+                            }
+                        }
+                    },
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                    ) {
+                        when (uiState.route) {
+                            AppRoute.DASHBOARD -> DashboardScreen(
+                                uiState = uiState,
+                                onConnect = { startCompanionService() },
+                                onDisconnect = { stopCompanionService() },
+                                onUnpairClick = { viewModel.requestUnpairConfirmation() },
+                                onGoToPairing = { viewModel.selectRoute(AppRoute.PAIRING) },
+                                onStopLocate = { viewModel.stopLocate() },
+                                onRefresh = { viewModel.refreshDeviceStatus(this@MainActivity) },
+                            )
+                            AppRoute.PAIRING -> PairingScreen(
+                                uiState = uiState,
+                                onHostChange = viewModel::updatePairingHost,
+                                onPortChange = viewModel::updatePairingPort,
+                                onFingerprintChange = viewModel::updatePairingFingerprint,
+                                onCodeChange = viewModel::updatePairingCode,
+                                onDisplayNameChange = viewModel::updatePairingDisplayName,
+                                onRequestApproval = viewModel::requestPairingApproval,
+                                onConfirmApproved = {
+                                    viewModel.confirmPairingApproved(
+                                        onPairedSuccess = {
+                                            ContextCompat.startForegroundService(app, CompanionService.connectIntent(app))
+                                        },
+                                    )
+                                },
+                                onDismissApproval = viewModel::dismissPairingApproval,
+                            )
+                            AppRoute.PERMISSIONS -> PermissionsScreen(
+                                uiState = uiState,
+                                onRequestNotifications = { requestNotificationsIfNeeded() },
+                                onOpenAppSettings = { openAppSettings() },
+                            )
+                            AppRoute.SETTINGS -> SettingsScreen(
+                                uiState = uiState,
+                                onAutoReconnectChange = viewModel::setAutoReconnect,
+                                onPreferredPortInputChange = viewModel::updatePreferredPortInput,
+                                onSavePreferredPort = viewModel::savePreferredPort,
+                                onUnpairClick = viewModel::requestUnpairConfirmation,
+                            )
+                        }
+                    }
+                }
+
+                if (uiState.unpairConfirmOpen) {
+                    AlertDialog(
+                        onDismissRequest = viewModel::dismissUnpairConfirmation,
+                        title = { Text("Unpair Desktop?") },
+                        text = {
+                            Text("This disconnects the companion service, clears paired desktop metadata, and deletes the local encrypted device credential.")
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = { viewModel.confirmUnpair(onStopService = { stopCompanionService() }) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ),
+                            ) {
+                                Text("Unpair")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = viewModel::dismissUnpairConfirmation) {
+                                Text("Cancel")
+                            }
+                        },
                     )
                 }
             }
         }
     }
-}
 
-@Composable
-private fun PhoneShellScreen(
-    connectionState: ConnectionState,
-    capabilityCount: Int,
-) {
-    val stateLabel = when (connectionState) {
-        ConnectionState.Disconnected -> "Disconnected"
-        is ConnectionState.Connecting -> "Connecting"
-        is ConnectionState.Authenticating -> "Authenticating"
-        is ConnectionState.Connected -> "Connected"
-        is ConnectionState.Reconnecting -> "Reconnecting"
-        is ConnectionState.Error -> "Error: ${connectionState.code}"
+    override fun onStart() {
+        super.onStart()
+        app.setAppInForeground(true)
+        viewModel.refreshDeviceStatus(this)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(
-            text = "Nexus Companion",
-            style = MaterialTheme.typography.headlineMedium,
-        )
-        Text(
-            text = "Phone Shell · Stage D4.8 Foundation",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    override fun onStop() {
+        app.setAppInForeground(false)
+        super.onStop()
+    }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "Status: $stateLabel",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = "Protocol v${ProtocolConstants.PROTOCOL_VERSION} · Default port ${NexusEndpoint.DEFAULT_PORT}",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "Registered capabilities: $capabilityCount",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+    private fun startCompanionService() {
+        ContextCompat.startForegroundService(this, CompanionService.connectIntent(this))
+    }
+
+    private fun stopCompanionService() {
+        try {
+            startService(CompanionService.disconnectIntent(this))
+        } catch (_: Exception) {
+            // Safe ignore if service is not running.
         }
+    }
 
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "LAN pairing and pinned WSS transport are intentionally disabled in D4.8 and scheduled for D4.11.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    private fun requestNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            app.permissionManager.markRequested(Manifest.permission.POST_NOTIFICATIONS)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun openAppSettings() {
+        startActivity(app.permissionManager.createAppSettingsIntent())
     }
 }
