@@ -405,9 +405,9 @@ console.log('shape radius tests: passed');
 {
   const { readFileSync } = await import('node:fs');
   const { COUNTRIES } = await import('../countries.mjs');
-  const win = { Jarvis: {} };
+  const win = { Rox: {} };
   new Function('window', readFileSync(new URL('../../../jarvis/world.js', import.meta.url), 'utf8'))(win);
-  const world = win.Jarvis.world;
+  const world = win.Rox.world;
   assert.deepEqual(world.countries.map((c) => c[0]), COUNTRIES.map((c) => c.n), 'world.js and countries.mjs list the same countries in the same order');
   assert.ok(world.countries.every(([, rings]) => rings.length && rings.every((r) => r.length >= 6 && r.length % 2 === 0)), 'every country has an outline');
   // Portugal's outline starts inside the box a map of it fits.

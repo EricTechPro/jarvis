@@ -22,7 +22,7 @@
         }
       },
       "hardenedRuntime": true,
-      "entitlements": "Jarvis.entitlements"
+      "entitlements": "Rox.entitlements"
     }
   }
 }

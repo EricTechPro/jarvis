@@ -82,11 +82,11 @@ export const hasVoice = (platform) => platform === 'darwin' || platform === 'win
 /** The speech model has to be downloaded first (Parakeet): Windows and Linux. */
 export const needsVoiceModel = (platform) => platform === 'win32' || platform === 'linux';
 
-/** The wake word ("Hey Jarvis"): Apple's speech on macOS, the Parakeet helper on Windows and Linux. */
+/** The wake word ("Hey Rox"): Apple's speech on macOS, the Parakeet helper on Windows and Linux. */
 export const hasWakeWord = (platform) => platform === 'darwin' || needsVoiceModel(platform);
 
 /** Whether the hands helper's tools are on: always on macOS (they explain what's missing), elsewhere when the
- *  helper is there (Jarvis sets JARVIS_HANDS to it). */
+ *  helper is there (Rox sets JARVIS_HANDS to it). */
 export const hasHands = (platform, hands) => platform === 'darwin' || !!hands;
 
 /** Ask About an Area (the snap shortcut and menu item): the helper's area selection, on macOS and Windows.

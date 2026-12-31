@@ -1,7 +1,7 @@
 // The user's own API keys (Fish Audio), kept the safest way each system offers:
 // - macOS: the login keychain, through the signed jarvis-hands helper (secret-get/-set/-delete). Encrypted,
 //   locked with their Mac login, readable without a prompt only by that helper.
-// - Windows: DPAPI (encrypted for this Windows user only), stored in ~/Jarvis/Data/secrets.json.
+// - Windows: DPAPI (encrypted for this Windows user only), stored in ~/Rox/Data/secrets.json.
 // - Linux: the desktop's keyring (GNOME Keyring, KWallet or KeePassXC, through the Secret Service), with secret-tool.
 // The secret travels on stdin/stdout, never in a command line. There's no plain-text fallback: if the safe
 // store fails, the key isn't saved. JARVIS_DATA_DIR test runs without the helper use a file in that folder.
@@ -99,7 +99,7 @@ export function createSecrets({ platform = process.platform, hands = '', dataDir
   }
 
   if (platform === 'linux') {
-    const attrs = (name) => ['service', 'com.erictech.jarvis', 'account', name];
+    const attrs = (name) => ['service', 'com.pratikroy.rox', 'account', name];
     // secret-tool missing, or no keyring answering on the session bus: say which, so it can be fixed.
     const problem = (r) => {
       if (r.code === -1 && /ENOENT/.test(r.stderr)) return 'secret-tool isn\'t installed (it comes in libsecret-tools on Debian and Ubuntu, libsecret on Fedora and Arch)';
@@ -118,7 +118,7 @@ export function createSecrets({ platform = process.platform, hands = '', dataDir
       },
       async set(name, value) {
         check(name);
-        const r = await exec('secret-tool', ['store', '--label', `Jarvis: ${name}`, ...attrs(name)], value);
+        const r = await exec('secret-tool', ['store', '--label', `Rox: ${name}`, ...attrs(name)], value);
         if (r.code !== 0) throw new Error(problem(r));
       },
       async delete(name) {

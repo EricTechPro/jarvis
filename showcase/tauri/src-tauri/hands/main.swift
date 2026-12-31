@@ -1,6 +1,6 @@
-// Hands helper for Jarvis (macOS): lets the agent see one window or app, read its controls, and type,
-// press keys or click into it. One command per run; prints one JSON object. Runs as a child of Jarvis,
-// so macOS attributes Screen Recording and Accessibility to Jarvis.
+// Hands helper for Rox (macOS): lets the agent see one window or app, read its controls, and type,
+// press keys or click into it. One command per run; prints one JSON object. Runs as a child of Rox,
+// so macOS attributes Screen Recording and Accessibility to Rox.
 //
 //   jarvis-hands windows                      visible windows, front to back
 //   jarvis-hands capture <out.jpg> front|app:<name>|window:<id>|screen
@@ -11,7 +11,7 @@
 //   jarvis-hands trusted [--prompt]           Accessibility permission status
 //   jarvis-hands locate-control <target> <id>  where one control (from `ui`) is on screen, for pointing
 //   jarvis-hands screencheck                  takes (and deletes) one test screenshot: {"seen": true|false}
-//   jarvis-hands guide accessibility|screen [<Jarvis.app>] [--preview]  drag-me-in panel under System Settings (until stdin closes)
+//   jarvis-hands guide accessibility|screen [<Rox.app>] [--preview]  drag-me-in panel under System Settings (until stdin closes)
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -32,9 +32,9 @@ func fail(_ msg: String) -> Never { out(["ok": false, "error": msg]) }
 
 let me = ProcessInfo.processInfo.processIdentifier
 let myParent = getppid()
-// Never point at Jarvis itself (its overlay windows cover every screen).
+// Never point at Rox itself (its overlay windows cover every screen).
 func isJarvis(_ pid: pid_t) -> Bool {
-    pid == me || pid == myParent || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.erictech.jarvis"
+    pid == me || pid == myParent || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.pratikroy.rox"
 }
 
 // ---------- windows ----------
@@ -63,7 +63,7 @@ func appMatches(_ app: String, _ want: String) -> Bool {
     return a == w || a.contains(w) || w.contains(a)
 }
 
-/// Resolves a target to a window. "front" = the frontmost app that isn't Jarvis.
+/// Resolves a target to a window. "front" = the frontmost app that isn't Rox.
 func resolve(_ target: String) -> Win? {
     let w = resolveWin(target)
     if BG, let w { bgPid = w.pid }
@@ -997,7 +997,7 @@ func axApp(_ w: Win) -> AXUIElement {
 // which turned typed digits into Cmd+1… and switched browser tabs.
 let src = CGEventSource(stateID: .privateState)
 
-// Background mode (the default; JARVIS_BG=0 turns it off). Jarvis acts in an app without the user's cursor or
+// Background mode (the default; JARVIS_BG=0 turns it off). Rox acts in an app without the user's cursor or
 // keyboard focus, so they can keep working: keys and typing go straight to that app, shortcuts like Cmd+S press the
 // app's own menu item, clicks are accessibility presses on what's at the spot, scrolls are sent to the app.
 // A step that only works with the real cursor (date pickers, a field that didn't take the typing, a spot with nothing
@@ -1282,9 +1282,9 @@ func handsOff(_ pid: pid_t) -> String? {
 }
 
 // ---------- permission guide ----------
-// A small panel that sits under System Settings while a Privacy pane is open, holding Jarvis' icon
+// A small panel that sits under System Settings while a Privacy pane is open, holding Rox's icon
 // so it can be dragged straight into the list (macOS sometimes leaves the app out). Lives until
-// stdin closes (Jarvis quit or stopped it), Settings closes, or Accessibility is granted.
+// stdin closes (Rox quit or stopped it), Settings closes, or Accessibility is granted.
 
 enum Pal {
     static func c(_ hex: Int) -> NSColor {
@@ -1324,7 +1324,7 @@ final class GuideBack: NSView {
     override func draw(_ dirtyRect: NSRect) { drawFrame(bounds, frame: Pal.lineHi, fill: Pal.panel) }
 }
 
-/// Jarvis' icon and name. Dragging it hands System Settings the app bundle, like dragging it from Finder.
+/// Rox's icon and name. Dragging it hands System Settings the app bundle, like dragging it from Finder.
 final class DragPill: NSView, NSDraggingSource {
     let url: URL
     let icon: NSImage
@@ -1336,7 +1336,7 @@ final class DragPill: NSView, NSDraggingSource {
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("Jarvis app. Drag into the list above.")
+        setAccessibilityLabel("Rox app. Drag into the list above.")
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { nil }
@@ -1349,7 +1349,7 @@ final class DragPill: NSView, NSDraggingSource {
         drawFrame(bounds, frame: hot || dragging ? Pal.accent : Pal.lineHot, fill: Pal.bg)
         let side = bounds.height - 16
         icon.draw(in: NSRect(x: 10, y: 8, width: side, height: side), from: .zero, operation: .sourceOver, fraction: dragging ? 0.35 : 1, respectFlipped: true, hints: nil)
-        let label = NSAttributedString(string: "Jarvis", attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: Pal.ink])
+        let label = NSAttributedString(string: "Rox", attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: Pal.ink])
         let sz = label.size()
         label.draw(at: NSPoint(x: 10 + side + 8, y: (bounds.height - sz.height) / 2))
     }
@@ -1417,12 +1417,12 @@ final class Guide: NSObject {
         title.frame = NSRect(x: textX, y: 14, width: w, height: 18)
         body.frame = NSRect(x: textX, y: 34, width: w, height: 34)
         for t in [title, body] { t.lineBreakMode = .byWordWrapping; back.addSubview(t) }
-        // The guide opens Settings directly (no macOS dialog), so Jarvis usually isn't in the list yet.
+        // The guide opens Settings directly (no macOS dialog), so Rox usually isn't in the list yet.
         title.stringValue = hasPill ? "Drag me into the list above." : "Add me to the list above."
         body.stringValue = kind == "screen"
             ? "Use Screen & System Audio Recording, not the audio-only list."
-            : hasPill ? "Already there? Just switch me on." : "Press + under the list and pick Jarvis."
-        panel.setAccessibilityLabel("Jarvis permission guide")
+            : hasPill ? "Already there? Just switch me on." : "Press + under the list and pick Rox."
+        panel.setAccessibilityLabel("Rox permission guide")
     }
 
     /// The biggest System Settings window, in AppKit coordinates (origin bottom-left of the main screen).
@@ -1499,7 +1499,7 @@ func runGuide(_ rest: [String]) -> Never {
     let nsApp = NSApplication.shared
     nsApp.setActivationPolicy(.accessory)
     let guide = Guide(kind: kind, app: app, preview: preview)
-    // Jarvis holds our stdin open; when it closes (stopped, or Jarvis quit), go.
+    // Rox holds our stdin open; when it closes (stopped, or Rox quit), go.
     Thread { while FileHandle.standardInput.availableData.count > 0 {}; exit(0) }.start()
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in guide.tick() }
     guide.tick()
@@ -1511,7 +1511,7 @@ func runGuide(_ rest: [String]) -> Never {
 // The user's own API keys (Fish Audio) live in their login keychain: encrypted at rest, locked with their Mac
 // login, and readable without a prompt only by this signed helper. A secret comes in on stdin and goes out on
 // stdout, never in arguments (other processes can read those).
-let secretService = "com.erictech.jarvis"
+let secretService = "com.pratikroy.rox"
 func secretName(_ i: Int) -> String {
     guard args.count > i, args[i].range(of: "^[a-z0-9-]{1,40}$", options: .regularExpression) != nil else { fail("bad secret name") }
     return args[i]
@@ -1548,7 +1548,7 @@ case "--self-test":
     // text area that only ever holds zero-width spaces, so "the field still shows \u{200B}\u{200B}" stopped every fill.
     check("typing into a web document's hidden input counts", typingTook(before: "\u{200B}\u{200B}", now: "\u{200B}\u{200B}", text: "Eric Tech"))
     // Regression (v0.2.10, Classic, 2026-11-27): YouTube Studio's empty reply box gave no value to read back, so the
-    // check was skipped, "typed text" was reported, Reply was clicked on an empty box and Jarvis said it had replied.
+    // check was skipped, "typed text" was reported, Reply was clicked on an empty box and Rox said it had replied.
     // str() reads an empty value as nil (see str), so an empty field, before or after typing, is nil here, never "".
     check("a field with no value to read back is unconfirmed, not typed", typeVerdict(before: nil, now: nil, text: "Thank you for watching") == .unconfirmed)
     check("a field that only shows its value after typing is checked from empty", typeVerdict(before: nil, now: "Thank you for watching", text: "Thank you for watching") == .took)
@@ -1649,7 +1649,7 @@ case "windows":
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
     out(["ok": true, "windows": windows().prefix(30).map { var i = winInfo($0); if $0.pid == front { i["frontApp"] = true }; return i }])
 
-// Where the user is right now, for each message's live state: the app in front (never Jarvis), its focused
+// Where the user is right now, for each message's live state: the app in front (never Rox), its focused
 // window's title, and for a browser the page's address. Accessibility for the title and address; the window list
 // (title only with Screen Recording) as a fallback. Fast, read-only, never focuses anything.
 case "front":
@@ -1715,9 +1715,9 @@ case "capture":
         return CGImageDestinationFinalize(dst) ? [img.width, img.height] : nil
     }
     if target == "screen" {
-        // The main display without Jarvis on it (shared/shot.swift); older macOS: screencapture, Jarvis and all.
+        // The main display without Rox on it (shared/shot.swift); older macOS: screencapture, Rox and all.
         let px = Shot.capture(nil, to: file, png: false, maxPx: maxPx)
-        if px == nil { guard run("/usr/sbin/screencapture", ["-x", "-t", "jpg", file]) == 0 else { fail("Screen capture failed. Jarvis may need Screen Recording permission.") } }
+        if px == nil { guard run("/usr/sbin/screencapture", ["-x", "-t", "jpg", file]) == 0 else { fail("Screen capture failed. Rox may need Screen Recording permission.") } }
         // Its bounds (points) let the caller map pixels back.
         let d = CGDisplayBounds(CGMainDisplayID())
         var o: [String: Any] = ["ok": true, "file": file, "what": "screen", "bounds": [Int(d.minX), Int(d.minY), Int(d.width), Int(d.height)]]
@@ -1726,7 +1726,7 @@ case "capture":
         out(o)
     }
     guard let w = resolve(target) else { fail("No matching window is open\(target.hasPrefix("app:") ? " for \(target.dropFirst(4))" : "").") }
-    guard run("/usr/sbin/screencapture", ["-x", "-o", "-t", "jpg", "-l", String(w.id), file]) == 0 else { fail("Window capture failed. Jarvis may need Screen Recording permission.") }
+    guard run("/usr/sbin/screencapture", ["-x", "-o", "-t", "jpg", "-l", String(w.id), file]) == 0 else { fail("Window capture failed. Rox may need Screen Recording permission.") }
     var o: [String: Any] = ["ok": true, "file": file, "window": winInfo(w)]
     if let px = shrink() {
         o["pixels"] = px
@@ -1743,7 +1743,7 @@ case "select":
     out(ok ? ["ok": true, "file": args[1]] : ["ok": false, "cancelled": true])
 
 case "ui":
-    guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
+    guard AXIsProcessTrusted() else { fail("Rox needs Accessibility permission to read other apps.") }
     guard args.count >= 2, let w = resolve(args[1]) else { fail("No matching window is open.") }
     let uiApp = axApp(w)
     let items = walk(uiApp, w).map { $0.1 }
@@ -1753,7 +1753,7 @@ case "ui":
     out(["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""])
 
 case "locate-control":
-    guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
+    guard AXIsProcessTrusted() else { fail("Rox needs Accessibility permission to read other apps.") }
     guard args.count >= 3, let w = resolve(args[1]), let id = Int(args[2]) else { fail("usage: locate-control <target> <id>") }
     let items = walk(axApp(w), w)
     guard id >= 1, id <= items.count else { fail("No control \(id) in \(w.app). Read the window again.") }
@@ -1785,7 +1785,7 @@ case "ocr-find":
 case "find-text":
     // Looks through every window of the app ("app:X"), or every window on screen ("screen"), front to back,
     // because the text is often in a window that isn't the frontmost one.
-    guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
+    guard AXIsProcessTrusted() else { fail("Rox needs Accessibility permission to read other apps.") }
     guard args.count >= 3 else { fail("usage: find-text <target> <text>") }
     let t = args[1]
     var wins: [Win]
@@ -1813,7 +1813,7 @@ case "find-text":
     out(["ok": true, "matches": Array(ordered)])
 
 case "act":
-    guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to control other apps.") }
+    guard AXIsProcessTrusted() else { fail("Rox needs Accessibility permission to control other apps.") }
     guard args.count >= 2, let data = args[1].data(using: .utf8),
           let plan = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           let steps = plan["steps"] as? [[String: Any]] else { fail("bad plan") }
@@ -1823,7 +1823,7 @@ case "act":
     if let name = handsOff(w.pid) {
         fail("Blocked for safety: I can point at things in \(name), but I never type or click in it. Show the user where to click instead.")
     }
-    // Bring the target app forward so keystrokes land there, not in Jarvis (in background mode it stays behind).
+    // Bring the target app forward so keystrokes land there, not in Rox (in background mode it stays behind).
     let app = axApp(w)
     bgWin = w; bgApp = app; bgPid = w.pid
     // Keys and clicks go to whichever app is in front, so the target must really be there first.
@@ -2249,7 +2249,7 @@ case "secret-set":
     if st == errSecItemNotFound {
         var add = secretQuery(name)
         add[kSecValueData as String] = data
-        add[kSecAttrLabel as String] = "Jarvis (\(name))"
+        add[kSecAttrLabel as String] = "Rox (\(name))"
         st = SecItemAdd(add as CFDictionary, nil)
     }
     guard st == errSecSuccess else { fail("keychain save failed (\(st))") }

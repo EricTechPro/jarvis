@@ -7,13 +7,13 @@ import { DEFAULT_VOICE } from '../fish.mjs';
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 const side = src('../sidekick.mjs'), guide = src('../../../onboarding/onboarding.js');
 const looks = [...side.slice(side.indexOf('const LOOKS = ['), side.indexOf('];', side.indexOf('const LOOKS = ['))).matchAll(/\['(\w+)', '([^']+)', (DEFAULT_VOICE|'(\w+)')\]/g)];
-assert.deepEqual(looks.map((m) => m[1]), ['jarvis', 'glayos', 'ultren', 'sarah', 'adrian', 'rita'], 'JARVIS first (the default); the old blob and Anime Girl are gone');
+assert.deepEqual(looks.map((m) => m[1]), ['jarvis', 'glayos', 'ultren', 'sarah', 'adrian', 'rita'], 'ROX first (the default); the old blob and Anime Girl are gone');
 const voices = Object.fromEntries(looks.map((m) => [m[1], m[4] ?? null]));
 assert.equal(DEFAULT_VOICE, '2680da81de8348a68e1f4dbaa79272f1');
 assert.equal(voices.jarvis, 'e13fa398a7f445a685316a3de6089ce7');
-// Regression: the old blob spoke with JARVIS's voice (the default was JARVIS's ID).
+// Regression: the old blob spoke with ROX's voice (the default was ROX's ID).
 assert.equal(new Set([DEFAULT_VOICE, ...Object.values(voices).filter(Boolean)]).size, 7, 'every look has its own voice');
-assert.ok(!/config\.fishVoice/.test(side), 'a saved fishVoice (the old JARVIS default) is never used');
+assert.ok(!/config\.fishVoice/.test(side), 'a saved fishVoice (the old ROX default) is never used');
 assert.equal(voices.sarah, '933563129e564b19a115bedd57b7406a');
 assert.equal(voices.adrian, 'bf322df2096a46f18c579d0baa36f41d');
 assert.equal(voices.rita, '84aadb575ed74e9aa44ba7ab8619d1a1');
@@ -39,12 +39,12 @@ for (const [, id, label] of looks) assert.ok(guide.includes(`['${id}', '${label}
 
 // The characters draw at every size without throwing, inside their area, and the sprites are well formed.
 const warns = [];
-globalThis.window = { Jarvis: {} };
+globalThis.window = { Rox: {} };
 const warn = console.warn; console.warn = (m) => warns.push(m);
 new Function(src('../../../jarvis/people.js'))();
 console.warn = warn;
 assert.deepEqual(warns, [], 'every sprite row is half or whole width');
-const P = window.Jarvis.people;
+const P = window.Rox.people;
 const th = () => 0.5;
 // ken: Ken Kai, on the About page (drawn the same way, though not a look you can pick).
 for (const who of ['sarah', 'adrian', 'rita', 'ultren', 'glayos', 'ken']) for (const size of ['default', 'small', 'cursor']) for (const state of [{}, { mode: 'talk', voice: 0.9 }, { happy: 1 }, { open: 0 }, { dizzy: 1 }, { sleepy: 1 }, { act: 'hype', actA: 0.2 }, { act: 'upset', actA: 0.1 }]) {
@@ -59,7 +59,7 @@ for (const who of ['sarah', 'adrian', 'rita', 'ultren', 'glayos', 'ken']) for (c
 assert.ok(!looks.some((m) => m[1] === 'ken'), 'Ken is not a pickable look');
 console.log('looks tests: passed');
 
-// Regression: a selected stage canvas showed as a grey box around Jarvis (WebKit tints selected canvases).
+// Regression: a selected stage canvas showed as a grey box around Rox (WebKit tints selected canvases).
 assert.match(src('../../../desktop.html'), /canvas \{[^}]*-webkit-user-select: none; user-select: none;[^}]*\}/);
 
 // Regression: after a drawing the Sidekick stopped following the cursor and hopped away from it instead.
@@ -95,9 +95,9 @@ for (const who of ['sarah', 'adrian', 'rita', 'ultren', 'glayos']) {
   assert.equal(tops.size, 1, `${who} doesn't hop on its own while cheering (the kit moves it)`);
 }
 
-// JARVIS is the default look, and a saved look that's gone (the old blob, 'classic', or 'anime') becomes JARVIS.
+// ROX is the default look, and a saved look that's gone (the old blob, 'classic', or 'anime') becomes ROX.
 assert.match(side, /const DEFAULT_LOOK = 'jarvis';/);
-assert.match(side, /look: DEFAULT_LOOK, introDone/, 'a fresh install starts as JARVIS');
-assert.match(side, /if \(!LOOKS\.some\(\(\[id\]\) => id === config\.look\)\) config\.look = DEFAULT_LOOK;/, 'a gone look falls back to JARVIS');
+assert.match(side, /look: DEFAULT_LOOK, introDone/, 'a fresh install starts as ROX');
+assert.match(side, /if \(!LOOKS\.some\(\(\[id\]\) => id === config\.look\)\) config\.look = DEFAULT_LOOK;/, 'a gone look falls back to ROX');
 assert.ok(!/'anime'|Anime Girl/.test(side + guide + src('../../../panel/panel.js') + src('../../../jarvis/host.js') + src('../../../jarvis/people.js')), 'Anime Girl is gone');
-assert.equal(window.Jarvis.people.anime, undefined);
+assert.equal(window.Rox.people.anime, undefined);

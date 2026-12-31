@@ -19,9 +19,9 @@ function player(linux) {
     createBuffer(_c, n, rate) { return { duration: n / rate, getChannelData: () => new Float32Array(n) }; }
     createBufferSource() { return { connect: noop, stop: noop, start(at) { starts.push({ at, d: this.buffer.duration }); } }; }
   }
-  const window = { Jarvis: {}, ...(linux ? { JARVIS_LINUX: 'x11' } : {}) };
+  const window = { Rox: {}, ...(linux ? { JARVIS_LINUX: 'x11' } : {}) };
   vm.runInNewContext(src, { window, AudioContext, Float32Array, Math, Set, atob: (s) => Buffer.from(s, 'base64').toString('latin1') });
-  const out = window.Jarvis.voiceOut;
+  const out = window.Rox.voiceOut;
   const at = (t, id) => { clock.t = t; out.handle({ id, rate: 44100, pcm: chunk }); return starts.at(-1).at - t; };
   // Silence between chunks, from the nth one on.
   const gaps = (from) => { let g = 0; for (let i = from + 1; i < starts.length; i++) g += Math.max(0, starts[i].at - (starts[i - 1].at + starts[i - 1].d)); return g; };

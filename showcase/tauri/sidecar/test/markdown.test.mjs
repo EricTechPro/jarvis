@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const ctx = vm.createContext({});
 vm.runInContext(fs.readFileSync(new URL('../../../jarvis/markdown.js', import.meta.url), 'utf8'), ctx);
-const md = ctx.Jarvis.md;
+const md = ctx.Rox.md;
 const plain = (o) => JSON.parse(JSON.stringify(o));
 
 // inline

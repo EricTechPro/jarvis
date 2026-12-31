@@ -14,12 +14,12 @@ const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 function openGuide({ pick = null, brainAuto = true } = {}) {
   const html = fs.readFileSync(new URL('index.html', ROOT), 'utf8').replace(/<script[\s\S]*?<\/script>/g, '');
   const w = parseHTML(html);
-  // Jarvis (the Sidekick's drawing kit) and the canvas: anything they're asked for is a harmless no-op.
+  // Rox (the Sidekick's drawing kit) and the canvas: anything they're asked for is a harmless no-op.
   const noop = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => 0 : k === 'then' ? undefined : noop), apply: () => noop, construct: () => noop });
   const sent = [], calls = [], logs = [];
   const capture = (...a) => logs.push(a.map(String).join(' '));
   const globals = {
-    matchMedia: () => ({ matches: true, addEventListener() {} }), innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, Jarvis: noop,
+    matchMedia: () => ({ matches: true, addEventListener() {} }), innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, Rox: noop,
     requestAnimationFrame: () => 0, cancelAnimationFrame() {}, performance, Date, Math, JSON, Promise, Map, Set, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams,
     location: { search: '' }, navigator: { platform: 'MacIntel', userAgent: 'Macintosh' },
     console: { log: capture, info: capture, warn: capture, error: capture, debug: capture },

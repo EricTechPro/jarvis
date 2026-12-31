@@ -183,7 +183,7 @@ function startSidekick(home) {
 
   // Computer control: "Allow File Edits & Commands" from the menu is saved, and the hands helper runs only with it on.
   sk.send({ type: 'set_actions', on: true });
-  const cfgPath = path.join(home, 'data', 'Jarvis', 'Data', 'settings.json');
+  const cfgPath = path.join(home, 'data', 'Rox', 'Data', 'settings.json');
   for (let i = 0; i < 100 && !(fs.existsSync(cfgPath) && JSON.parse(fs.readFileSync(cfgPath, 'utf8')).allowActions === true); i++) await new Promise((r) => setTimeout(r, 50));
   assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).allowActions, true, 'CP-14 allowActions saved');
   assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).voiceMode, 'live', 'CP-14 voiceMode saved');

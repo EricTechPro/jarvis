@@ -46,7 +46,7 @@ assert.ok(hasWakeWord('darwin') && hasWakeWord('win32') && hasWakeWord('linux') 
 assert.ok(!hasHands('linux', '') && !canSnap('linux', '') && !canCircle('linux'));
 
 // Ask About an Area needs the helper's area selection: macOS, and Windows with the helper there.
-assert.ok(canSnap('darwin', '') && canSnap('win32', 'C:\\Jarvis\\jarvis-hands.exe'));
+assert.ok(canSnap('darwin', '') && canSnap('win32', 'C:\\Rox\\jarvis-hands.exe'));
 assert.ok(!canSnap('win32', '') && !canSnap('linux', '/x/jarvis-hands'));
 assert.ok(hasHands('darwin', '') && hasHands('win32', 'x') && !hasHands('win32', ''));
 assert.ok(canCircle('darwin') && canCircle('win32') && !canCircle('linux'));

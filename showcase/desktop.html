@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Jarvis on the desktop</title>
+<title>Rox on the desktop</title>
 <style>
   /* Bubble and research-card text (the setup guide's body font). */
   @font-face { font-family: "Martian Mono"; src: url("onboarding/fonts/martian-mono.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
   /* Arabic (Readex Pro): the letters of an Arabic reply, which Martian Mono has none of. */
   @font-face {
-    font-family: "Jarvis Arabic";
+    font-family: "Rox Arabic";
     src: url("onboarding/fonts/readex-pro-arabic.woff2") format("woff2");
     font-weight: 160 700;
     font-display: swap;
@@ -16,7 +16,7 @@
     unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200F, U+2010-2011, U+204F;
   }
   @font-face {
-    font-family: "Jarvis Arabic RTL";
+    font-family: "Rox Arabic RTL";
     src: url("onboarding/fonts/readex-pro-arabic.woff2") format("woff2");
     font-weight: 160 700;
     font-display: swap;
@@ -35,7 +35,7 @@
 </style>
 </head>
 <body>
-<canvas id="stage" aria-label="Jarvis roaming the desktop"></canvas>
+<canvas id="stage" aria-label="Rox roaming the desktop"></canvas>
 <script src="jarvis/core.js"></script>
 <script src="jarvis/markdown.js"></script>
 <script src="jarvis/sfx.js"></script>
@@ -51,7 +51,7 @@
 <script src="jarvis/people.js"></script>
 <script src="jarvis/10-dither.js"></script>
 <script src="jarvis/12-sidekick.js"></script>
-<script>Jarvis.bootDesktop(document.getElementById("stage")); document.fonts.load('500 13px "Martian Mono"'); document.fonts.load('500 13px "Jarvis Arabic"', 'م'); document.fonts.load('500 13px "Jarvis Arabic RTL"', 'م ');</script>
+<script>Rox.bootDesktop(document.getElementById("stage")); document.fonts.load('500 13px "Martian Mono"'); document.fonts.load('500 13px "Rox Arabic"', 'م'); document.fonts.load('500 13px "Rox Arabic RTL"', 'م ');</script>
 <script src="jarvis/ink3d.js"></script>
 <script src="jarvis/world.js"></script>
 <script src="jarvis/ink.js"></script>

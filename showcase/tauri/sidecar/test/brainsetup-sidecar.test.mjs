@@ -41,7 +41,7 @@ function start(home) {
   const send = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
   return {
     send,
-    config: () => JSON.parse(fs.readFileSync(path.join(data, 'Jarvis', 'Data', 'settings.json'), 'utf8')),
+    config: () => JSON.parse(fs.readFileSync(path.join(data, 'Rox', 'Data', 'settings.json'), 'utf8')),
     async hello() { const from = out.length; send({ type: 'ob_hello' }); return (await next((m) => m.type === 'onboard' && m.msg?.kind === 'state', 'state', from)).msg; },
     // Sends one ob_brain and resolves with the guide's answer (kind 'brain').
     async brain(m) { const from = out.length; send({ type: 'ob_brain', ...m }); return (await next((x) => x.type === 'onboard' && x.msg?.kind === 'brain', 'brain reply', from)).msg; },
@@ -148,7 +148,7 @@ try {
     const home = tmp(); homes.push(home);
     const notes = path.join(home, 'Notes'), wiki = path.join(home, 'Documents', 'Wiki'), other = path.join(home, 'Other');
     for (const d of [notes, wiki, other]) fs.mkdirSync(d, { recursive: true });
-    const settings = path.join(home, 'data', 'Jarvis', 'Data', 'settings.json');
+    const settings = path.join(home, 'data', 'Rox', 'Data', 'settings.json');
     fs.mkdirSync(path.dirname(settings), { recursive: true });
     const layout = { root: notes, raw: '', context: wiki, research: '', projects: '', agents: '' };
     fs.writeFileSync(settings, JSON.stringify({ onboarded: true, secondBrain: layout }));

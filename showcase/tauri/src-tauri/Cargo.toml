@@ -3,7 +3,8 @@ name = "jarvis"
 version = "0.2.12"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Jarvis: an AI desktop companion (based on Roamies)"
+authors = ["Pratik Roy"]
+description = "Rox: an AI desktop companion by Pratik Roy (based on Roamies)"
 repository = "https://github.com/EricTechPro/jarvis"
 homepage = "https://github.com/EricTechPro/jarvis"
 
