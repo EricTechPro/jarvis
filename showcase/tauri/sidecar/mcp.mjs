@@ -43,7 +43,12 @@ const NO_REGISTER = 'It only lets registered apps sign in, and Jarvis isn\'t one
 const NEEDS_LOGIN = 'Requires login.';
 const authTrouble = (error) => (/does not support dynamic client registration/i.test(error) ? 'register' : /\bunauthorized\b|\b401\b|invalid_(?:token|grant|client)/i.test(error) ? 'login' : null);
 const plain = (error) => (error && authTrouble(String(error)) === 'register' ? NO_REGISTER : error);
-const CALL_FAILED = /^MCP tool error: /; // gg's words for a call that never got an answer; a tool's own failure has none
+// The same for a failed call, where the server's own words come through too ("Row 401 not found", "GitHub: 401
+// Unauthorized"), so only the client's whole sentences count, after gg's prefix (a tool's own failure has none). Never
+// for a server on this computer or one with a saved key: there's no sign-in to offer for those.
+const CALL_REFUSED = /^MCP tool error: (?:Unauthorized$|Server returned 401 after re-authentication|.*does not support dynamic client registration)/i;
+const hasKey = (e) => Object.keys(e.headers ?? {}).some((k) => /auth|key|token/i.test(k));
+const callTrouble = (e, error) => (e?.url && !hasKey(e) && CALL_REFUSED.test(error) ? authTrouble(error) : null);
 
 // manager: gg's MCPClientManager (a fake in tests). onChange: a connection stopped working during a call. secrets: { get, set, delete } from secrets.mjs.
 export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {} } = {}) {
@@ -195,7 +200,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
   // A call that failed: if it was refused for want of a sign-in, the connection isn't working, and says so from now on.
   async function callFailed(server, l, err) {
-    const text = String(err?.message ?? err), kind = CALL_FAILED.test(text) ? authTrouble(text) : null;
+    const text = String(err?.message ?? err), kind = callTrouble(read().mcpServers[server], text);
     if (!kind) throw err;
     if (live.get(server) === l) { // not removed, switched off or connected again meanwhile
       live.set(server, refused(kind));

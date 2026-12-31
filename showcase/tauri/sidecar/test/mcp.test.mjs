@@ -184,7 +184,7 @@ console.log('mcp ok');
   fake.connectAllDetailed = async (cfgs) => cfgs.map((c) => ({ name: c.name, ok: true, toolCount: 1, tools: [{ ...tool(c.name, 'ping', { readOnlyHint: true }), execute: async () => { throw new Error(failWith); } }] }));
   await m.add({ name: 'mail', url: 'https://mail.example.com/mcp' });
   const mail = () => m.status().find((s) => s.name === 'mail').state;
-  for (failWith of ['GitHub said 401 Unauthorized', 'MCP tool error: fetch failed', 'MCP tool error: Request timed out']) {
+  for (failWith of ['GitHub said 401 Unauthorized', 'MCP tool error: fetch failed', 'MCP tool error: Request timed out', 'MCP tool error: Row 401 not found', 'MCP tool error: GitHub API: 401 Unauthorized']) {
     await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), (e) => e.message === failWith);
     assert.equal(mail(), 'connected', failWith);
   }
@@ -193,6 +193,14 @@ console.log('mcp ok');
   assert.equal(mail(), 'needs-login');
   await m.login('mail', () => {}); // the fake opens the browser, then it's signed in
   assert.equal(mail(), 'connected');
+  // No sign-in to offer: a server on this computer, or one with a saved key. The error is passed on as it is.
+  await m.add({ name: 'local', command: 'notes-mcp' });
+  await m.add({ name: 'keyed', url: 'https://keyed.example.com/mcp', secretHeaders: { Authorization: 'Bearer x' } });
+  for (const n of ['local', 'keyed']) {
+    await assert.rejects(T.use_connection.execute({ server: n, tool: 'ping' }), (e) => e.message === failWith);
+    assert.equal(m.status().find((s) => s.name === n).state, 'connected', n);
+    await m.remove(n);
+  }
   fake.connectAllDetailed = real;
 
   // Removing asks (skippable), then deletes.
