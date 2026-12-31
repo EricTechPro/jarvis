@@ -2,6 +2,7 @@
 // Pure functions so every rule is tested (test/safety.test.mjs). When unsure, ask; never guess "safe".
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import os from 'node:os';
 import nodePath from 'node:path';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
@@ -604,8 +605,9 @@ const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[?::1\]?)$/i;
 
 /** A server about to be added: { name, command, args } (runs on this computer) or { name, url } (a remote one).
  *  Never SAFE: adding one always asks, even with Allow prompts skipped. BLOCK for shells, inline code, a command line
- *  smuggled into the arguments, or an address that isn't https (http only on this computer) or carries a password. */
-export function checkMcpServer({ name, command, args = [], url } = {}) {
+ *  smuggled into the arguments, or an address that isn't https (http only on this computer) or carries a password. Also
+ *  for a Filesystem server given a whole home folder or drive. */
+export function checkMcpServer({ name, command, args = [], url, home = os.homedir() } = {}) {
   if (!MCP_NAME.test(String(name ?? ''))) return verdict(BLOCK, 'The name must be 1 to 32 letters, digits, dashes or underscores.');
   if (!!command === !!url) return verdict(BLOCK, 'A connection needs either a command (a server on this computer) or a url (a remote one), not both.');
   if (url) {
@@ -623,7 +625,45 @@ export function checkMcpServer({ name, command, args = [], url } = {}) {
   const prog = slash(command).split('/').pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
   if (MCP_NO_RUN.has(prog)) return verdict(BLOCK, `${prog} can run anything, so it can't start a connection. Use the server's own command (npx, uvx, docker or its program).`);
   if (all.slice(1).some((a) => INLINE_CODE.has(a.toLowerCase()))) return verdict(BLOCK, 'Inline code in the arguments is blocked; use the server\'s own package or program.');
+  const at = all.findIndex((a) => FS_SERVER.test(slash(a)));
+  for (const dir of at < 0 ? [] : all.slice(at + 1).filter((a) => a && !a.startsWith('-'))) {
+    if (isWholeDrive(dir, home)) return verdict(BLOCK, `${dir} is your whole home folder or a whole drive, with your keys and other apps' data in it. Pick a folder inside it.`);
+    const v = checkRead(dir, home, { recursive: true });
+    if (v.level === BLOCK) return verdict(BLOCK, v.reason);
+  }
   return verdict(ASK, `Run ${all.join(' ').slice(0, 300)}`);
+}
+const FS_SERVER = /(?:^|\/)server-filesystem(?:@[^/]*)?$/;
+// The home folder, anything that holds it, or the top of a drive.
+function isWholeDrive(p, home) {
+  const fold = (x) => x.toLowerCase(), h = bothOf(norm(home, home)).map(fold);
+  return bothOf(norm(p, home)).map(fold).some((a) => a === '/' || /^[a-z]:\/?$/.test(a) || /^\/(?:users|home)$/.test(a)
+    || /^\/(?:volumes|mnt)(?:\/[^/]+)?$|^\/(?:run\/)?media(?:\/[^/]+){0,2}$/.test(a) || h.some((x) => x === a || x.startsWith(`${a}/`)));
+}
+
+// Arguments of a connected tool that say where a file or folder is.
+const PATH_ARG = /(?:^|_)(?:paths?|files?|filenames?|filepaths?|dirs?|directory|directories|folders?|source|src|destination|dest|target|root|cwd|uris?)(?:_|$)/;
+/** The paths in a call to a server on this computer, through the rules for read_file (checkRead): the first one that's
+ *  blocked, or null. A path that isn't absolute is looked for in each of the server's own folders (roots). */
+function blockedPath(name, args, { roots = [] } = {}, home) {
+  const recursive = /(?:^|_)(?:tree|search|find|glob|grep|walk)(?:_|$)/.test(snake(name));
+  const check = (text) => {
+    let p = text.trim();
+    if (/^file:\/\//i.test(p)) { p = p.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/(?=[a-z]:)/i, ''); try { p = decodeURIComponent(p); } catch {} }
+    const s = slash(p), whole = isAbs(s) || /^~(?:\/|$)/.test(s);
+    for (const at of whole || !roots.length ? [s] : roots.map((r) => `${slash(r)}/${s}`)) {
+      const v = checkRead(at, home, { recursive: recursive && (whole || roots.length > 0) });
+      if (v.level === BLOCK) return verdict(BLOCK, v.reason);
+    }
+    return null;
+  };
+  const walk = (v, isPath, depth) => {
+    if (typeof v === 'string') return isPath && v.trim() ? check(v) : null;
+    if (v === null || typeof v !== 'object' || depth > 8) return null;
+    for (const [k, x] of Object.entries(v)) { const b = walk(x, Array.isArray(v) ? isPath : PATH_ARG.test(snake(k)), depth + 1); if (b) return b; }
+    return null;
+  };
+  return walk(args, false, 0);
 }
 
 const SECRET_WORD = '(?:key|token|secret|password|passwd|pwd|authorization|auth(?![a-z]))';
@@ -690,11 +730,13 @@ export const fillUrl = (value, name) => (/^URLRAW\d+$/.test(name) ? String(value
 const MCP_RISKY = /(?:^|_)(send|delete|remove|destroy|erase|wipe|drop|purge|truncate|pay|purchase|buy|charge|transfer|withdraw|refund|publish|post|tweet|reply|forward|invite|share|cancel|revoke|unsubscribe|deploy|kill|terminate)(?:_|$)/;
 const snake = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
 
-/** A call to a connected server's tool: { name, annotations }. A read-only tool (readOnlyHint, not destructive, not
+/** A call to a connected server's tool: { name, annotations, args, local }. local ({ roots }: the folders it was given)
+ *  is for one that runs on this computer: a path in its args that read_file wouldn't read is BLOCKed. Otherwise a read-only tool (readOnlyHint, not destructive, not
  *  named like an action) is SAFE. Anything else ASKs; `always` (destructive, or named send/delete/pay…) means even
  *  "Skip Allow prompts" doesn't skip it. */
-export function checkMcpCall({ name, annotations } = {}) {
-  const a = annotations ?? {};
+export function checkMcpCall({ name, annotations, args, local = null, home = os.homedir() } = {}) {
+  const a = annotations ?? {}, blocked = local ? blockedPath(name, args, local, home) : null;
+  if (blocked) return { ...blocked, always: true };
   if (a.destructiveHint === true || MCP_RISKY.test(snake(name))) return { ...verdict(ASK, 'It can change, send or delete things.'), always: true };
   if (a.readOnlyHint === true) return verdict(SAFE);
   return { ...verdict(ASK, "The server doesn't say it only reads."), always: false };

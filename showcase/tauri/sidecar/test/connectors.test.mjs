@@ -215,7 +215,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
 {
   // Safety and the actions switch still apply to a catalog click.
   await assert.rejects(createConnectors({ mcp, checkServer: () => ({ level: 'block', reason: 'nope' }) }).connect('memory', {}), /Blocked for safety: nope/);
-  await assert.rejects(createConnectors({ mcp, allowActions: () => false }).connect('filesystem', { PATH: TMP }), /Allow File Edits & Commands/);
+  await assert.rejects(createConnectors({ mcp, allowActions: () => false }).connect('filesystem', { PATH: path.join(TMP, 'Documents') }), /Allow File Edits & Commands/);
   const deadMcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'claude-desktop': path.join(TMP, 'none-claude.json') }, manager: { ...manager, probe: async () => ({ ok: false, error: 'not answering' }) } });
   const down = createConnectors({ mcp: deadMcp, log: () => {} });
   await assert.rejects(down.connect('memory', {}), /Couldn't reach Memory[\s\S]*Nothing was saved/);
@@ -330,13 +330,25 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.ok(mcp.has('gdocs'));
 
   // A local app from the library asks for its path in chat and fills the {PLACEHOLDER} before connecting.
-  asked = []; answers = ['yes', TMP];
+  answers = ['yes', TMP];
+  await assert.rejects(T.add_connection.execute({ app: 'filesystem' }), /whole home folder/, 'not all of their home folder');
+  assert.ok(!mcp.has('filesystem'));
+  const DOCS = path.join(TMP, 'Documents'); fs.mkdirSync(DOCS, { recursive: true });
+  asked = []; answers = ['yes', DOCS];
   const local = await T.add_connection.execute({ app: 'filesystem' });
   assert.match(local, /^Connected filesystem:/);
   assert.ok(!asked[1].mask, "a folder isn't a secret: they can see what they type");
   assert.ok(mcp.has('filesystem'));
   await flushWrites();
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.filesystem.args, ['-y', '@modelcontextprotocol/server-filesystem@2.6.0', TMP]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.filesystem.args, ['-y', '@modelcontextprotocol/server-filesystem@2.6.0', DOCS]);
+  // Both ways to call a tool hand its arguments and, for one on this computer, its folders to the rules (checkMcpCall).
+  const sees = [], direct = [], spy = (x) => { sees.push([x.args, x.local]); return { level: 'block', reason: 'no' }; };
+  await createDirectMcpTools({ mcp, checkCall: spy, confirm: async () => true }).refresh(direct);
+  const use = createMcpTools({ mcp, ask, isYes: () => true, checkCall: spy }).find((t) => t.name === 'use_connection');
+  await assert.rejects(direct.find((t) => t.name === directToolName('filesystem', 'ping')).execute({ path: 'x' }), /Blocked for safety/);
+  await assert.rejects(use.execute({ server: 'filesystem', tool: 'ping', args: '{"path":"x"}' }), /Blocked for safety/);
+  await assert.rejects(use.execute({ server: 'context7', tool: 'ping' }), /Blocked for safety/);
+  assert.deepEqual(sees, [[{ path: 'x' }, { roots: [DOCS] }], [{ path: 'x' }, { roots: [DOCS] }], [{}, null]]);
   console.log('connectors chat tools ok');
 }
 

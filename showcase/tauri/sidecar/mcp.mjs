@@ -509,6 +509,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   return { ready, probe, add, replace, patch, remove, setEnabled, setAlwaysAllow, alwaysAllows: (name) => read().mcpServers[name]?.alwaysAllow === true, login, status, liveText, tools, tool, verify, importable, has: (name) => !!read().mcpServers[name],
     entry: (name) => read().mcpServers[name] ?? null,
+    // For checkMcpCall: a server on this computer, and the folders it was given; null for a remote one.
+    local: (name) => { const e = read().mcpServers[name]; return e?.command ? { roots: (e.args ?? []).map((a) => String(a).replace(/^--?[\w-]+=/, '')).filter((a) => path.isAbsolute(a) || /^~(?:[\\/]|$)/.test(a)) } : null; },
     setProviderSecret, hasToken,
     clientSecret: async (name) => secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null),
     providerSecret: async (provider) => (provider ? secrets.get(providerSecretName(provider)).catch(() => null) : null),
@@ -565,7 +567,7 @@ export function createDirectMcpTools({ mcp, checkCall, confirm, userName = 'the 
           timeoutMs: 31 * 60_000,
           execute: async (args, ctx) => {
             const live = await mcp.tool(s.name, t.name);
-            const v = checkCall({ name: t.name, annotations: live.annotations });
+            const v = checkCall({ name: t.name, annotations: live.annotations, args: args ?? {}, local: mcp.local?.(s.name) ?? null });
             if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
             if (v.level !== 'safe' && !connectionAllows({ name: t.name, args }, v, mcp.alwaysAllows?.(s.name)) && !(await confirm(describeMcpCall({ server: s.name, name: t.name, args }), ctx, v.always))) throw new Error(`${userName} said no, so ${t.name} wasn't run.`);
             return live.execute(args ?? {}, ctx);
@@ -747,7 +749,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         try { parsed = JSON.parse(args || '{}'); } catch { throw new Error('args must be a JSON object in a string, like {"query": "x"}.'); }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('args must be a JSON object, like {"query": "x"}.');
         const t = await mcp.tool(server, tool);
-        const v = checkCall({ name: tool, annotations: t.annotations });
+        const v = checkCall({ name: tool, annotations: t.annotations, args: parsed, local: mcp.local?.(server) ?? null });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
         if (v.level !== 'safe' && !connectionAllows({ name: tool, args: parsed }, v, mcp.alwaysAllows?.(server)) && !(await confirm(describeMcpCall({ server, name: tool, args: parsed }), ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         return t.execute(parsed, ctx);

@@ -677,3 +677,39 @@ console.log('safety loophole tests: passed');
 }
 console.log('safety (read-only tree) tests: passed');
 }
+
+// A server on this computer that takes paths (the library's Filesystem) meets the same rules as read_file, though its
+// tools say they only read; and it isn't given a whole home folder or drive.
+{
+  const { checkMcpCall, checkMcpServer } = await import('../safety.mjs');
+  const T = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'jarvis-mcpfs-')));
+  try {
+    const H = nodePath.join(T, 'home'), P = nodePath.join(H, 'Projects');
+    fs.mkdirSync(nodePath.join(H, '.ssh'), { recursive: true }); fs.mkdirSync(P);
+    fs.symlinkSync(nodePath.join(H, '.ssh'), nodePath.join(P, 'link'), 'dir');
+    fs.symlinkSync(H, nodePath.join(P, 'homelink'), 'dir');
+    const call = (name, args, o = {}) => checkMcpCall({ name, annotations: { readOnlyHint: true }, args, local: { roots: [P] }, home: H, ...o }).level;
+    for (const [name, args] of [
+      ['read_text_file', { path: '~/.ssh/config' }], ['read_text_file', { path: `${P}/.env` }], ['read_file', { path: '.env' }], ['read_file', { path: 'link/config' }],
+      ['read_media_file', { path: `${P}/link/x.png` }], ['read_multiple_files', { paths: [`${P}/a.md`, `${H}/.aws/x`] }], ['list_directory', { path: `${H}/.ssh` }],
+      ['read_resource', { uri: `file://${H}/%2Essh/config` }], ['read_file', { opts: { filePath: `${P}/server.pem` } }], ['directory_tree', { path: H }],
+      ['search_files', { path: '..', pattern: '*' }], ['read_text_file', { path: `${H}/Library/Messages/chat.db` }],
+    ]) assert.equal(call(name, args), BLOCK, `${name} ${JSON.stringify(args)}`);
+    for (const [name, args] of [
+      ['read_text_file', { path: `${P}/a.md` }], ['read_file', { path: 'src/env.js' }], ['directory_tree', { path: P }], ['search_files', { path: '.', pattern: '*.md' }],
+      ['list_allowed_directories', {}], ['read_file', undefined],
+    ]) assert.equal(call(name, args), SAFE, `${name} ${JSON.stringify(args)}`);
+    assert.equal(call('write_file', { path: `${P}/.env`, content: 'x' }, { annotations: {} }), BLOCK, 'not even with a yes');
+    assert.equal(call('write_file', { path: `${P}/a.md`, content: '~/.ssh/config' }, { annotations: {} }), ASK, 'only paths count');
+    assert.equal(call('get_file', { path: '.env' }, { local: null }), SAFE, "a remote server's paths aren't on this computer");
+
+    const fsServer = (...dirs) => checkMcpServer({ name: 'filesystem', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem@2.6.0', ...dirs], home: H });
+    for (const d of [H, `${H}/`, '~', '~/', `${P}/..`, T, '/', '/Users', '/home', 'C:\\', 'D:/', '/Volumes/Backup', nodePath.join(P, 'homelink'), nodePath.join(H, '.ssh'), nodePath.join(H, 'Library')]) assert.equal(fsServer(d).level, BLOCK, d);
+    assert.equal(fsServer(P, H).level, BLOCK, 'any of them');
+    assert.match(fsServer(H).reason, /Pick a folder inside it/);
+    for (const d of [P, '/Volumes/Backup/Photos', 'D:/Work']) assert.equal(fsServer(d).level, ASK, d);
+    assert.equal(checkMcpServer({ name: 'filesystem', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\Users\\ken'], home: 'C:\\Users\\ken' }).level, BLOCK);
+    assert.equal(checkMcpServer({ name: 'git', command: 'uvx', args: ['mcp-server-git', '--repository', H], home: H }).level, ASK, 'only the Filesystem server');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+  console.log('safety (connected file tools) tests: passed');
+}

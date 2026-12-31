@@ -192,6 +192,10 @@ Nothing in the library bypasses the checks that already existed:
   “Sign in” / “Reconnect” row so you can retry from the panel.
 - Tool calls are screened by `checkMcpCall`; write-style tools ask for permission per call, and the question lists every
   argument, who it goes to first.
+- A server that runs on this computer gets the file rules too: a path in a call that `read_file` wouldn't read (keys,
+  passwords, other apps' private data, also through a link) is blocked, whatever the server says about its tools. The
+  **Filesystem** app isn't connected to a whole home folder or drive; one saved that way before keeps working, with
+  those paths blocked.
 - **Always allow** is a switch on each connection's row, off by default. With it on, that connection doesn't ask before
   creating, editing or looking up everyday things: issues, tasks, cards, notes, pages, documents, labels and drafts
   (`create_issue`, `update_page`). It is a list of known names (`MCP_ROUTINE` in `safety.mjs`), so every other tool still
