@@ -189,8 +189,17 @@ export function judgeDelete(raw, home, cwd, cmd) {
   // Some of everything under one of them (del /s C:\Users\ken\*.txt).
   return /[*?[]/.test(path.basename(a)) && broad(path.dirname(a), h) ? 'unsure' : 'ok';
 }
+// What {1..9}, {a..f} or {01..09..2} stands for, or null.
+function braceRange(m) {
+  const r = /^(-?\d+|[a-z])\.\.(-?\d+|[a-z])(?:\.\.(-?\d+))?$/i.exec(m);
+  if (!r || /\d/.test(r[1]) !== /\d/.test(r[2])) return null;
+  const num = /\d/.test(r[1]), at = (x) => (num ? Number(x) : x.charCodeAt(0)), [a, b] = [at(r[1]), at(r[2])], step = Math.abs(Number(r[3] ?? 1)) || 1, wide = num && /^-?0\d/.test(r[1] + ' ') ? r[1].length : 0;
+  return Array.from({ length: Math.min(Math.floor(Math.abs(b - a) / step) + 1, 20) }, (_, i) => { const n = a + (b < a ? -i : i) * step; return num ? String(n).padStart(wide, '0') : String.fromCharCode(n); });
+}
 /** ~/{Documents,Desktop} → both. */
 export function expandBraces(s, left = 50) {
+  const range = left > 0 ? /^([\s\S]*?)\{([^{},]*\.\.[^{},]*)\}([\s\S]*)$/.exec(s) : null, all = range && braceRange(range[2]);
+  if (all) return all.flatMap((x) => expandBraces(range[1] + x + range[3], left - 10));
   const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/s.exec(s);
   return m && left > 0 ? m[2].split(',').slice(0, 20).flatMap((x) => expandBraces(m[1] + x + m[3], left - 10)) : [s];
 }
@@ -232,6 +241,8 @@ function takesMuch(targets, home, cwd, cmd, loop) {
   const looped = (t) => LOOP_VAR.test(t) && (!!loop || (cmd && /%~?\w*$/.test(t) && !/%[^%]+%/.test(t)));
   return all.some((t, i) => judged[i] === 'unsure' && (/[*?[]/.test(t) || looped(t))) ? 'This moves many files at once, from a folder like Documents or one I can\'t tell.' : '';
 }
+// A variable outside quotes, or "$@", may be many words.
+const manyWords = (text) => /\$\{?(@|\w+\[@\])|\$[\w{*]/.test(text.replace(/\\[\s\S]|'[^']*'|"((?:\\.|[^"\\])*)"/g, (m, q) => (/\$\{?(@|\w+\[@\])/.test(q ?? '') ? '$@' : '""')));
 /** Whether these are more than one file. */
 const several = (targets, loop) => { const all = spread(targets, loop); return all.length > 1 || all.some((t) => /[*?[]/.test(t) || (!!loop && LOOP_VAR.test(t))); };
 
@@ -268,8 +279,8 @@ function psMoved(args) {
 
 /** Why a command that isn't a delete could still lose many files at once, or '': mirroring (robocopy /MIR or /PURGE,
  *  rsync --delete), rsync removing its sources, truncate on several files, and moving or renaming home, Desktop,
- *  Documents and the like. loop: see spread. */
-export function massLoss(name, args, home, cwd, cmd, loop = null) {
+ *  Documents and the like. loop: see spread. text: the command as written, for its quotes. */
+export function massLoss(name, args, home, cwd, cmd, loop = null, text = '') {
   const away = (targets) => takesMuch(targets, home, cwd, cmd, loop);
   if (name === 'robocopy') {
     const has = (re) => args.some((a) => re.test(a));
@@ -277,13 +288,13 @@ export function massLoss(name, args, home, cwd, cmd, loop = null) {
     return has(/^\/(mir|purge)$/i) ? MIRRORED : has(/^\/mov(e)?$/i) ? away(args.filter((a) => !/^\/[a-z]+(:.*)?$/i.test(a)).slice(0, 1)) : '';
   }
   if (name === 'rsync') return dryRsync(args) ? '' : args.some((a) => /^--del(ete(-[a-z-]+)?)?$/.test(a)) ? MIRRORED : args.some((a) => /^--remove-(source|sent)-files$/.test(a)) ? 'This deletes the files it copied from where they were.' : '';
-  if (name === 'truncate') { const t = truncated(args); return !t.grows && several(t.files, loop) ? 'This empties or cuts several files at once.' : ''; }
+  if (name === 'truncate') { const t = truncated(args); return !t.grows && (several(t.files, loop) || (t.files.some((f) => /\$/.test(f)) && manyWords(text))) ? 'This empties or cuts several files at once.' : ''; }
   if (PS_MOVE.test(name)) return away(psMoved(args));
   if (!MOVES.test(name)) return '';
   const from = []; let into = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (/^(-[a-z]*t|--target-directory)$/.test(a)) { into = true; i++; } else if (/^(-t.|--target-directory=)/.test(a)) into = true;
+    if (/^(-[a-z]*t|--t[a-z-]*)$/.test(a)) { into = true; i++; } else if (/^(-t.|--t[a-z-]*=)/.test(a)) into = true; // --target-directory may be cut short
     else if (!/^-/.test(a) && !/^\/-?y$/i.test(a)) from.push(a);
   }
   if (RENAMES.test(name)) from.splice(1); else if (!into && from.length > 1) from.pop();
@@ -344,7 +355,7 @@ export function psDeletes(script, home, cwd) {
     const verb = name.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase(), loop = inside || fed || Object.keys(each).length ? {} : null;
     if (PS_MOVES.test(verb) || /^(clear-content|clc)$/.test(verb)) {
       const moves = PS_MOVES.test(verb), what = fed ? source?.targets ?? ['$_'] : meant(moves ? psMoved(args) : rest, inside);
-      if (moves ? takesMuch(what, home, cwd, false, loop) : fed || inside || several(what, loop)) found.push('unsure');
+      if (moves ? takesMuch(what, home, cwd, false, loop) : fed || inside || several(what, loop) || what.some((t) => /^\$\{?\w+\}?$/.test(t)) || flags.some((f) => /^-(i(?!nf)|exc|fi)\w*/i.test(f))) found.push('unsure');
       continue;
     }
     if (/^\$\w+$/.test(name) && /^in$/i.test(args[0] ?? '')) { const v = name.slice(1).toLowerCase(), listed = PS_LIST.test(args[1] ?? ''), of = rest.slice(listed ? 2 : 1); each[v] = of.length ? of : listed ? ['.'] : []; over = { head, v }; continue; }

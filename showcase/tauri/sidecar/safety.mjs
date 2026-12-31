@@ -384,7 +384,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (inner.length !== 1 || inner[0] !== text) return through(inner.filter(Boolean).map((t) => checkSimple(t, pipeIn, home, cwd, opts)));
   const known = opts.cwdKnown === false ? null : cwd, again = (c, more = {}) => classifyCommand(c, home, { cwd: known ?? home, own: opts.own, readOnly: opts.readOnly, cwdKnown: known != null, depth: (opts.depth ?? 0) + 1, ...more });
   // cmd takes switches and paths stuck to the name too: del/s/q, rd/s, rd\\old.
-  if (opts.win) text = text.replace(/^(\S*\b(?:cmd|robocopy)(?:\.exe)?"?|move|ren|rename)(?=\/[a-z])/i, '$1 ');
+  if (opts.win) text = text.replace(/^(\S*\b(?:cmd|robocopy)(?:\.exe)?"?|move|ren|rename)(?=\/-?[a-z])/i, '$1 ');
   const builtin = /^(del|erase|rd|rmdir)(?=[^\w.-]|$)/i.exec(text);
   let ws = builtin && (opts.win || /^\S+\//.test(text)) ? argvWin(text.replace(builtin[0], `${builtin[0]} `), true) : opts.win ? argvWin(text) : words(text);
   if (opts.win) ws = ws.map((w) => (/\s/.test(w) ? w : w.replace(/^'|'$/g, ''))); // PowerShell's quotes
@@ -479,7 +479,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   const loses = (runs ?? [[name, ...(opts.win ? args : program(argvPosix(text)).args)]]).map((run) => {
     const p = runs ? program(run) : { name, args: run.slice(1) }, script = runs && POSIX_SHELLS.has(p.name) ? shInner(p.args) : null;
     if (script != null) { const v = again(script, { win: false, loop: loop ?? {} }); return v.always || v.level === BLOCK ? v.reason || 'It could lose many files at once.' : ''; }
-    return massLoss(p.name, p.args, home, known, opts.win, loop);
+    return massLoss(p.name, p.args, home, known, opts.win, loop, text);
   }).find(Boolean) ?? '';
   if (name === 'mv' && args.filter((a) => !a.startsWith('-')).some((t) => { const a = norm(t, home); return a === home || a === '/' || path.dirname(a) === '/'; })) return verdict(BLOCK, '`mv` of your whole home folder or a system folder would break the Mac.');
   if (name === 'git' && /\bpush\b.*(\s--force\b|\s-f\b|\s\+)/.test(joined)) return verdict(ASK, 'Force-pushing can erase work on the remote.');

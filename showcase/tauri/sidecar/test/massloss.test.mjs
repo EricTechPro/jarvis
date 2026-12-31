@@ -40,5 +40,16 @@ table(WH, ASK, [
 ]);
 table(WH, ALWAYS, ['powershell -c "foreach ($f in (robocopy C:\\a C:\\b /mir)) { echo $f }"']);
 table(WH, BLOCK, ['powershell -c "foreach ($f in (gci ~ | ri -r)) { echo $f }"']);
+// Emptying or moving many files, in spellings that name them less plainly.
+table(HOME, ALWAYS, [
+  'truncate -s 0 $FILES', 'truncate -s 0 ${FILES}', 'truncate -s 0 "$@"', 'truncate -s 0 "${FILES[@]}"', 'truncate -s 0 log{1..9}', 'truncate -s 0 log{a..c}.txt', 'truncate -s 0 log{01..09..2}',
+  'mv --target-dir /tmp/x ~/Documents', 'mv --target-dir=/tmp/x ~/Documents', 'mv --target /tmp/x ~/Documents', 'mv --target-directory /tmp/x ~/Documents', 'mv --t=/tmp/x ~/Documents',
+]);
+table(HOME, ASK, ['truncate -s 0 "$FILE"', 'truncate -s 0 "$DIR/app.log"', 'truncate -s $SIZE app.log', 'truncate -s 0 log{1..1}', 'mv --target-dir ~/Documents notes.txt', 'mv --target-dir=~/Documents notes.txt', 'touch log{1..9}', 'truncate -s +1K $FILES']);
+table(WH, ALWAYS, [
+  'move/-Y C:\\Users\\ken\\Documents D:\\old', 'move /-Y C:\\Users\\ken\\Documents D:\\old', 'ren/-Y C:\\Users\\ken\\Desktop x', 'powershell -c "Clear-Content $files"', 'powershell -c "clc -Path $files"',
+  'powershell -c "Clear-Content -Path . -Include *.log"', 'powershell -c "Clear-Content C:\\x -Filter *.log"', 'powershell -c "Clear-Content -Include *.log -Path ."',
+]);
+table(WH, ASK, ['move/-Y a.txt C:\\Users\\ken\\Documents', 'powershell -c "Clear-Content app.log"', 'powershell -c "Clear-Content $env:TEMP\\app.log"']);
 assert.equal(bad.length, 0, `\n${bad.length} wrong\n${bad.join('\n')}`);
 console.log('losing many files tests: passed');
