@@ -9,7 +9,7 @@ import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeCodeInstaller, closeSpare } from './claudecode.mjs';
 import { codexModels, probeCodex, resolveCodex } from './codex.mjs';
 import { SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, isYes, toolLog } from './safety.mjs';
-import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
+import { agentsRoot, createAgents, launchHold, newsDesk, wantsAgent } from './agents.mjs';
 import { agentEvents, stallWatch } from './agentstream.mjs';
 import { CATALOG_PROVIDERS, createCatalogs } from './catalogs.mjs';
 import {
@@ -757,16 +757,17 @@ for (const t of mcpTools) if (t.name === 'add_connection' || t.name === 'remove_
 tools.push(...mcpTools);
 // The connected apps' tools are published to the model as real tools (mcp_<app>_<tool>), so it reaches for Drive
 // or Gmail directly instead of falling back to local file tools or run_command. Rebuilt before a new agent.
+let requestNo = 0; // the request being answered (nextTurn), for holdLaunched
+const holdLaunched = launchHold(() => requestNo); // the direct tools are made again later, so they're held in wrap
 const mcpDirect = createDirectMcpTools({
   mcp, checkCall: checkMcpCall, userName,
   confirm: async (question, ctx, always) => {
     if (!always && config.allowActions && config.skipAllow) return true;
     return isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal));
   },
-  wrap: (arr) => guardTools(arr, { log: (kind, data) => logLine(kind, data), request: () => requestNo, goals: true }),
+  wrap: (arr) => guardTools(holdLaunched(arr), { log: (kind, data) => logLine(kind, data), request: () => requestNo, goals: true }),
 });
-let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
-holdAfterLaunch(tools, () => requestNo);
+holdLaunched(tools);
 // Every call's outcome in the log and a stop for loops (loopguard.mjs), for Classic and Live alike.
 guardTools(tools, { log: (kind, data) => logLine(kind, data), request: () => requestNo, goals: true });
 // A new request: Classic starts one per message, a Live call one per turn of theirs. Per-turn Allows, screenshot and
