@@ -149,6 +149,48 @@ pub(crate) fn set_unmanaged(window: &tauri::WebviewWindow, on: bool, focus: bool
     });
 }
 
+// ---------- GNOME: an overlay that isn't maximized ----------
+
+fn is_gnome(desktop: Option<&str>) -> bool {
+    desktop.is_some_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("gnome")))
+}
+
+/// GNOME maximizes a window made at almost the size of the screen (Mutter's auto-maximize), and keeps a maximized one
+/// out of its "above" layer, so app windows covered the overlay (#75). There it's unmaximized as soon as that happens,
+/// and put back at its place and size (in GTK's units), which Mutter changes. A few times at most, so the two can't
+/// go on undoing each other. Untested on GNOME itself.
+pub(crate) fn stay_unmaximized(window: &tauri::WebviewWindow, (x, y): (i32, i32), (w, h): (i32, i32)) {
+    if !is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
+        return;
+    }
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use gtk::gdk::WindowState;
+        use gtk::prelude::{GtkWindowExt, WidgetExt};
+        let Ok(gw) = win.gtk_window() else { return };
+        let left = std::cell::Cell::new(3u8);
+        gw.connect_window_state_event(move |gw, ev| {
+            if ev.changed_mask().contains(WindowState::MAXIMIZED) {
+                if !ev.new_window_state().contains(WindowState::MAXIMIZED) {
+                    gw.move_(x, y);
+                    gw.resize(w, h);
+                } else if left.get() > 0 {
+                    left.set(left.get() - 1);
+                    if trace() {
+                        eprintln!("overlay maximized by the desktop: undone");
+                    }
+                    gw.unmaximize();
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        // Already maximized before this was listening.
+        if gw.is_maximized() {
+            gw.unmaximize();
+        }
+    });
+}
+
 // ---------- keyboard focus ----------
 
 /// _NET_ACTIVE_WINDOW's data for a request from a pager or taskbar (source 2), with no timestamp. GTK sends one
@@ -636,6 +678,15 @@ mod tests {
         assert!(!unmanaged_for(None, None));
         assert!(!unmanaged_for(Some("COSMIC"), Some("0")), "switched off by hand");
         assert!(unmanaged_for(Some("KDE"), Some("1")), "switched on by hand");
+    }
+
+    #[test]
+    fn gnome_is_told_from_the_desktop_list() {
+        assert!(is_gnome(Some("GNOME")));
+        assert!(is_gnome(Some("ubuntu:GNOME")), "Ubuntu's list");
+        assert!(!is_gnome(Some("KDE")));
+        assert!(!is_gnome(Some("COSMIC")));
+        assert!(!is_gnome(None));
     }
 
     #[test]
