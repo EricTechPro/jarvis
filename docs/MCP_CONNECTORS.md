@@ -174,8 +174,12 @@ read-only tools run straight away, the rest ask first. The live state in each pr
 - A local server gets its key when it starts, as an environment variable or an argument. An **argument** can be seen by
   other programs you run, in the list of processes, as long as the server runs: prefer servers that take an environment
   variable. What a server does with its key, and what it writes to disk itself, is up to that server.
-- Recognising a key inside arguments or an address goes by how it looks (`--token …`, `?api_key=`,
-  `scheme://user:password@host`, known token formats). One in an unusual place, like the path of an address, isn't noticed.
+- Recognising a key inside arguments or an address goes by how it looks (`--token …`, `--pat …`, `-p …`, `?api_key=`,
+  `?sig=`, `scheme://user:password@host`, known token formats, a UUID or a long random string in an address's path). One
+  that looks like ordinary words isn't noticed.
+- Keys an older version left in `mcp.json` in plain text move to the key store the first time the connections start. Each
+  is read back from there before it leaves the file, so if the key store fails, the file stays as it was and the next
+  start tries again. The file's own copy (`mcp.json.bak`) is cleaned too; other backups you made are not.
 
 ## Safety
 

@@ -186,6 +186,69 @@ assert.deepEqual(toConfig('x', { type: 'sse', url: 'https://a.test/sse', enabled
 assert.equal(whereOf({ command: 'uvx', args: ['mcp-server-time'] }), 'uvx mcp-server-time');
 assert.match(importPaths({ home: '/Users/ken', platform: 'darwin' })['claude-desktop'].replaceAll('\\', '/'), /Library\/Application Support\/Claude\/claude_desktop_config\.json$/);
 assert.equal(importPaths({ home: 'C:\\Users\\ken', platform: 'win32', env: { APPDATA: 'C:\\Users\\ken\\AppData\\Roaming' } })['claude-desktop'], path.join('C:\\Users\\ken\\AppData\\Roaming', 'Claude', 'claude_desktop_config.json'));
+// ---------- keys an older version (or a hand) left in mcp.json move to the key store, and none is ever lost ----------
+{
+  const file = path.join(TMP, 'plain', 'mcp.json'), bak = `${file}.bak`, disk = (f = file) => JSON.parse(fs.readFileSync(f, 'utf8')).mcpServers;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const plain = { mcpServers: {
+    db: { command: 'npx', args: ['-y', '@acme/db', '--pat', 'fake-pat', '--port', '80'], env: { API_KEY: 'fake-env', LOG_LEVEL: 'debug', DB: 'postgres://u:fake@db.example.com/x' }, enabled: true, alwaysAllow: true },
+    web: { url: 'https://mcp.example.com/mcp?sig=fake+sig&x={{URL0}}', headers: { Authorization: 'Bearer fake-header', 'X-Region': 'eu' }, secretArgs: ['URL0'], enabled: true },
+    off: { command: 'npx', args: ['x', '--token', 'fake-off'], enabled: false },
+    clean: { command: 'npx', args: ['-y', '@acme/clean'], enabled: true },
+  } };
+  const reset = () => { fs.writeFileSync(file, JSON.stringify(plain)); fs.writeFileSync(bak, JSON.stringify(plain)); };
+  const store = (over = {}) => { const m = new Map(); return { m, get: async (k) => m.get(k) ?? null, set: async (k, v) => { m.set(k, v); }, delete: async (k) => { m.delete(k); }, ...over }; };
+  const start = async (st, logs = []) => {
+    const seen = {};
+    const manager = { connectAllDetailed: async (cs) => cs.map((c) => { seen[c.name] = c; return { ok: true, tools: [] }; }), disconnect: async () => {}, dispose: async () => {} };
+    const m = createMcp({ file, secrets: st, signins: createSignins({ secrets: st }), manager, paths: {}, hasToken: async () => true, log: (...a) => logs.push(JSON.stringify(a)) });
+    await m.ready(); await flushWrites();
+    return { m, seen };
+  };
+  const works = (seen, msg) => {
+    assert.deepEqual(seen.db.args, plain.mcpServers.db.args, msg);
+    assert.deepEqual(seen.db.env, plain.mcpServers.db.env, msg);
+    // web also needs {{URL0}}, which only the first store below has: without it, it isn't connected at all.
+    if (seen.web) assert.equal(seen.web.headers.Authorization, 'Bearer fake-header', msg);
+  };
+  reset();
+  const st = store(), logs = [];
+  const kept0 = `mcp-${(await import('node:crypto')).createHash('sha256').update('web\0arg:URL0').digest('hex').slice(0, 16)}`;
+  st.m.set(kept0, 'fake-zero');
+  let r = await start(st, logs);
+  works(r.seen, 'everything still connects with the same values');
+  assert.equal(r.seen.web.url, 'https://mcp.example.com/mcp?sig=fake+sig&x=fake-zero');
+  for (const f of [file, bak]) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /fake/, `no key left in ${path.basename(f)}`);
+  assert.doesNotMatch(logs.join(), /fake/, 'nor in the log');
+  assert.deepEqual([disk().db.env.LOG_LEVEL, disk().web.headers['X-Region'], disk().db.alwaysAllow], ['debug', 'eu', true], 'the rest stays readable');
+  assert.deepEqual(disk().clean, plain.mcpServers.clean);
+  assert.equal(disk().off.enabled, false);
+  const after = fs.readFileSync(file, 'utf8');
+  r = await start(st);
+  works(r.seen, 'and after a restart');
+  assert.equal(fs.readFileSync(file, 'utf8'), after, 'once');
+  // The store fails, or keeps something else than it was given: the file is left as it was, and it still works.
+  for (const [why, over] of [['locked', { set: async () => { throw new Error('locked'); } }], ['unreadable', { get: async () => { throw new Error('locked'); } }], ['keeps another value', (() => { const m = new Map(); return { set: async (k, v) => { m.set(k, v.slice(1)); }, get: async (k) => m.get(k) ?? null }; })()]]) {
+    reset();
+    const bad = await start(store(over));
+    assert.deepEqual(disk(), plain.mcpServers, `${why}: nothing taken out of the file`);
+    works(bad.seen, why);
+  }
+  // It fails partway: what's moved is in the store, what isn't is in the file; the next start finishes it.
+  reset();
+  let left = 4;
+  const half = store(); const set = half.set;
+  half.set = async (k, v) => { if (!left--) throw new Error('locked'); return set(k, v); };
+  works((await start(half)).seen, 'halfway');
+  half.set = set;
+  works((await start(half)).seen, 'then finished');
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8') + fs.readFileSync(bak, 'utf8'), /fake/);
+  // A copy left behind by a crash between the two writes is cleaned up too.
+  fs.writeFileSync(bak, JSON.stringify(plain));
+  await start(half);
+  assert.doesNotMatch(fs.readFileSync(bak, 'utf8'), /fake/);
+  console.log('mcp key migration ok');
+}
 console.log('mcp ok');
 
 // The chat's tools: adding always asks (even with Allow prompts skipped) and takes keys in masked asks; calls run

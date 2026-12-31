@@ -11,7 +11,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { redactKeys } from './diagnostics.mjs';
 import { createSignins, keepSignins, trialName } from './mcpauth.mjs';
-import { BLOCK, MCP_NAME, checkMcpServer, connectionAllows, describeMcpCall, splitSecrets } from './safety.mjs';
+import { BLOCK, MCP_NAME, checkMcpServer, connectionAllows, describeMcpCall, fillUrl, isSecretSetting, splitSecrets } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
@@ -41,7 +41,7 @@ export function toConfig(name, e = {}) {
 
 // A secret inside an argument or address is kept in the store, with {{NAME}} in its place (the entry's secretArgs).
 const FILL = /\{\{([A-Z0-9_]+)\}\}/g;
-const fill = (text, values, how = String) => String(text).replace(FILL, (all, k) => (k in values ? how(values[k]) : all));
+const fill = (text, values, how = String) => String(text).replace(FILL, (all, k) => (k in values ? how(values[k], k) : all));
 
 /** One line for a server's command or address, as the user would read it, with any password or key in it left out. */
 export const whereOf = (e) => {
@@ -110,7 +110,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
       if (s) { inArgs[k] = s; values.push(s); } else missing.push(k);
     }
     if (cfg.args) cfg.args = cfg.args.map((a) => fill(a, inArgs));
-    if (cfg.url) cfg.url = fill(cfg.url, inArgs, encodeURIComponent);
+    if (cfg.url) cfg.url = fill(cfg.url, inArgs, fillUrl);
     return { cfg, missing, values };
   }
   // Some servers (Google's) let anyone connect and list their tools and only refuse the calls, so a connection that
@@ -140,9 +140,53 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     log('mcp_connect', { name, ok: !!r?.ok, tools: r?.toolCount ?? 0, error: scrub(r?.error, values)?.slice(0, 160) ?? null });
     return live.get(name);
   }
+  // Keys an older version, or someone by hand, wrote into mcp.json in plain text move to the secret store. Each one is
+  // read back from there before it's taken out of the file, so a store that fails, or keeps something else, costs
+  // nothing: the entry stays as it is, works as before, and the next start tries again.
+  const plainKeys = (e) => {
+    const c = splitSecrets(e), values = {}, entry = { ...e };
+    for (const [k, v] of Object.entries(c.secrets)) values[`arg:${k}`] = v;
+    if (Object.keys(c.secrets).length) {
+      if (e.args) entry.args = c.args;
+      if (e.url) entry.url = c.url;
+      entry.secretArgs = [...new Set([...(e.secretArgs ?? []), ...Object.keys(c.secrets)])];
+    }
+    for (const f of ['env', 'headers']) for (const [k, v] of Object.entries(e[f] ?? {})) {
+      if (typeof v !== 'string' || !v || isSecretMark(v) || !(isSecretSetting(k, v) || redactKeys(v) !== v)) continue;
+      values[`${f}:${k}`] = v;
+      entry[f] = { ...entry[f], [k]: SECRET_MARK };
+    }
+    return { entry, values };
+  };
+  const hasPlain = (all) => Object.values(all ?? {}).some((e) => e && typeof e === 'object' && Object.keys(plainKeys(e).values).length > 0);
+  async function keepPlain() {
+    let moved = 0;
+    for (const [name, e] of Object.entries(read().mcpServers)) {
+      if (!e || typeof e !== 'object') continue;
+      const { entry, values } = plainKeys(e), keys = Object.keys(values);
+      if (!keys.length) continue;
+      const undo = () => Promise.all(keys.map((k) => secrets.delete(secretName(name, k)).catch(() => {})));
+      try {
+        for (const k of keys) await secrets.set(secretName(name, k), values[k]);
+        for (const k of keys) if (await secrets.get(secretName(name, k)) !== values[k]) throw new Error('the key store gave back something else');
+      } catch (err) {
+        await undo();
+        log('mcp_keys', { name, moved: false, error: scrub(err?.message ?? err, Object.values(values)).slice(0, 100) });
+        continue;
+      }
+      // Only if it's still the entry these were read from.
+      if (await change((all) => { if (JSON.stringify(all[name]) !== JSON.stringify(e)) return false; all[name] = entry; return true; })) moved++;
+    }
+    // The file's last copy (.bak) still has them: it's written once more, now that the file itself is known to be clean.
+    let bak = null;
+    try { bak = JSON.parse(readFileSync(`${file}.bak`, 'utf8')).mcpServers; } catch {}
+    if ((moved || hasPlain(bak)) && !hasPlain(read().mcpServers)) await change(() => true);
+    if (moved) log('mcp_keys', { moved });
+  }
   /** Connects every enabled server once (the first time a connection is needed); later calls wait for that. */
   function ready() {
     started ??= (async () => {
+      await keepPlain().catch((err) => log('mcp_keys', { error: String(err?.message ?? err).slice(0, 100) }));
       const servers = Object.entries(read().mcpServers);
       await Promise.all(servers.map(([n, e]) => connect(n, e).catch((err) => live.set(n, { ok: false, tools: [], error: String(err?.message ?? err) }))));
     })();
@@ -151,7 +195,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   /** Checks a new server works (and lists its tools) without keeping it: { ok, toolCount, error, requiresAuth }. */
   async function probe({ name, command, args, url, oauth = null, env = {}, headers = {}, secretArgs = {}, transport }) {
-    const real = { command, args: args?.map((a) => fill(a, secretArgs)), url: url && fill(url, secretArgs, encodeURIComponent) };
+    const real = { command, args: args?.map((a) => fill(a, secretArgs)), url: url && fill(url, secretArgs, fillUrl) };
     const v = checkMcpServer({ name, ...real });
     if (v.level === BLOCK) throw new Error(v.reason);
     const m = await getManager();
@@ -174,8 +218,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   // What add() keeps: the entry for the file, and its secret values by the key they're stored under.
   function prepare({ name, command, args = [], url, oauth = null, oauthSecret = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, secretArgs = {}, transport }) {
-    const clean = splitSecrets({ args, url }), inArgs = { ...secretArgs, ...clean.secrets };
-    const v = checkMcpServer({ name, command, args: clean.args.map((a) => fill(a, inArgs)), url: clean.url && fill(clean.url, inArgs, encodeURIComponent) });
+    const clean = splitSecrets({ command, args, url }), inArgs = { ...secretArgs, ...clean.secrets };
+    const v = checkMcpServer({ name, command, args: clean.args.map((a) => fill(a, inArgs)), url: clean.url && fill(clean.url, inArgs, fillUrl) });
     if (v.level === BLOCK) throw new Error(v.reason);
     const entry = { ...(url ? { url: clean.url, ...(transport ? { type: transport } : {}) } : { command, args: clean.args }), enabled: true };
     if (Object.keys(inArgs).length) entry.secretArgs = Object.keys(inArgs);
@@ -636,7 +680,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         if (raw.level === BLOCK) throw new Error(`Blocked for safety: ${raw.reason}`);
         // A key written into the call would be in the conversation: it's asked for instead. One in another app's list
         // never was, so it's taken over, and left out of the question.
-        const clean = splitSecrets({ args, url });
+        const clean = splitSecrets({ command, args, url });
         if (!from && (Object.keys(clean.secrets).length || [...args, url ?? ''].some((a) => redactKeys(a) !== a))) throw new Error(`There's a key or password in the ${url ? 'url' : 'args'}. Write {{NAME}} in its place, like {{API_KEY}}, and call this again: ${userName} is asked for it in a hidden input. Don't repeat the key.`);
         args = clean.args; url = clean.url;
         const secretArgs = clean.secrets, v = checkMcpServer({ name, command, args, url });

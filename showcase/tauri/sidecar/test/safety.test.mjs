@@ -638,6 +638,24 @@ console.log('safety loophole tests: passed');
   assert.deepEqual(splitSecrets({ args: ['--token', 'abc'] }).args, ['--token', '{{ARG1}}']);
   const plain = ['-y', '@scope/server-auth@1.2.3', '--repository', '/Users/me/key notes', 'https://example.com/a?b=1', '--author=sam', '--token', '--port=80', '{{TOKEN}}'];
   assert.deepEqual(splitSecrets({ args: plain }), { args: plain, url: undefined, secrets: {} });
+  // Short names, shared-access signatures, and long random strings in an address's path. (Made-up values.)
+  const FAKE = 'fake1Fake2'.repeat(3), uuid = '00000000-aaaa-4bbb-8ccc-1234567890ab';
+  for (const flag of ['--pat', '--github-pat', '-pat', '--pass', '--passphrase', '--sig', '--jwt', '--credential']) assert.deepEqual(splitSecrets({ args: ['x', flag, 'fake'] }), { args: ['x', flag, '{{ARG2}}'], url: undefined, secrets: { ARG2: 'fake' } }, flag);
+  for (const a of ['--pat=fake', 'GITHUB_PAT=fake', '--sig=fake']) assert.deepEqual(splitSecrets({ args: [a] }).secrets, { ARG0: a }, a);
+  assert.deepEqual(splitSecrets({ command: 'npx', args: ['-y', '@acme/mcp', '-p', 'fake-pw'] }).secrets, { ARG3: 'fake-pw' });
+  for (const [command, args] of [['npx', ['-y', '-p', '@acme/mcp', 'acme']], ['npx', ['-p', 'typescript', 'tsc']], ['docker', ['run', '-p', '8080:80', 'acme/mcp']], ['docker', ['run', '-p', '127.0.0.1:8080:80/tcp', 'acme/mcp']], ['node', ['server.js', '-p', '3000']], ['node', ['server.js', '-p', './tsconfig.json']], ['node', ['server.js', '--path', 'docs', '--pattern', 'x', '--design', 'y', '--compat', 'z', '--signal', 'a', '--passive', 'b']],
+    ['npx', ['mcp-remote', 'https://mcp.example.com/v1/sse?design=1&path=docs']]]) assert.deepEqual(splitSecrets({ command, args }), { args, url: undefined, secrets: {} }, args.join(' '));
+  const at = (url) => { const r = splitSecrets({ url }); return [r.url, r.secrets]; };
+  assert.deepEqual(at('https://a.test/x?sv=2024&sig=fake%2Fsig%3D'), ['https://a.test/x?sv=2024&sig={{URL0}}', { URL0: 'fake/sig=' }]);
+  assert.deepEqual(at('https://a.test/x?sig=fake+sig/1'), ['https://a.test/x?sig={{URLRAW0}}', { URLRAW0: 'fake+sig/1' }], 'one that would be written another way is kept as it is');
+  assert.deepEqual(at(`https://a.test/s/${FAKE}/mcp?a=1`), ['https://a.test/s/{{URL0}}/mcp?a=1', { URL0: FAKE }]);
+  assert.deepEqual(at(`https://a.test/v3/${uuid}`), ['https://a.test/v3/{{URL0}}', { URL0: uuid }]);
+  assert.deepEqual(at('https://a.test/token/fake12345/sse'), ['https://a.test/token/{{URL0}}/sse', { URL0: 'fake12345' }]);
+  assert.deepEqual(at(`https://a.test/{{URL0}}?api_key=fake&token={{TOKEN}}`), ['https://a.test/{{URL0}}?api_key={{URL1}}&token={{TOKEN}}', { URL1: 'fake' }], "a name in use isn't given out again");
+  assert.deepEqual(splitSecrets({ args: ['mcp-remote', `https://a.test/s/${FAKE}/sse?sig=fake%2F1`] }), { args: ['mcp-remote', 'https://a.test/s/{{ARG1_2}}/sse?sig={{ARG1}}'], url: undefined, secrets: { ARG1: 'fake%2F1', ARG1_2: FAKE } }, 'an address in the arguments still says where it goes');
+  for (const url of ['https://mcp.example.com/mcp', 'https://mcp.example.com/my-company-workspace-2024/mcp', 'https://a.test/2025-11-25/server-everything-latest/sse', 'https://a.test/projects/MyCompanyWorkspaceProject2/mcp', 'https://a.test/accounts/123456789012345678901234', 'https://a.test/x?design=a&assignee=b&path=c', 'http://localhost:3845/mcp']) assert.deepEqual(at(url), [url, {}], url);
+  const { CATALOG } = await import('../connectors.mjs');
+  for (const e of CATALOG) assert.deepEqual(splitSecrets(e).secrets, {}, `${e.id}: nothing in the library is taken for a secret`);
   assert.deepEqual(splitSecrets({ url: 'https://a.test/mcp?x=1&api_key=s%20k#f' }), { args: [], url: 'https://a.test/mcp?x=1&api_key={{URL0}}#f', secrets: { URL0: 's k' } });
 }
 // The Allow question for a connection's tool: who it goes to and what it says are always in it, in that order.

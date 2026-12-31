@@ -627,30 +627,64 @@ export function checkMcpServer({ name, command, args = [], url } = {}) {
 }
 
 const SECRET_WORD = '(?:key|token|secret|password|passwd|pwd|authorization|auth(?![a-z]))';
-const SECRET_ARG = new RegExp(`^-{0,2}[\\w.-]*${SECRET_WORD}[\\w.-]*[=:].+|://[^\\s/@:]*:[^\\s/@]+@|\\b(?:bearer|basic)\\s+\\S{6,}`, 'i');
-const SECRET_FLAG = new RegExp(`^--?[\\w-]*${SECRET_WORD}$`, 'i');
-const SECRET_QUERY = new RegExp(`([?&][^=&#]*${SECRET_WORD}[^=&#]*=)([^&#]+)`, 'gi');
+// Short ones, only as a word of their own: --pat but not --path, sig= but not design=.
+const SECRET_SHORT = '(?:pat|pass|passphrase|sig|signature|jwt|sas|creds?|credentials?)(?![a-z])';
+const SECRET_ARG = new RegExp(`^-{0,2}(?:[\\w.-]*${SECRET_WORD}[\\w.-]*|(?:[\\w.-]*[_.-])?${SECRET_SHORT})[=:].+|://[^\\s/@:]*:[^\\s/@]+@|\\b(?:bearer|basic)\\s+\\S{6,}`, 'i');
+const SECRET_FLAG = new RegExp(`^--?(?:[\\w-]*${SECRET_WORD}|(?:[\\w-]*[_-])?${SECRET_SHORT})$`, 'i');
+const SECRET_NAME = new RegExp(`${SECRET_WORD}|(?:^|[^a-z])${SECRET_SHORT}`, 'i');
 const PLACEHOLDER = /\{\{[A-Z0-9_]+\}\}/;
 
+/** Whether a setting (an environment variable, a header) holds a key or password, by its name or how its value looks. */
+export const isSecretSetting = (name, value) => SECRET_NAME.test(String(name)) || SECRET_ARG.test(String(value));
+
+// `-p x` is a password for some programs, and a port, a file or a package (npx -p) for others.
+const PLAIN_P = /^(?:[\d.]+:)*\d+(?:-\d+)?(?:\/(?:tcp|udp))?$|^(?:~|\.{1,2})?[\\/]|^[a-z]:[\\/]|\.(?:json|jsonc|ya?ml|toml|[cm]?[jt]s)$/i;
+const RUNNERS = new Set(['npx', 'npm', 'pnpm', 'pnpx', 'yarn', 'bunx', 'bun']);
+const isPasswordP = (list, i, command) => list[i - 1] === '-p' && !list[i].startsWith('-') && !PLAIN_P.test(list[i])
+  && !(RUNNERS.has(slash(command).split('/').pop().toLowerCase().replace(/\.(exe|cmd)$/, '')) && list.slice(0, i - 1).every((a) => a.startsWith('-')));
+
+// A part of an address's path that is a key: a UUID, or a long string whose letters and digits change too often to be
+// words, dates or an account number; also anything with a digit right after /token/ or /key/.
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function isPathKey(part, before) {
+  let p = part;
+  try { p = decodeURIComponent(part); } catch {}
+  if (UUID.test(p)) return true;
+  if (!/^[\w.~:=+-]+$/.test(p) || !/\d/.test(p)) return false;
+  if (/^(?:api-?)?(?:key|token|secret)s?$/i.test(before) && p.length >= 8) return true;
+  const bare = p.replace(/[^a-z0-9]/gi, '');
+  return bare.length >= 20 && /[a-z]/i.test(bare) && bare.match(/[A-Z]?[a-z]+|[A-Z]+|\d+/g).length >= bare.length / 3.5;
+}
+// An address with the keys in its query and path swapped for what keep(value) gives.
+const splitAddress = (text, keep) => String(text)
+  .replace(/([?&])([^=&#?\s]+)=([^&#\s]+)/g, (all, q, k, v) => (PLACEHOLDER.test(v) || !SECRET_NAME.test(k) ? all : `${q}${k}=${keep(v)}`))
+  .replace(/(:\/\/[^\s/?#]+)(\/[^\s?#]*)/, (_all, host, p) => host + p.split('/').map((part, i, l) => (PLACEHOLDER.test(part) || !isPathKey(part, l[i - 1] ?? '') ? part : keep(part))).join('/'));
+
 /** Takes passwords and keys out of a server's arguments (--token x, TOKEN=x, postgres://user:x@host) and address
- *  (?api_key=x), leaving {{NAME}}s: { args, url, secrets: { NAME: value } }. What's a {{NAME}} already stays. */
-export function splitSecrets({ args = [], url } = {}) {
+ *  (?api_key=x, /s/<key>/mcp), leaving {{NAME}}s: { args, url, secrets: { NAME: value } }. What's a {{NAME}} already
+ *  stays. In an address they go back in with fillUrl, in arguments as they are. command: tells what -p means. */
+export function splitSecrets({ command = '', args = [], url } = {}) {
   const secrets = {};
   const list = (Array.isArray(args) ? args : []).map(String);
+  const taken = new Set([...list, String(url ?? '')].flatMap((t) => t.match(/\{\{[A-Z0-9_]+\}\}/g) ?? []).map((m) => m.slice(2, -2)));
+  // The first name of its kind that isn't in use: name(0), name(1), …
+  const keepAs = (name, value) => { let n = 0; while (taken.has(name(n))) n++; const id = name(n); taken.add(id); secrets[id] = value; return `{{${id}}}`; };
   const out = list.map((a, i) => {
-    if (PLACEHOLDER.test(a) || !(SECRET_ARG.test(a) || (SECRET_FLAG.test(list[i - 1] ?? '') && !a.startsWith('-')))) return a;
-    secrets[`ARG${i}`] = a;
-    return `{{ARG${i}}}`;
+    const keep = (v) => keepAs((n) => (n ? `ARG${i}_${n + 1}` : `ARG${i}`), v);
+    if (!PLACEHOLDER.test(a) && (SECRET_ARG.test(a) || (SECRET_FLAG.test(list[i - 1] ?? '') && !a.startsWith('-')) || isPasswordP(list, i, command))) return keep(a);
+    return a.includes('://') ? splitAddress(a, keep) : a;
   });
-  let n = 0;
-  const address = url && String(url).replace(SECRET_QUERY, (all, k, v) => {
-    if (PLACEHOLDER.test(v)) return all;
-    const id = `URL${n++}`;
-    try { secrets[id] = decodeURIComponent(v); } catch { secrets[id] = v; }
-    return `${k}{{${id}}}`;
+  const address = url && splitAddress(url, (v) => {
+    let plain = v;
+    try { plain = decodeURIComponent(v); } catch {}
+    // One that encoding wouldn't give back as it's written (a bare + or /) is kept, and put back, as it's written.
+    const raw = encodeURIComponent(plain) !== v;
+    return keepAs((n) => `${raw ? 'URLRAW' : 'URL'}${n}`, raw ? v : plain);
   });
   return { args: out, url: address, secrets };
 }
+/** How a kept value goes back into an address (see splitSecrets): encoded, unless it was kept as written. */
+export const fillUrl = (value, name) => (/^URLRAW\d+$/.test(name) ? String(value) : encodeURIComponent(value));
 
 // Verbs that act on the world: a tool named like this always asks, whatever the server says about it.
 const MCP_RISKY = /(?:^|_)(send|delete|remove|destroy|erase|wipe|drop|purge|truncate|pay|purchase|buy|charge|transfer|withdraw|refund|publish|post|tweet|reply|forward|invite|share|cancel|revoke|unsubscribe|deploy|kill|terminate)(?:_|$)/;
