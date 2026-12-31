@@ -178,6 +178,23 @@ console.log('mcp ok');
   await assert.rejects(T.use_connection.execute({ server: 'notes', tool: 'search_notes', args: '[1]' }), /JSON object/);
   await assert.rejects(T.use_connection.execute({ server: 'notes', tool: 'search_notes', args: 'nope' }), /JSON object/);
 
+  // A call that failed for its own reasons, even one that says 401, isn't the connection's sign-in.
+  const real = fake.connectAllDetailed;
+  let failWith = '';
+  fake.connectAllDetailed = async (cfgs) => cfgs.map((c) => ({ name: c.name, ok: true, toolCount: 1, tools: [{ ...tool(c.name, 'ping', { readOnlyHint: true }), execute: async () => { throw new Error(failWith); } }] }));
+  await m.add({ name: 'mail', url: 'https://mail.example.com/mcp' });
+  const mail = () => m.status().find((s) => s.name === 'mail').state;
+  for (failWith of ['GitHub said 401 Unauthorized', 'MCP tool error: fetch failed', 'MCP tool error: Request timed out']) {
+    await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), (e) => e.message === failWith);
+    assert.equal(mail(), 'connected', failWith);
+  }
+  failWith = 'MCP tool error: Unauthorized';
+  await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), /needs you to sign in/);
+  assert.equal(mail(), 'needs-login');
+  await m.login('mail', () => {}); // the fake opens the browser, then it's signed in
+  assert.equal(mail(), 'connected');
+  fake.connectAllDetailed = real;
+
   // Removing asks (skippable), then deletes.
   skip = false; answers = ['yes'];
   assert.equal(await T.remove_connection.execute({ name: 'notes3' }), 'Removed notes3.');

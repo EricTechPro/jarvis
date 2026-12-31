@@ -1,7 +1,7 @@
 // What the model is told about each system, and which features each one gets. Run: npm test
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { canCircle, canSnap, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, highlightChord, samePair, seesPointer, writeChord, writeChords } from '../platform.mjs';
+import { canCircle, canLive, canSnap, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, highlightChord, samePair, seesPointer, writeChord, writeChords } from '../platform.mjs';
 
 const win = platformLine('win32', { arch: 'x64', release: '10.0.22631' });
 assert.match(win, /^Platform: Windows 11 on x64\./);
@@ -44,6 +44,9 @@ assert.ok(!needsVoiceModel('darwin') && needsVoiceModel('win32') && needsVoiceMo
 assert.ok(hasWakeWord('darwin') && hasWakeWord('win32') && hasWakeWord('linux') && !hasWakeWord('freebsd'));
 // No hands helper on Linux yet: nothing reads or works other apps, no area snap, no circling.
 assert.ok(!hasHands('linux', '') && !canSnap('linux', '') && !canCircle('linux'));
+
+// Live calls: only the Mac helper streams the call's mic (#74).
+assert.deepEqual(['darwin', 'win32', 'linux', 'freebsd'].map(canLive), [true, false, false, false]);
 
 // Ask About an Area needs the helper's area selection: macOS, and Windows with the helper there.
 assert.ok(canSnap('darwin', '') && canSnap('win32', 'C:\\Jarvis\\jarvis-hands.exe'));

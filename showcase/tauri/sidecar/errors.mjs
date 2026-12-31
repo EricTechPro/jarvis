@@ -2,6 +2,7 @@
 // what happened and what to do. The raw error never reaches the screen: it goes to the activity log and to Copy
 // details. Causes Jarvis doesn't recognise keep their area's code in the line, so a report can be traced.
 import { redact } from './diagnostics.mjs';
+import { outOfCredit } from './limits.mjs';
 
 /** The longest a line may be. */
 export const MAX_LINE = 60;
@@ -40,7 +41,7 @@ const AREAS = {
     known: [
       ['E21', /Claude Code is updating/i, () => 'Claude Code is updating. Ask me again in a minute.'],
       ['E22', /not logged in|NotLoggedIn|\b401\b|unauthori[sz]ed|invalid_grant|token refresh failed|authentication_error|(?:invalid|incorrect).{0,6}api.?key/i, (c) => `My ${c.who} login stopped working. Sign in again.`, false, 'model'],
-      ['E23', /insufficient_quota|credit balance|billing|payment required|\b402\b/i, () => 'This account is out of credit. Top up or switch model.', false, 'model'],
+      ['E23', (e, s) => outOfCredit(s), () => 'This account is out of credit. Top up or switch model.', false, 'model'],
       ['E24', /usage.?limit|quota|rate.?limit|\b429\b|too many requests/i, () => "I've hit this model's usage limit. Pick another model.", false, 'model'],
       ['E25', /context.{0,20}(?:length|window)|prompt is too long|too many tokens|maximum context|exceeds the available context/i, () => 'This chat got too long. Start a new one.'],
       ['E26', /model_not_found|model.{0,40}(?:not found|does not exist|not available|not supported)/i, () => "That model isn't available. Pick another one.", false, 'model'],

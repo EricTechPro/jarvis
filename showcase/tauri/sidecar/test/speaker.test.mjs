@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createSpeaker, BEATS, bundledBeats, PROVIDERS, trimSilence, voiceProblemText } from '../speaker.mjs';
+import { createSpeaker, BEATS, bundledBeats, PROVIDERS, trimSilence, voiceProblems, voiceProblemText } from '../speaker.mjs';
 import { FISH_MODELS } from '../fish.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -388,6 +388,44 @@ console.log('bundled beats: passed');
   assert.equal(voiceProblemText('key', 'Gemini'), "My Gemini key isn't working, so replies are text for now.");
   assert.equal(voiceProblemText(undefined, 'Gemini'), "My voice isn't working right now, so replies are text for now.");
   console.log('speaker probe tests: passed');
+}
+{ // A failing voice stays visible: each reason is said at once, then kept quiet for a while, and the status stays until
+  // the voice is heard again (#35, #60, #77, #79, #93: replies went text-only with nothing saying why).
+  let t = 1_000_000;
+  const p = voiceProblems({ now: () => t });
+  const MIN = 60_000;
+  assert.equal(p.current, null);
+  assert.equal(p.failed('My voice stopped: quota.'), true, 'the first failure is said');
+  assert.equal(p.current, 'My voice stopped: quota.');
+  t += MIN; assert.equal(p.failed('My voice stopped: quota.'), false, 'the same one again is not');
+  t += MIN; assert.equal(p.failed("My key isn't working."), true, 'another reason is said straight away');
+  assert.equal(p.current, "My key isn't working.");
+  t += MIN; assert.equal(p.failed('My voice stopped: quota.'), false, 'going back and forth between two is not');
+  assert.equal(p.current, 'My voice stopped: quota.', 'but the status follows');
+  t += 10 * MIN; assert.equal(p.failed('My voice stopped: quota.'), true, 'and again after 10 minutes');
+  assert.equal(p.failed('Retry in 12.5s.'), true); assert.equal(p.failed('Retry in 48.1s.'), false, 'a countdown is the same reason');
+  assert.equal(p.worked(), true); assert.equal(p.current, null, 'heard again: nothing wrong now');
+  assert.equal(p.worked(), false, 'nothing changed, so nothing to redraw');
+  assert.equal(p.failed('Retry in 9s.'), false, 'a voice that comes and goes is not said every time');
+  assert.equal(p.current, 'Retry in 9s.');
+  p.reset(); assert.equal(p.current, null);
+  assert.equal(p.failed('Retry in 9s.'), true, 'after a new key or service the first failure is said');
+  assert.equal(p.failed('Run VoiceStudio first.', MIN), true); t += MIN; assert.equal(p.failed('Run VoiceStudio first.', MIN), true, 'VoiceStudio: once a minute');
+}
+{ // The speaker says when a reply is really heard, once a reply, and not when it fails.
+  made.length = 0;
+  let spoke = 0;
+  const sp = createSpeaker({ emit() {}, onSpoke: () => spoke++, FishVoiceImpl: FakeVoice, account: async () => ({ ok: true, credit: 5 }), beatPhrases: [], bundled: () => null });
+  sp.setKey('k'); await tick();
+  sp.start().say('Hi.'); assert.equal(spoke, 0);
+  made.at(-1).onAudio(new Uint8Array([0, 0])); made.at(-1).onAudio(new Uint8Array([0, 0]));
+  assert.equal(spoke, 1);
+}
+{ // Wiring: the panel gets the status and shows it on the Speaking page.
+  const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), panel = readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
+  assert.match(side, /onSpoke: \(\) => \{ if \(voiceTrouble\.worked\(\)\) panel\(\); \}/);
+  assert.match(side, /voiceProblem: VOICE_ON\(\) \? voiceTrouble\.current : null/);
+  assert.match(panel, /state\.voiceProblem && !local \? el\('p', \{ className: 'why wrap late', role: 'status', textContent: state\.voiceProblem \}\)/);
 }
 
 { // Prewarm: Fish's socket opens while the user talks; the reply takes it (no second socket), and an unused one closes after prewarmMs.
