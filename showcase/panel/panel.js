@@ -499,7 +499,7 @@
   const refresh = (focusKey) => (tab === 'memory' && ui.mtab === 'facts' && document.activeElement?.id === 'find-facts' ? refreshFacts() : render(focusKey));
 
   // ---------------------------------------------------------------- Settings
-  // A masked key field that opens in place. id: a provider, or a voice service ('fish', 'gemini'). kinds: the kinds of key it takes
+  // A masked key field that opens in place. id: a provider, or a voice service ('fish', 'gemini', 'elevenlabs'). kinds: the kinds of key it takes
   // (Kimi and Xiaomi: a plan key or a pay-per-token key), picked above the field; onsave gets the kind's id.
   function keyForm(id, label, onsave, kinds = null) {
     const kind = kinds?.find((x) => x.id === ui.kind[id]) ?? kinds?.[0];
@@ -776,7 +776,7 @@
     ];
   }
   const LIVE_WHY = { 'gemini-3.8-live': 'The one I use unless you pick another.', 'gemini-4-live': "Google's newer Live model, in its fast mode.", 'gemini-live-1': "Google's latest Live model." };
-  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
+  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', elevenlabs: 'ElevenLabs', voicestudio: 'VoiceStudio' };
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
@@ -797,13 +797,13 @@
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
           act(`replies:${x}`);
-        }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs a ${T} key`}.` }),
+        }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs your ${T} key`}.` }),
         state.voiceProblem && !local ? el('p', { className: 'why wrap late', role: 'status', textContent: state.voiceProblem }) : null,
         el('p', { className: 'sub', textContent: 'Voice provider' }),
         picks('Voice provider', Object.entries(TTS_NAMES), tts, (x) => {
-          if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
+          if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add your ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
           act(`tts:${x}`);
-        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
+        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", elevenlabs: 'The voices in your ElevenLabs account. Billed to it.', voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
         local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
         local ? el('div', { className: 'reveal', 'data-anim': 'studio-speak' },
           el('p', { className: 'sub', textContent: 'How much it speaks' }),
@@ -820,6 +820,17 @@
           picks('Voice model', state.geminiModels.map((c) => [c.id, c.name]), state.geminiModel, (x) => act(`geminimodel:${x}`), 'geminimodel',
             Object.fromEntries(state.geminiModels.map((c) => [c.id, `${GEMINI_WHY_LONG[c.id] ?? ''} ${geminiPrice(c)}`.trim()]))),
           el('p', { className: 'why', textContent: GEMINI_WHY[state.geminiModel] ?? '' }),
+        ) : null,
+        tts === 'elevenlabs' && hasKey ? el('div', { className: 'reveal', 'data-anim': 'eleven-voice' },
+          el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+          state.elevenVoices?.length ? el('span', { className: 'px field select' },
+            el('select', { 'aria-label': 'ElevenLabs voice', 'data-k': 'elevenvoice', on: { change: (e) => act(`elevenvoice:${e.target.value}`) } },
+              state.elevenVoices.map((v) => el('option', { value: v.id, textContent: v.name, selected: v.id === state.elevenVoice }))))
+            : el('p', { className: 'why', textContent: "I haven't got your voice list from ElevenLabs yet." }),
+          el('p', { className: 'sub', textContent: 'Voice model' }),
+          picks('Voice model', (state.elevenModels ?? []).map((c) => [c.id, c.name]), state.elevenModel, (x) => act(`elevenmodel:${x}`), 'elevenmodel',
+            Object.fromEntries((state.elevenModels ?? []).map((c) => [c.id, `$${c.perK} per 1,000 characters through the API, billed to your ElevenLabs account.`]))),
+          el('p', { className: 'why', textContent: state.elevenModel === 'eleven_flash_v2_5' ? 'Quickest, and half the price.' : 'Richer. Slower, and costs more.' }),
         ) : null,
         tts === 'fish' && state.replies === 'voice' && state.fishModels?.length ? el('div', { className: 'reveal', 'data-anim': 'fish-model' },
           el('p', { className: 'sub', textContent: 'Voice model' }),
@@ -1436,6 +1447,9 @@
       engine: { ok: false, reason: 'engine', message: "VoiceStudio's voice engine isn't ready (CosyVoice): not installed. Pick or install an engine in VoiceStudio, then press Check again." },
     };
     if (q.has('studio')) Object.assign(s, { tts: 'voicestudio', studio: STUDIO[q.get('studio')] ?? STUDIO.on });
+    // ?eleven: ElevenLabs is the voice provider, its key saved (?eleven=nokey: not yet; ?eleven=nolist: its voices not read yet).
+    if (q.has('eleven')) Object.assign(s, { tts: 'elevenlabs', elevenlabsKey: q.get('eleven') !== 'nokey', elevenVoices: q.get('eleven') === 'nolist' ? [] : [{ id: 'v1', name: 'Ann' }, { id: 'v2', name: 'My cloned voice' }], elevenVoice: 'v2',
+      elevenModel: 'eleven_flash_v2_5', elevenModels: [{ id: 'eleven_flash_v2_5', name: 'Flash v2.5', perK: 0.04 }, { id: 'eleven_multilingual_v2', name: 'Multilingual v2', perK: 0.08 }] });
     if (q.has('uptodate')) s.update.result = { ok: true, at: Date.now() + 60e3 };
     // ?v=0.1.36&from=0.1.35: What's new as it looks just after updating from one version to the other.
     if (q.get('v')) s.version = q.get('v');
