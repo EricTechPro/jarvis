@@ -12,10 +12,16 @@ const html = fs.readFileSync(new URL('index.html', ROOT), 'utf8').replace(/<scri
 const w = parseHTML(html);
 const noop = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => 0 : k === 'then' ? undefined : noop), apply: () => noop, construct: () => noop });
 const sent = [];
+// The panel's clock and its timers over a minute, so the test can let time pass.
+let ahead = 0; const long = new Map();
+class Clock extends Date { static now() { return Date.now() + ahead; } }
+const later = (fn, ms, ...a) => { if (!(ms >= 60e3)) return setTimeout(fn, ms, ...a); const id = Symbol(); long.set(id, { fn, at: Clock.now() + ms }); return id; };
+const forget = (id) => { if (!long.delete(id) && typeof id !== 'symbol') clearTimeout(id); };
+const pass = (ms, asleep = false) => { ahead += ms; if (!asleep) for (const [id, t] of [...long]) if (t.at <= Clock.now()) { long.delete(id); t.fn(); } };
 const capture = (...a) => { const s = a.map(String).join(' '); const m = s.match(/^\[preview\] would send (.*)$/); if (m) sent.push(JSON.parse(m[1])); };
 const page = {
   matchMedia: () => ({ matches: true, addEventListener() {} }), innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, Jarvis: noop,
-  requestAnimationFrame: () => 0, cancelAnimationFrame() {}, performance, Date, Math, JSON, Promise, Map, Set, setTimeout, clearTimeout, setInterval, clearInterval, URLSearchParams,
+  requestAnimationFrame: () => 0, cancelAnimationFrame() {}, performance, Date: Clock, Math, JSON, Promise, Map, Set, setTimeout: later, clearTimeout: forget, setInterval, clearInterval, URLSearchParams,
   location: { search: '?tab=abilities' }, navigator: { platform: 'MacIntel', userAgent: 'Macintosh' },
   console: { log: capture, info() {}, warn() {}, error() {}, debug() {} },
   fetch: () => Promise.resolve({ json: () => ({ updates: [] }) }), CSS: { escape: (s) => String(s).replace(/["\\]/g, '\\$&') },
@@ -47,7 +53,7 @@ await click('[data-k="conncancel-notion"]');
 assert.ok($('#connsetup').hidden, 'Cancel closes the setup strip');
 assert.ok(!$('.catcard'), 'the library starts closed');
 
-// The strip goes with its page: another tab or page, or the panel closing, closes it and forgets what was typed.
+// The strip goes with its page: another tab or page closes it and forgets what was typed, and so do ten idle minutes.
 const openSetup = async () => {
   await click('[data-k="setup:googledrive"]');
   assert.equal($('#connsetup').hidden, false, 'the strip is open');
@@ -57,7 +63,9 @@ const openSetup = async () => {
 const leaves = [
   ['another tab', () => click('[data-k="tab-skills"]')],
   ['another page', () => click('#nav-general')],
-  ['the panel closing', async () => { page.__panelShut(); await tick(20); page.__panelOpen(); }],
+  ['ten minutes', async () => { pass(10 * 60e3); await tick(20); }],
+  ['ten minutes asleep behind a closed panel', async () => { page.__panelShut(); pass(10 * 60e3, true); page.__panelOpen(); await tick(20); }],
+  ['Cancel', () => click('[data-k="conncancel-googledrive"]')],
 ];
 for (const [what, leave] of leaves) {
   await openSetup();
@@ -69,6 +77,30 @@ for (const [what, leave] of leaves) {
   assert.ok($$('#connsetup input').every((n) => !n.value), `${what} forgets the typed values`);
   await click('[data-k="setup-close"]');
 }
+
+// Going to the browser for the client secret closes the panel, as any click elsewhere does: the strip and what's in it stay.
+const away = async () => { page.__panelShut(); pass(9 * 60e3); await tick(20); page.__panelOpen(); await tick(20); };
+await openSetup();
+await away();
+assert.equal($('#connsetup').hidden, false, 'the strip is still open when the panel comes back');
+assert.equal($('#connsetup input').value, 'half-typed', 'with what was typed');
+await type('#connsetup input', 'half-typed-more');
+pass(9 * 60e3); await tick(20);
+assert.equal($('#connsetup input')?.value, 'half-typed-more', 'typing starts the ten minutes again');
+
+// Its connection removed, even from within the strip: it closes, so a save can't bring the connection back.
+const show = page.__panel; let state = null;
+page.__panel = (m) => { if (m.kind === 'state') state = m.state; return show(m); };
+await click('[data-k="mcp:allow:linear"]'); await tick(150); await click('[data-k="mcp:allow:linear"]'); await tick(150);
+const inField = $('#connsetup input');
+Object.defineProperty(w.document, 'activeElement', { configurable: true, get: () => inField });
+show({ kind: 'state', state: { ...state, connections: state.connections.filter((x) => x.name !== 'googledrive') } });
+await tick(20);
+assert.ok($('#connsetup').hidden && !$('#connsetup input'), 'removing the connection closes the strip');
+delete w.document.activeElement;
+show({ kind: 'state', state }); await tick(20);
+assert.ok($('#connsetup').hidden, 'and it stays closed if the connection comes back');
+page.__panel = show; sent.length = 0;
 
 // State messages come at any time: the strip isn't rebuilt under someone typing in it, and is once they've left.
 await click('[data-k="setup:googledrive"]');
@@ -163,6 +195,24 @@ await tick(10);
 await click('[data-k="conngo-googledrive"]');
 assert.deepEqual(sent.filter((m) => m.type === 'panel_conn_reconnect').at(-1),
   { type: 'panel_conn_reconnect', id: 'googledrive', values: { accessToken: 'ya29.temporary' }, method: 'token' }, 'token authorization is sent as its own method');
+
+// What's typed in a card is kept and forgotten as in the strip.
+const cardForm = async () => { await click('[data-k="conn-figma"]'); await type('.catkeys input', 'half-typed'); };
+await type('#conn-q', 'figma');
+await cardForm(); await away();
+assert.equal($('.catkeys input')?.value, 'half-typed', 'a card form is kept while the panel is closed');
+const back = async () => { await click('#nav-abilities'); };
+for (const [what, leave] of [
+  ['Cancel', () => click('[data-k="conncancel-figma"]')],
+  ['another page', async () => { await click('#nav-general'); await back(); }],
+  ['another tab', async () => { await click('[data-k="tab-skills"]'); await click('[data-k="tab-connections"]'); }],
+  ['ten minutes', async () => { pass(10 * 60e3); await tick(20); }],
+  ['hiding the library', async () => { await click('[data-k="conn-browse"]'); await click('[data-k="conn-browse"]'); }],
+]) {
+  if (!$('.catkeys')) await cardForm();
+  await leave();
+  assert.ok(!$('.catkeys'), `${what} closes the card form`);
+}
 
 // The Docs link uses the checked open_link path, not an arbitrary navigation.
 await type('#conn-q', 'context7');

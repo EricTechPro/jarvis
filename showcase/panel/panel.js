@@ -452,7 +452,7 @@
   const ABILITY_TABS = [['skills', 'Skills'], ['connections', 'Connections'], ['routines', 'Routines']];
   function abilitiesPage() {
     const t = pageTab('abilities', ABILITY_TABS);
-    const head = el('div', { className: 'mhead' }, tabRow('Abilities', 'ab-panel', ABILITY_TABS, t, (id) => { ui.tabs.abilities = id; closeConnSetup(); }));
+    const head = el('div', { className: 'mhead' }, tabRow('Abilities', 'ab-panel', ABILITY_TABS, t, (id) => { ui.tabs.abilities = id; dropConnForms(); }));
     const { body, foot: end } = t === 'connections' ? connectionsTab() : t === 'routines' ? routinesTab() : skillList();
     return [head, tabPanel('ab-panel', t, ...body), end];
   }
@@ -1127,14 +1127,14 @@
             on: { click: () => act(`mcp:${x.alwaysAllow === true ? 'ask' : 'allow'}:${x.name}`) } })),
         el('div', { className: 'acct-actions' },
           entry ? btn(open ? 'Close setup' : x.state === 'connected' ? 'Reauthorize' : x.state === 'needs-login' ? 'Sign in' : 'Setup', () => {
-            ui.conn.setupFor = open ? null : x.name; ui.conn.setupValues = {}; renderConnSetup(); render(`setup:${x.name}`);
+            ui.conn.setupFor = open ? null : x.name; ui.conn.setupValues = {}; keepConnForms(); renderConnSetup(); render(`setup:${x.name}`);
           }, { kind: 'primary mini', k: `setup:${x.name}`, aria: `Set up ${x.name}` }) : null,
           armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`)));
     }, { label: 'Connections', empty: 'No apps connected yet.' });
     return {
       body: [
         group(null, 'Apps and services I can use for you. Browse the library to connect one in a click.', null,
-          btn(ui.conn.open ? 'Hide app library' : 'Browse app library', () => { ui.conn.open = !ui.conn.open; ui.conn.keyFor = null; render('conn-browse'); }, { k: 'conn-browse' })),
+          btn(ui.conn.open ? 'Hide app library' : 'Browse app library', () => { ui.conn.open = !ui.conn.open; dropCardForm(); render('conn-browse'); }, { k: 'conn-browse' })),
         ui.conn.open ? catalogBrowser() : null,
         el('div', { className: 'group paged' }, box),
       ].filter(Boolean),
@@ -1149,8 +1149,7 @@
   const sendConn = (id, values, reconnect = false, method = 'browser') => {
     const clean = {};
     for (const [k, v] of Object.entries(values ?? {})) if (typeof v === 'string' && v.trim()) clean[k] = v.trim();
-    ui.conn.keyFor = null; ui.conn.values = {}; ui.conn.setupFor = null; ui.conn.setupValues = {};
-    renderConnSetup();
+    dropConnForms();
     send({ type: reconnect ? 'panel_conn_reconnect' : 'panel_conn_connect', id, values: clean, method });
   };
   function connKeyForm(e, reconnect = false, values = ui.conn.values, tag = e.id) {
@@ -1158,7 +1157,7 @@
     const field = (k, label = k.label) => el('label', { className: 'catfield' },
       el('span', {}, label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
       el('span', { className: 'px field' }, el('input', { type: (k.mask ?? !['oauth', 'arg'].includes(k.kind)) ? 'password' : 'text', value: values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
-        'aria-label': label, on: { input: (ev) => { values[k.field] = ev.target.value; } } })));
+        'aria-label': label, on: { input: (ev) => { values[k.field] = ev.target.value; keepConnForms(); } } })));
     return el('div', { className: 'catkeys' },
       e.tokenAuth ? el('div', { className: 'catbar', role: 'group', 'aria-label': 'Authorization method' },
         el('button', { className: `px btn mini${method === 'browser' ? ' on' : ''}`, type: 'button', textContent: 'Browser sign-in', 'aria-pressed': String(method === 'browser'), 'data-k': `authbrowser-${tag}`,
@@ -1170,23 +1169,36 @@
       method === 'browser' && e.authorizeUrl ? link('Create OAuth client', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `oauthsetup-${tag}`, aria: `Open the ${e.name} OAuth client setup` }) : null,
       el('div', { className: 'row-btns' },
         btn(reconnect ? 'Save and authorize' : (e.auth === 'oauth' && method === 'browser' ? 'Authorize in browser' : 'Connect'), () => sendConn(e.id, values, reconnect, method), { kind: 'primary mini', k: `conngo-${tag}` }),
-        link('Cancel', () => { ui.conn.keyFor = null; closeConnSetup(); refreshConn(); }, { k: `conncancel-${tag}` })));
+        link('Cancel', () => { dropConnForms(); refreshConn(); }, { k: `conncancel-${tag}` })));
   }
   // The setup form lives outside the paged list: a tall form inside a paged row gets clipped and its button
   // becomes unreachable. This strip sits above the footer and is always in view.
   function renderConnSetup() {
     const box = $('connsetup');
     if (!box) return;
-    const entry = ui.conn.setupFor ? (state.connectorCatalog ?? []).find((e) => e.id === ui.conn.setupFor) : null;
-    if (!entry) { box.hidden = true; box.replaceChildren(); return; }
+    // Only for a connection that's still there: saving would bring a removed one back.
+    const entry = hasSetup() ? (state.connectorCatalog ?? []).find((e) => e.id === ui.conn.setupFor) : null;
+    if (!entry) { ui.conn.setupFor = null; ui.conn.setupValues = {}; box.hidden = true; box.replaceChildren(); return; }
     box.replaceChildren(el('div', { className: 'setuphead' }, el('span', { textContent: `Set up ${entry.name}` }),
-      link('Close', () => { closeConnSetup(); render(`setup:${entry.id}`); }, { k: 'setup-close' })),
+      link('Close', () => { dropConnForms(); render(`setup:${entry.id}`); }, { k: 'setup-close' })),
       connKeyForm(entry, true, ui.conn.setupValues));
     box.hidden = false;
   }
-  // Closes the strip and forgets what was typed in it (a client secret, say): it goes with its page.
-  function closeConnSetup() {
-    ui.conn.setupFor = null; ui.conn.setupValues = {};
+  const hasSetup = () => !!ui.conn.setupFor && (state.connections ?? []).some((x) => x.name === ui.conn.setupFor);
+  // What's typed in these two forms (a client secret, say) outlives the panel closing, which any click elsewhere does,
+  // such as going to the browser to copy the next field. Cancel, Close, sending it, another page or tab, and ten
+  // minutes without typing close both forms and forget it.
+  const CONN_KEEP = 10 * 60e3;
+  let connTimer = null, connUntil = Infinity;
+  function keepConnForms() {
+    clearTimeout(connTimer);
+    connUntil = Date.now() + CONN_KEEP;
+    connTimer = setTimeout(() => { dropConnForms(); refreshConn(); }, CONN_KEEP);
+  }
+  function dropCardForm() { ui.conn.keyFor = null; ui.conn.values = {}; }
+  function dropConnForms() {
+    clearTimeout(connTimer); connUntil = Infinity;
+    dropCardForm(); ui.conn.setupFor = null; ui.conn.setupValues = {};
     renderConnSetup();
   }
   function connCard(e) {
@@ -1195,7 +1207,7 @@
     const note = e.installed ? (CONN_STATE[e.state] ?? CONN_STATE.idle)(e)
       : e.auth === 'oauth' ? 'Browser sign-in' : e.auth === 'key' ? 'Needs a key' : 'No key needed';
     const connect = () => {
-      if (e.keys.some((k) => k.required)) { ui.conn.keyFor = e.id; ui.conn.values = {}; refreshConn(); }
+      if (e.keys.some((k) => k.required)) { ui.conn.keyFor = e.id; ui.conn.values = {}; keepConnForms(); refreshConn(); }
       else sendConn(e.id, {}, broken);
     };
     return el('div', { className: `catcard${open ? ' open' : ''}` },
@@ -1224,10 +1236,10 @@
     });
     const chips = el('div', { className: 'catbar', role: 'group', 'aria-label': 'App categories' }, cats.map((c) =>
       el('button', { className: `px btn mini${ui.conn.cat === c ? ' on' : ''}`, type: 'button', textContent: c, 'aria-pressed': String(ui.conn.cat === c), 'data-k': `cat-${c}`,
-        on: { click: () => { ui.conn.cat = c; ui.conn.keyFor = null; refreshConn(); } } })));
+        on: { click: () => { ui.conn.cat = c; dropCardForm(); refreshConn(); } } })));
     const search = el('div', { className: 'find' }, el('span', { className: 'px field' },
       el('input', { type: 'search', id: 'conn-q', value: ui.conn.q, placeholder: `Search ${all.length} apps`, 'aria-label': 'Search the app library', autocomplete: 'off', spellcheck: false,
-        on: { input: (ev) => { ui.conn.q = ev.target.value; ui.conn.keyFor = null; refreshConn(); },
+        on: { input: (ev) => { ui.conn.q = ev.target.value; dropCardForm(); refreshConn(); },
           keydown: (ev) => { if (ev.key === 'Escape' && ui.conn.q) { ev.preventDefault(); ev.stopPropagation(); ev.target.value = ui.conn.q = ''; refreshConn(); } } } })));
     const grid = el('div', { className: 'catgrid' }, hits.length ? hits.map(connCard) : el('p', { className: 'empty', textContent: q ? `No app matches “${ui.conn.q.trim()}”.` : 'No apps in this category.' }));
     return el('div', { className: 'catalog', id: 'conn-catalog' }, search, chips, grid);
@@ -1530,10 +1542,10 @@
   const navi = (t) => $(`nav-${t}`);
   function show(name, focus = false) {
     // Pages that became Abilities tabs (and Memory's old Skills tab) open that tab.
-    if (ABILITY_TABS.some(([id]) => id === name)) { if (name !== 'connections') closeConnSetup(); ui.tabs.abilities = name; name = 'abilities'; }
+    if (ABILITY_TABS.some(([id]) => id === name)) { if (name !== 'connections') dropConnForms(); ui.tabs.abilities = name; name = 'abilities'; }
     if (!PANES[name]) name = name === 'settings' ? 'model' : 'home';
     const changed = name !== tab;
-    if (changed) closeConnSetup();
+    if (changed) dropConnForms();
     if (!changed && !focus) return;
     tab = name;
     disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null;
@@ -1607,6 +1619,7 @@
   });
   window.__panelOpen = (fromBottom = false) => {
     body.classList.remove('shut', 'shutting', 'opening');
+    if (Date.now() >= connUntil) dropConnForms(); // its timer can sleep while the panel is hidden
     // Jarvis switches on with the panel, and waves if it's been a while.
     if (avatar) { avatar.kit.vanish(null, true); setTimeout(() => { avatar.appear(); if (Date.now() - seen.opened > 10 * 60e3) setTimeout(() => avatar.act('wave'), 500); seen.opened = Date.now(); }, REDUCED.matches ? 0 : 120); }
     body.classList.toggle('from-bottom', !!fromBottom);
@@ -1616,7 +1629,7 @@
     render(null, true);
   };
   window.__panelShut = () => {
-    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null; unarmQuit(); closeConnSetup();
+    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null; unarmQuit();
     body.classList.remove('opening');
     if (REDUCED.matches) { body.classList.add('shut'); return; }
     body.classList.add('shutting');
@@ -1636,7 +1649,7 @@
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
       // Not under someone using it: a rebuild would take the focus and the caret from the field they're in.
-      if (!$('connsetup').contains(document.activeElement)) renderConnSetup();
+      if (!hasSetup() || !$('connsetup').contains(document.activeElement)) renderConnSetup();
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
