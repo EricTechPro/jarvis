@@ -322,10 +322,12 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if ((name === 'powershell' || name === 'pwsh') && /(-e(nc(odedcommand)?)?\s|iex\b|invoke-expression|downloadstring|downloadfile|invoke-webrequest|\biwr\b|start-bitstransfer|set-executionpolicy|remove-item\b.*-recurse)/i.test(joined)) return verdict(BLOCK, 'that PowerShell command downloads and runs code, or deletes whole folders.');
   // cmd's switches start with a slash (/s, /q, /f) and are not paths.
   const cmdDel = name === 'del' || name === 'erase';
+  // Set for a delete that may be asked about, once the key-file check further down has passed it.
+  let deletes = cmdDel ? 'This deletes files.' : '';
   if (cmdDel || ((name === 'rd' || name === 'rmdir') && /\/s\b/i.test(joined))) {
     const tree = /\/s\b/i.test(joined), t = args.filter((a) => !a.startsWith('/')).map(at);
     if ((tree && !t.length) || t.some((x) => wholeFolder(x, home))) return verdict(BLOCK, 'that would delete a whole folder like your home, Desktop or Documents.');
-    if (tree) return verdict(ASK, 'This deletes folders and everything inside them.');
+    if (tree) deletes = 'This deletes folders and everything inside them.';
   }
   if (pipeIn && SHELLS.has(name)) return verdict(BLOCK, `piping into \`${name}\` runs code that hasn't been checked (like a downloaded script).`);
   if (SHELLS.has(name) && /(^|\s)-(c|e)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
@@ -336,7 +338,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (['eval', 'source', '.'].includes(name)) return verdict(ASK);
   if ((name === 'killall' || name === 'pkill') && /\b(WindowServer|loginwindow|launchd|kernel_task|Finder|Dock|SystemUIServer|coreaudiod)\b/i.test(joined)) return verdict(BLOCK, `stopping ${joined} would break the Mac until a restart.`);
   if (name === 'kill' && /(^|\s)(-\d+\s+)?(1|-1)$/.test(joined)) return verdict(BLOCK, '`kill` on every process would crash the Mac.');
-  if (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'trash') {
+  if (!deletes && (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'trash')) {
     const recursive = /(^|\s)-[a-zA-Z]*[rR]|--recursive/.test(joined);
     const targets = args.filter((a) => !a.startsWith('-'));
     const broad = targets.some((t) => {
@@ -344,7 +346,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
       return abs === '/' || abs === home || path.dirname(abs) === '/' || abs === path.join(home, 'Library') || abs === path.join(home, 'Desktop') || abs === path.join(home, 'Documents') || abs === path.join(home, 'Downloads') || /^\$(HOME|\{HOME\})\/?$/.test(t) || t === '..' || t === '../' || t === '~/' || t === '*';
     });
     if (broad || (recursive && targets.some((t) => t.includes('*')))) return verdict(BLOCK, '`rm` on a whole folder like your home, Desktop or Documents would delete too much.');
-    return verdict(ASK, recursive ? 'This deletes folders and everything inside them.' : 'This deletes files.');
+    deletes = recursive ? 'This deletes folders and everything inside them.' : 'This deletes files.';
   }
   if ((name === 'chmod' || name === 'chown') && /(^|\s)-[a-zA-Z]*R/.test(joined)) {
     const t = args.filter((a) => !a.startsWith('-')).slice(1);
@@ -366,19 +368,21 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   }
   // Any path that looks like a secret, in any command, means no: also where a symlink leads, and every file a
   // wildcard would match (~/.ss*/id_* matches no rule as written, but the shell turns it into ~/.ssh/id_rsa).
+  let unsure = '';
   for (const a of pathArgs) {
-    if (!/[/\\~.]/.test(a) || a.startsWith('-') && !a.includes('=')) continue;
+    // A bare name (id_rsa) may be any word, except in a delete, where it is a file.
+    if (!deletes && !/[/\\~.]/.test(a) || a.startsWith('-') && !a.includes('=')) continue;
     const t = a.includes('=') ? a.split('=').slice(1).join('=') : a;
     if (/^[a-z]+:\/\//i.test(t)) continue;
     const isSecret = (x) => bothOf(norm(x, home)).some((n) => SECRET.some((re) => re.test(rel(n, home)) || re.test(n))) || SECRET.some((re) => re.test(x));
     if (isSecret(t)) return verdict(BLOCK, `${t} holds passwords or keys, so I never touch it.`);
     if (/[*?[]/.test(t)) {
       const hits = globHits(t, home, cwd);
-      if (hits === null) return verdict(ASK, `I can't tell which files ${t} would match.`);
-      if (hits.some(isSecret)) return verdict(BLOCK, `${t} matches files with passwords or keys, so I never touch it.`);
+      if (hits === null) unsure ||= `I can't tell which files ${t} would match.`;
+      else if (hits.some(isSecret)) return verdict(BLOCK, `${t} matches files with passwords or keys, so I never touch it.`);
     }
   }
-  if (cmdDel) return verdict(ASK, 'This deletes files.');
+  if (unsure || deletes) return verdict(ASK, unsure || deletes);
   // Making folders is like write_file making a new file: fine where writing is, a yes elsewhere, never where it's blocked.
   if (name === 'mkdir') {
     for (const a of pathArgs.filter((x) => !x.startsWith('-'))) {

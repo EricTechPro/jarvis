@@ -50,6 +50,20 @@ cases('command', cmd, [
   ['ls ~', SAFE],
 ]);
 
+// Deleting a key file is never a yes away, with rm as with del; other files still ask, with the reason why.
+cases('rm key files', (c) => classifyCommand(c, HOME), [
+  ['rm ~/.ssh/id_rsa', BLOCK], ['rm -f ~/.ssh/config', BLOCK], ['rm -rf ~/.ssh', BLOCK], ['rm ~/projects/app/.env', BLOCK], ['rm .env', BLOCK],
+  ['rm id_rsa', BLOCK], ['cd ~/.ssh && rm known_hosts', BLOCK], ['rm $HOME/.aws/credentials', BLOCK], ['rm notes.txt server.pem', BLOCK],
+  ['unlink ~/.netrc', BLOCK], ['trash ~/certs/server.key', BLOCK], ['rmdir ~/.gnupg', BLOCK], ['bash -c "rm ~/.ssh/id_rsa"', BLOCK],
+  ['rm $DIR/* ~/.ssh/id_rsa', BLOCK],
+  ['rm notes.txt', ASK], ['rm notes', ASK], ['rm -r ~/projects/old-app', ASK], ['rm ~/.env.example.md', ASK], ['rmdir old', ASK],
+]);
+assert.match(classifyCommand('rm ~/.ssh/id_rsa', HOME).reason, /passwords or keys/);
+assert.match(classifyCommand('rm notes.txt', HOME).reason, /deletes files/);
+assert.match(classifyCommand('rm -r ~/projects/old-app', HOME).reason, /everything inside/);
+assert.equal(classifyCommand('del /s /q C:\\Users\\ken\\.ssh', 'C:\\Users\\ken').level, BLOCK, 'del /s on a key folder');
+assert.equal(classifyCommand('rd /s /q C:\\Users\\ken\\projects\\old', 'C:\\Users\\ken').level, ASK, 'rd /s on another folder');
+
 cases('read', (p) => checkRead(p, HOME), [
   ['~/notes.txt', SAFE], ['~/Documents/report.md', SAFE], ['/tmp/x.log', SAFE], ['~/projects/app/src/index.js', SAFE],
   ['~/.ssh/id_ed25519', BLOCK], ['~/.ssh/config', BLOCK], ['~/.gg/auth.json', BLOCK], ['~/projects/app/.env', BLOCK],
