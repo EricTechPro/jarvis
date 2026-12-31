@@ -538,7 +538,9 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
 
 // ---------- opening things and fetching pages ----------
 
-const RUNNABLE = /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap|vbs|vbe|jse|wsf|wsh|hta|lnk|url|msi|msp|msix|appx|appxbundle|scr|reg|cpl|msc|pif)\/?$/i;
+const RUNNABLE = /\.(app|command|sh|bash|zsh|tool|terminal|scpt|scptd|applescript|workflow|action|pkg|mpkg|dmg|jar|py|rb|pl|js|mjs|exe|bat|cmd|ps1|shortcut|mobileconfig|kext|plugin|prefPane|saver|desktop|appimage|deb|rpm|run|flatpakref|flatpak|snap|vbs|vbe|jse|wsf|wsh|hta|lnk|url|msi|msp|msix|appx|appxbundle|scr|reg|cpl|msc|pif|chm|application|appref-ms|settingcontent-ms|wsc|sct|msu|iso|vhd|vhdx|jnlp|inetloc|fileloc)\/?$/i;
+// Windows ignores dots and spaces at the end of a name, and ::$DATA is the file itself: setup.exe. opens setup.exe.
+const realName = (p) => p.replace(/(::\$\w+)?[.\s/]*$/i, '');
 // Where installed apps live: opening one there just starts it. Linux lists them as .desktop files.
 const APP_DIRS = ['/Applications/', '/System/Applications/', '/System/Library/CoreServices/', '/usr/share/applications/', '/usr/local/share/applications/', '/var/lib/flatpak/exports/share/applications/', '/var/lib/snapd/desktop/applications/'];
 
@@ -558,7 +560,7 @@ export function checkOpen(target, home, { executable = false } = {}) {
     const r = checkRead(abs, home);
     if (r.level === BLOCK) return verdict(BLOCK, r.reason);
     const inApps = APP_DIRS.some((d) => abs.startsWith(d));
-    if ((RUNNABLE.test(abs) || executable) && !inApps) return verdict(BLOCK, `${t} is a script, installer or app that would run, so I won't open it. Open it yourself if you trust it.`);
+    if ((RUNNABLE.test(realName(abs)) || executable) && !inApps) return verdict(BLOCK, `${t} is a script, installer or app that would run, so I won't open it. Open it yourself if you trust it.`);
     if (!inApps && SYSTEM_ROOTS.some((d) => abs === d || abs.startsWith(d + '/'))) return verdict(BLOCK, `${t} is a system file, so I won't open it.`);
     return verdict(SAFE);
   }

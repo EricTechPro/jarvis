@@ -95,6 +95,13 @@ cases('open', (t) => checkOpen(t, HOME), [
   ['ms-settings:personalization-background', SAFE], ['ms-windows-store://pdp/?productid=x', BLOCK], ['ms-msdt:/id x', BLOCK], ['search-ms:query=x', BLOCK],
 ]);
 
+// More kinds that run something, mount a disk or point elsewhere; and names Windows opens as if the end weren't there.
+for (const x of ['chm', 'application', 'appref-ms', 'settingcontent-ms', 'wsc', 'sct', 'msu', 'iso', 'vhd', 'vhdx', 'jnlp', 'inetloc', 'fileloc', 'CHM', 'exe.', 'exe ', 'bat. .', 'exe::$DATA', 'app./']) {
+  assert.equal(checkOpen(`~/Downloads/x.${x}`, HOME).level, BLOCK, `x.${x} doesn't open`);
+  assert.equal(checkOpen(`C:\\Users\\ken\\Downloads\\x.${x}`, 'C:\\Users\\ken').level, BLOCK, `x.${x} doesn't open on Windows`);
+}
+for (const x of ['notes.txt', 'report.pdf.', 'isolation.md', 'my application', 'application.pdf', 'photo.heic', 'archive.zip', 'Mr. Smith']) assert.equal(checkOpen(`~/Documents/${x}`, HOME).level, SAFE, `${x} opens`);
+
 assert.equal(checkOpen('~/tools/runme', HOME, { executable: true }).level, BLOCK, 'executable files without an extension');
 assert.equal(checkOpen('~/Documents', HOME).level, SAFE, 'folders open');
 
