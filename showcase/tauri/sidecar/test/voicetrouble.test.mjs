@@ -75,7 +75,9 @@ const menu = (id) => ({ type: 'menu', id });
   } finally { await s.stop(); server.closeAllConnections(); server.close(); }
 }
 
-{ // Gemini: its own key fails; without it the Model page's key speaks, so the old key's trouble is gone.
+// Gemini: its own key fails; without it the Model page's key speaks, so the old key's trouble is gone. On macOS only: the
+// key is put in the plain test store, and Linux and Windows always use the system's own.
+if (process.platform === 'darwin') {
   const stub = `globalThis.fetch = async (u, i = {}) => { const s = String(u?.url ?? u), bad = new Headers(i.headers).get('x-goog-api-key') === 'own-key-bad-123';
     if (!s.includes('generativelanguage.googleapis.com')) throw new TypeError('fetch failed');
     return bad ? new Response('{"error":{"message":"API key not valid."}}', { status: 400 }) : new Response('{"models":[]}', { status: 200 }); };`;
