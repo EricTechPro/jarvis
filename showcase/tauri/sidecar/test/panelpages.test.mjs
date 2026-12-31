@@ -154,6 +154,11 @@ function mountPanel() {
   assert.match(doc.getElementById('note').textContent, /F8, F9 or F10/);
   kd({ key: 'F8', code: 'F8', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, preventDefault() {}, stopImmediatePropagation() {} });
   assert.deepEqual(sent.at(-1), { type: 'menu', id: 'shortcut:talk:F8' });
+  // Wayland: the commands to bind, each with Copy.
+  page.__panel({ kind: 'state', state: { version: '0.2.12', os: 'linux', wayland: true, status: { state: 'ready', text: 'Ready' }, providers: [], localServers: [], recent: [], facts: [], commitments: [], jobs: [], skills: [], connections: [], looks: [], sizes: [], geminiVoices: [], geminiModels: [], fishModels: [], efforts: {}, update: {}, shortcuts: null, bind: { ask: 'jarvis --ask', new: 'jarvis --new' } } });
+  assert.match(pane.textContent, /New chat/);
+  pane.querySelector('[data-k="bind-new"]').click();
+  assert.deepEqual(sent.at(-1), { type: 'copy_bind', which: 'new' });
   } finally {
     cleanup();
   }
@@ -188,7 +193,11 @@ if (hasHotkeys(process.platform, process.platform === 'linux' ? linuxSession() :
   const write = writeChord(process.platform, d.talk, undefined);
 
   // No keys saved, keys from before type-to-ask, and a set of someone's own: all sent as they were.
-  await run(null, async ({ first }) => assert.deepEqual(pick(first), pick({ ...d, write })));
+  await run(null, async ({ first, send }) => {
+    assert.deepEqual(pick(first), pick({ ...d, write }));
+    // jarvis --new (a second launch hands it over) is the panel's New chat.
+    await send({ type: 'cli', action: 'new' }, (m) => JSON.stringify(m).includes('Fresh start.'), 'a new chat from the command line');
+  });
   await run({ talk: ['control', 'shift'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+ArrowUp', list: 'Control+Shift+KeyL' }, async ({ first }) => {
     assert.deepEqual(pick(first), { talk: ['control', 'shift'], write: writeChord(process.platform, ['control', 'shift'], undefined), summon: 'Control+Alt+KeyS', snap: 'Control+Alt+ArrowUp', list: 'Control+Shift+KeyL' });
   });
