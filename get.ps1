@@ -90,7 +90,7 @@
         $json = Join-Path $tmp 'release.json'
         if (& $tryGet $api $json) {
           try {
-            $release = Get-Content $json -Raw | ConvertFrom-Json
+            $release = Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json
             $asset = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
             if ("$($asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') { $want = $Matches[1] }
           } catch { $want = $null }
