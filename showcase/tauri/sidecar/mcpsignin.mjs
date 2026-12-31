@@ -1,76 +1,71 @@
 // Sign-ins to connections that never hang. gg's client waits for the browser on one fixed port for up to 3 minutes and
-// can't be told to stop, and it waits even when no page was ever opened: then nothing happens, and no other sign-in can
-// start. So: a sign-in the service has taken back is left out of the next one, which opens the page, and every wait can
-// be ended, which frees the port.
+// can't be told to stop. Given a saved sign-in that no longer works it waits without ever having opened a page. So its
+// login never gets the saved one (mcp.mjs tries that by connecting first, which doesn't wait), and its wait can be ended.
 import http from 'node:http';
 
-let active = null; // told whenever the sign-in under way is about to send something
-const fresh = new Set(); // connections whose sign-in now under way leaves the saved one out
-/** Teaches gg's OAuth provider what to do when the service says a sign-in or an app registration is no longer good: try
- *  without it. Only during a Sign in, and only in memory: what's saved stays until the new one is there. */
-export function leaveOutRefused(Provider) {
+// Connections whose saved sign-in, or app registration, the service itself said is no longer good.
+const deadSignIns = new Set(), deadClients = new Set();
+/** Makes gg's OAuth provider start each Sign in clean: without the saved sign-in, and without an app registration that
+ *  was turned down. Both stay saved until the new ones are there. */
+export function startClean(Provider) {
   const p = Provider?.prototype;
-  if (!p?.tokens || p.invalidateCredentials) return; // gg does it itself by now
+  if (typeof p?.tokens !== 'function' || p.startsClean) return;
   const { tokens, saveTokens, clientInformation, saveClientInformation } = p;
-  const out = (it, what) => !!it.onRedirect && (it.refused?.has(what) || (what === 'tokens' && fresh.has(it.serverName)));
+  const signingIn = (it) => !!it.onRedirect; // gg sets it only for a Sign in
   Object.assign(p, {
-    invalidateCredentials(what) { (this.refused ??= new Set()).add(what); },
-    async tokens(...a) { if (this.onRedirect) active?.(); return out(this, 'tokens') ? undefined : tokens.apply(this, a); },
-    async saveTokens(...a) { await saveTokens.apply(this, a); this.refused?.delete('tokens'); fresh.delete(this.serverName); },
-    async clientInformation(...a) { return out(this, 'client') && !this.clientId ? undefined : clientInformation.apply(this, a); },
-    async saveClientInformation(...a) { await saveClientInformation.apply(this, a); this.refused?.delete('client'); },
+    startsClean: true,
+    // The SDK's words for: the service refused it. (During a Sign in, 'tokens' is about the code from the browser.)
+    invalidateCredentials(what) { if (what === 'client') deadClients.add(this.serverName); else if (!signingIn(this)) deadSignIns.add(this.serverName); },
+    async tokens(...a) { return signingIn(this) && !this.signedIn ? undefined : tokens.apply(this, a); },
+    async saveTokens(...a) { await saveTokens.apply(this, a); this.signedIn = true; deadSignIns.delete(this.serverName); },
+    async clientInformation(...a) { return signingIn(this) && !this.clientId && clientRefused(this.serverName) ? undefined : clientInformation.apply(this, a); },
+    async saveClientInformation(...a) { await saveClientInformation.apply(this, a); if (signingIn(this)) deadClients.delete(this.serverName); },
   });
 }
+export const signInRefused = (name) => deadSignIns.has(name), clientRefused = (name) => deadClients.has(name);
+/** Both are new, got under another name. */
+export const renewed = (name) => { deadSignIns.delete(name); deadClients.delete(name); };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // What the browser would bring back after a no: it ends gg's wait. Sent by http, so nothing else sees it.
 const sayNo = (port) => new Promise((r) => { http.get({ host: '127.0.0.1', port, path: '/oauth/callback?error=stopped', agent: false, timeout: 1000 }, (res) => { res.resume(); res.on('close', r); }).on('error', r).on('timeout', function () { this.destroy(); }); });
 
-/** One sign-in at a time. port: where gg waits; noPageMs: how long gg may do nothing without having opened a page. */
-export function createSignIns({ port, noPageMs = 15_000 }) {
-  const all = new Map(); // name → its sign-in, from the moment it's asked for
-  // Ends gg's wait. Only once it does wait for the browser: before that a no would reach nobody, and until it's listening
-  // the port may be another app's.
-  async function release(w) {
-    while (w.busy) { if (w.silent || (w.asked && Date.now() - w.asked > 300)) await sayNo(port); if (w.busy) await sleep(100); }
-  }
+/** One wait for the browser at a time. port: where gg waits. */
+export function createSignIns({ port }) {
+  const all = new Map(); // name → its sign-in, from the moment it's asked for: { why, gives, wait }
   // gives: what it got by then still counts (another one only needs the port).
-  const end = (w, why, gives = false) => { if (!w.why || (w.gives && !gives)) Object.assign(w, { why, gives }); return release(w); };
+  async function end(s, why, gives = false) {
+    if (!s.why || (s.gives && !gives)) Object.assign(s, { why, gives });
+    // Only this wait, and only once gg does wait: that's right after it asked for the page. The minute is for a login
+    // that fails in a way gg takes for waiting, without ever asking.
+    const w = s.wait;
+    while (w && !w.over) { if (Date.now() - w.from > (w.asked ? 300 : 60_000)) await sayNo(port); if (!w.over) await sleep(100); }
+  }
   return {
-    /** Starts one: attempt() runs gg's login, done() ends it, why: what stopped it. */
+    /** Starts one: wait() runs gg's login, done() ends it, why: what stopped it. */
     open(name) {
-      const w = { why: null, gives: false, url: null, busy: false, asked: 0, silent: false };
-      all.set(name, w);
+      const s = { why: null, gives: false, wait: null };
+      all.set(name, s);
       return {
-        get why() { return w.gives ? null : w.why; },
-        done() { if (all.get(name) === w) all.delete(name); },
-        /** login(onUrl) is gg's. → its answer, with asked (a page opened) and noPage (it failed, and would never have
-         *  opened one). without: leave the saved sign-in out from the start. */
-        async attempt(login, onUrl, { without = false } = {}) {
+        get why() { return s.gives ? null : s.why; },
+        done() { if (all.get(name) === s) all.delete(name); },
+        /** login(onUrl) is gg's. → its answer, with asked: a page opened. */
+        async wait(login, onUrl) {
           const list = [...all.values()];
-          for (const b of list.slice(0, Math.max(0, list.indexOf(w)))) await end(b, 'Another sign-in was started.', true); // the ones before it
-          if (w.why) return { ok: false, error: w.why, asked: false, noPage: false };
-          let timer, noPage = false;
-          Object.assign(w, { busy: true, asked: 0, silent: false, url: null });
-          if (without) fresh.add(name);
-          // gg asks for the saved sign-in before everything it sends. No page and nothing sent for this long: it waits for
-          // a page that will never open.
-          active = () => { clearTimeout(timer); timer = setTimeout(() => { if (w.asked) return; w.silent = noPage = true; release(w); }, noPageMs); };
-          active();
+          for (const b of list.slice(0, Math.max(0, list.indexOf(s)))) await end(b, 'Another sign-in was started.', true); // the ones before it
+          if (s.why) return { ok: false, error: s.why, asked: false };
+          const w = s.wait = { over: false, asked: false, from: Date.now(), url: null };
           try {
-            const r = await login((u) => { w.asked = Date.now(); if (w.why) return; w.url = u; return onUrl(u); }); // stopped: no page for it
-            const ok = r.ok && (!w.why || w.gives);
-            return { ...r, ok, error: ok ? null : w.why ?? (noPage ? 'Its sign-in page never opened.' : r.error), asked: !!w.url, noPage: noPage && !ok && !w.why };
-          } finally {
-            clearTimeout(timer); active = null; w.busy = false;
-            if (without) fresh.delete(name);
-          }
+            const r = await login((u) => { Object.assign(w, { asked: true, from: Date.now() }); if (s.why || w.over) return; w.url = u; return onUrl(u); }); // stopped: no page
+            const ok = r.ok && (!s.why || s.gives);
+            return { ...r, ok, error: ok ? null : s.why ?? r.error, asked: !!w.url };
+          } finally { w.over = true; }
         },
       };
     },
     /** The page it's waiting for, once more. */
-    again(name, onUrl) { const u = all.get(name)?.url; if (u) onUrl(u); },
+    again(name, onUrl) { const w = all.get(name)?.wait; if (w?.url && !w.over) onUrl(w.url); },
     /** Ends it, if there is one; why: what its caller is told. */
-    stop(name, why) { const w = all.get(name); if (w) end(w, why); },
+    stop(name, why) { const s = all.get(name); if (s) end(s, why); },
   };
 }

@@ -13,7 +13,7 @@ import { redactKeys } from './diagnostics.mjs';
 import { createSignins, keepSignins, trialName } from './mcpauth.mjs';
 import { BLOCK, MCP_NAME, checkMcpServer, connectionAllows, describeMcpCall, fillUrl, isSecretSetting, splitSecrets } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
-import { createSignIns, leaveOutRefused } from './mcpsignin.mjs';
+import { clientRefused, createSignIns, renewed, signInRefused, startClean } from './mcpsignin.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
 // The mark saved before the rename: still read as one, so kept keys keep working.
@@ -75,11 +75,11 @@ function callTrouble(e, error) {
 }
 
 // manager: gg's MCPClientManager (a fake in tests). signins: mcpauth.mjs. callbackPort: where a sign-in waits for the browser. onChange: a call was refused for want of a sign-in, or worked again. secrets: { get, set, delete } from secrets.mjs.
-export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signins = createSignins({ secrets, log }), hasToken: hasTokenOpt = null, callbackPort = 41999, noPageMs } = {}) {
+export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signins = createSignins({ secrets, log }), hasToken: hasTokenOpt = null, callbackPort = 41999 } = {}) {
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey, refused }
   const reused = new Set(); // connections whose last Sign in only reused the saved one: refused again, they get a fresh one
   const logins = new Map(); // name → in-flight sign-in, so a second click can't clear the first one's PKCE state
-  const waits = createSignIns({ port: callbackPort, noPageMs });
+  const waits = createSignIns({ port: callbackPort });
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager(signins));
   const readAll = () => { const j = readJson(file, { backup: true }); return plainObject(j?.mcpServers) ? j : { mcpServers: {} }; };
@@ -291,7 +291,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const said = {};
     switched.set(name, said);
     let record = {};
-    if (onUrl) ({ record } = await signIn(name, { ...toConfig(name, entry), headers: { ...spec.headers, ...spec.secretHeaders } }, values['oauth:clientSecret'], onUrl, w, { force: true }));
+    if (onUrl) ({ record } = await signIn(name, { ...toConfig(name, entry), headers: { ...spec.headers, ...spec.secretHeaders } }, values['oauth:clientSecret'], onUrl, w));
     // The new one works. What the old one had stays at hand until the new one is connected. Read only now: the browser
     // may have been open for minutes.
     const old = read().mcpServers[name];
@@ -410,50 +410,57 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const e = read().mcpServers[name];
     if (!e) throw new Error(`No connection called ${name}.`);
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
-    // Its calls are refused. The saved sign-in is only tried again when it may still be good (it can be refreshed, and
-    // wasn't turned down for good) and that wasn't what the last Sign in did.
+    // The connection as it is after connecting, unless it was stopped, removed or switched off meanwhile.
+    const settled = async (l) => {
+      const now = read().mcpServers[name];
+      if (!now || now.enabled === false) { await mgr?.disconnect(name).catch(() => {}); live.delete(name); }
+      else if (!w.why) return l;
+      if (!now) await signins.clear(name).catch(() => {}); // it doesn't come back
+      throw new Error(w.why ?? 'It was switched off.');
+    };
+    // The saved sign-in is tried first, by connecting: what failed may have been temporary. When its calls are refused,
+    // only one that may still be good (it can be refreshed, and wasn't turned down for good), and not twice in a row.
+    // If it doesn't connect, whatever the reason, a fresh one is next: it stays saved until that's done.
     const l = live.get(name), was = l?.refused ?? null, saved = await signins.get(name);
-    if (was) force ||= was === 'register' || !l.maybe || !saved.tokens?.refresh_token || reused.has(name);
+    if (!force && !w.why && saved.tokens?.access_token && !signInRefused(name) && (!was || (was === 'login' && l.maybe && saved.tokens.refresh_token && !reused.has(name)))) {
+      const r = await settled(await connect(name, read().mcpServers[name]));
+      if (r?.ok && !r.requiresAuth) { if (was) reused.add(name); return r; }
+    }
     const { cfg } = await resolved(name, e);
     const clientSecret = (await secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null))
       || (isGoogle(e.url) && !e.oauth?.noSecret ? await secrets.get(providerSecretName('google')).catch(() => null) : null);
-    const { asked, record } = await signIn(name, cfg, clientSecret, onUrl, w, { force, saved });
+    const { asked, record } = await signIn(name, cfg, clientSecret, onUrl, w, saved);
     if (w.why) throw new Error(w.why); // while what it got was read
-    // A fresh sign-in was wanted and it let us in without one, as before the call it refused: nothing has changed.
-    if (was && force && !asked) throw new Error(`${name} didn't ask for a sign-in, so the tools that need one still won't work.`);
+    // It let us in without a sign-in, as before the call it refused: nothing has changed.
+    if (was && !asked) throw new Error(`${name} didn't ask for a sign-in, so the tools that need one still won't work.`);
     await signins.put(name, record);
     await setAuthFailed(name, null);
-    if (was && !asked) reused.add(name); else reused.delete(name);
-    const r = await connect(name, read().mcpServers[name]), now = read().mcpServers[name];
-    if (now && now.enabled !== false) return r;
-    // Removed or switched off while it was saved or connected: it doesn't come back.
-    await mgr?.disconnect(name).catch(() => {});
-    live.delete(name);
-    if (!now) await signins.clear(name).catch(() => {});
-    throw new Error(w.why ?? 'It was switched off.');
+    reused.delete(name);
+    return settled(await connect(name, read().mcpServers[name]));
   }
 
-  // The sign-in itself, under a name of its own and only in memory: what it gives is kept by the caller once it worked, so
-  // one that fails or is abandoned in the browser costs nothing. → { record, asked: the browser was opened }
-  async function signIn(name, cfg, clientSecret, onUrl, w, { force = false, saved = {} } = {}) {
-    const as = trialName(name);
-    await signins.put(as, { clientInformation: saved.clientInformation, ...(force ? {} : { tokens: saved.tokens }) });
+  // A fresh sign-in, under a name of its own and only in memory: what it gives is kept by the caller once it worked, so
+  // one that fails or is abandoned in the browser costs nothing. saved: its app registration is used again.
+  // → { record, asked: the browser was opened }
+  async function signIn(name, cfg, clientSecret, onUrl, w, saved = {}) {
+    const as = trialName(name), clientInformation = clientRefused(name) ? undefined : saved.clientInformation;
+    await signins.put(as, { clientInformation });
     try {
       // A Web-application OAuth client is confidential: give the sign-in its secret so the token exchange
       // uses client_secret_basic/post instead of PKCE alone (Google answers "invalid client secret missing").
       if (clientSecret && cfg.oauth?.clientId) {
         // Google could not determine the client ID when the SDK chose Basic auth; post puts id + secret in the body.
-        await signins.patch(as, { clientInformation: { ...saved.clientInformation, client_id: cfg.oauth.clientId, client_secret: clientSecret, token_endpoint_auth_method: 'client_secret_post' } });
+        await signins.patch(as, { clientInformation: { ...clientInformation, client_id: cfg.oauth.clientId, client_secret: clientSecret, token_endpoint_auth_method: 'client_secret_post' } });
       }
       // Google and similar servers happily list tools with no token, so gg's login can finish without ever
       // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
       // SDK through its normal authorization redirect. Once tokens are saved, the SDK overrides this header.
-      const loginCfg = { ...cfg, name: as, oauth: { ...cfg.oauth, callbackPort }, ...(force ? { headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : {}) };
-      const m = await getManager(), r = await w.attempt((open) => m.login(loginCfg, open), onUrl), { asked } = r;
-      if (r.noPage && !force) return await signIn(name, cfg, clientSecret, onUrl, w, { force: true, saved }); // the saved one kept the page from opening
+      const loginCfg = { ...cfg, name: as, oauth: { ...cfg.oauth, callbackPort }, headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } };
+      const m = await getManager(), r = await w.wait((open) => m.login(loginCfg, open), onUrl);
       if (!r.ok) throw new Error(scrub(plain(r.error), [...Object.values(cfg.headers ?? {}), clientSecret]) || 'Sign-in didn\'t finish.');
-      const { clientInformation, tokens } = await signins.get(as);
-      return { asked, record: { clientInformation, tokens } };
+      const { clientInformation: client, tokens } = await signins.get(as);
+      renewed(name);
+      return { asked: r.asked, record: { clientInformation: client, tokens } };
     } finally { await signins.clear(as); }
   }
 
@@ -568,7 +575,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 // gg's client, loaded only when a connection is first needed.
 async function defaultManager(signins) {
   const { MCPClientManager, McpOAuthStore, McpOAuthProvider } = await import('@kenkaiiii/ggcoder/mcp');
-  leaveOutRefused(McpOAuthProvider);
+  startClean(McpOAuthProvider);
   keepSignins(McpOAuthStore, signins);
   return new MCPClientManager();
 }
