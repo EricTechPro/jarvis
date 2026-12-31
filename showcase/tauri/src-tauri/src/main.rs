@@ -2162,10 +2162,10 @@ fn main() {
 
             init_hotkeys(app.handle());
             if let Err(e) = set_hotkey(0, "Control+Alt+KeyS") {
-                eprintln!("could not register the show/hide shortcut: {e}");
+                eprintln!("could not register the show/hide shortcut: {}", e.message);
             }
             if let Err(e) = set_hotkey(1, "Control+Alt+KeyA") {
-                eprintln!("could not register the area shortcut: {e}");
+                eprintln!("could not register the area shortcut: {}", e.message);
             }
             #[cfg(target_os = "macos")]
             refresh_screen_notches();
