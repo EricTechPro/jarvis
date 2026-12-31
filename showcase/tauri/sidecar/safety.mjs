@@ -179,7 +179,8 @@ export function splitCommand(cmd) {
   return out;
 }
 
-const words = (s) => (s.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
+// A " that only an escaped one closes (after a stray quote) still runs to the last of them.
+const words = (s) => (s.match(/"(?:\\[\s\S]|[^"\\])*"|"[\s\S]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
 // for it (PAGER=, MANPAGER=, GIT_EXTERNAL_DIFF= and the like can make a read-only program run another one).
 function program(ws) {
@@ -416,16 +417,21 @@ const redirectTargets = (text) => [...text.matchAll(/(?:^|[^>])>{1,2}(?!&)\s*("[
 // Taken apart at ; and && rather than by one pattern: that one took forever on a long list of names.
 function unrollLoop(s) {
   const steps = s.split(';').map((x) => x.trim());
+  // No ; before done (it's on a line of its own): it's the first one that nothing but && follows.
+  if (steps.length === 2) {
+    const from = Math.max(...['`', '$', '(', ')', '|'].map((c) => steps[1].lastIndexOf(c))) + 1, end = steps[1].slice(from).search(/done\s*(?:&&\s*\S|$)/) + from;
+    if (end > from) steps.splice(1, 1, steps[1].slice(0, end).trim(), steps[1].slice(end));
+  }
   if (steps.length !== 3) return null;
   const before = steps[0].split('&&'), head = /^for\s+([a-z_]\w*)\s+in\s+([\s\S]+)$/.exec(before.pop().trim());
   if (!head || !before.every((x) => /^(cd|mkdir)\s+\S/.test(x.trim()) && !/[&|`$()]/.test(x))) return null;
   const [, v, list] = head, seq = /^\$\(\s*seq\s+(\d+)\s+(\d+)\s*\)$/.exec(list), count = seq ? Number(seq[2]) - Number(seq[1]) + 1 : 0;
   const vals = !seq ? list.split(/\s+/) : count > 0 && count <= 100 ? Array.from({ length: count }, (_, i) => String(Number(seq[1]) + i)) : [];
   if (!vals.length || vals.length > 100 || (!seq && !vals.every((x) => /^[\w.-]+$/.test(x)))) return null;
-  const body = /^do\s+([\s\S]+)$/.exec(steps[1])?.[1] ?? '', post = /^done\s*(&&[\s\S]*)?$/.exec(steps[2]);
-  if (!post || /[`$()|]/.test(post[1] ?? '') || (post[1] && !post[1].slice(2).trim())) return null;
+  const body = /^do\s+([\s\S]+)$/.exec(steps[1])?.[1] ?? '', post = /^done(\s*&&[\s\S]*)?$/.exec(steps[2]);
+  if (!post || /[`$()|]/.test(post[1] ?? '') || (post[1] && !post[1].trim().slice(2))) return null;
   if (!/^(echo|printf)\b/.test(body) || !/>/.test(body) || /[`$()]/.test(body.replace(new RegExp(`\\$\\{?${v}\\}?`, 'g'), ''))) return null;
-  return before.map((x) => `${x}&& `).join('') + vals.map((x) => body.replace(new RegExp(`\\$\\{?${v}\\}?(?!\\w)`, 'g'), x)).join(' && ') + (post[1] ? ` ${post[1]}` : '');
+  return before.map((x) => `${x}&& `).join('') + vals.map((x) => body.replace(new RegExp(`\\$\\{?${v}\\}?(?!\\w)`, 'g'), x)).join(' && ') + (post[1] ?? '');
 }
 // :(){ :|:& };: and the like, found piece by piece for the same reason.
 function isForkBomb(s) {

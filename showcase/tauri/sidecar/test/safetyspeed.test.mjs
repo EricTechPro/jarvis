@@ -16,6 +16,8 @@ const slow = {
   'spaces in the loop': `for f in a b; do echo${sp(5000)}|`,
   'spaces after the loop': `for f in a b; do echo $f > $f.txt; done &&${sp(5000)}|`,
   'backslashes after a stray quote': `echo it' "${'\\w'.repeat(2000)} '`,
+  'many quotes after a stray one': `echo it' ${'"\\"'.repeat(2000)} '`,
+  'a loop with many lines': `for f in a b; do echo $f > $f${'\n done x'.repeat(2000)}`,
   'the start of a fork bomb, many times': ':(){'.repeat(3000) + ':|:'.repeat(3000),
 };
 const time = (c) => { const t = performance.now(); classifyCommand(c, '/Users/ken'); return Math.round(performance.now() - t); };
@@ -36,6 +38,10 @@ for (const [c, want] of [
   ['for i in 1 2; do echo $i > ~/.ssh/k$i; done', BLOCK], ['for i in 1 2; do rm $i; done', ASK], ['for i in 1 2; do echo $(date) > ~/n$i; done', ASK],
   ['for i in $(seq 1 500); do echo $i > ~/n$i.txt; done', ASK], ['for i in *; do echo $i > ~/n.txt; done', ASK],
   ['rm ~/x && for i in 1 2; do echo $i > ~/n$i.txt; done', ASK], ['for i in 1 2; do echo $i > ~/n$i.txt; done && rm x', ASK],
+  // With done on a line of its own.
+  ['for i in 1 2 3; do\n echo $i > ~/n$i.txt\ndone', SAFE], ['for i in 1 2 3; do echo $i > ~/n$i.txt\n  done && ls', SAFE], ['for i in 1 2 3; do\n rm $i\ndone', ASK], ['for i in 1 2; do\n echo $i > ~/n$i.txt\n rm x\ndone', ASK], ['for i in 1 2; do\n echo $i > ~/n$i.txt\ndone\nrm x', ASK],
+  // A line that goes on inside quotes is one word.
+  ['bash -c "sudo \\\n ls"', BLOCK], ['bash -c "rm -rf \\\n ~"', BLOCK], ['"rm\\\n" -rf Documents', ASK], ['cat "/Users/ken/a b\\\n/fake.jks"', BLOCK],
   [':(){ :|:& };:', BLOCK], [': ( ) { : | : & } ; :', BLOCK], ['grep "a \\"b\\" c" notes.txt', SAFE],
 ]) assert.equal(classifyCommand(c, '/Users/ken', fresh).level, want, c);
 console.log('safety speed ok');
