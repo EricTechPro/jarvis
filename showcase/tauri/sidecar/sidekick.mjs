@@ -2711,6 +2711,14 @@ async function onMenu(id, via) {
         : `All ${rows.length} connection${rows.length === 1 ? '' : 's'} verified: ${rows.reduce((n, r) => n + (r.toolCount ?? 0), 0)} tools ready.`, bad.length > 0 || brokenTools.length > 0);
     menu();
   }
+  // "Always allow" for one connection: only here, by their own click.
+  else if (/^mcp:(allow|ask):[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
+    const [, what, name] = id.split(':');
+    if (!(await mcp.setAlwaysAllow(name, what === 'allow'))) return;
+    logLine('mcp_always_allow', { name, on: what === 'allow' });
+    panelNote(what === 'allow' ? `${name}: routine actions go ahead without asking. Sending, deleting, paying and tools that run anything still ask.` : `${name} asks before every action that changes something.`);
+    panel();
+  }
   // Connections, from their page. Adding one is only by asking (add_connection); Remove is asked first in the panel.
   else if (/^mcp:(on|off|login|remove):[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
     const [, what, name] = id.split(':');

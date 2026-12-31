@@ -11,7 +11,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { redactKeys } from './diagnostics.mjs';
 import { createSignins, keepSignins, trialName } from './mcpauth.mjs';
-import { BLOCK, MCP_NAME, checkMcpServer, describeMcpCall, splitSecrets } from './safety.mjs';
+import { BLOCK, MCP_NAME, checkMcpServer, connectionAllows, describeMcpCall, splitSecrets } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
@@ -198,6 +198,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   async function doReplace(spec, onUrl) {
     const { name } = spec, { entry, values } = prepare(spec), old = read().mcpServers[name];
     if (!old) throw new Error(`No connection called ${name}.`);
+    // "Always allow" was given to that server: it stays for the same one, and is asked for again for another.
+    if (old.alwaysAllow === true && old.url === entry.url && old.command === entry.command && String(old.args) === String(entry.args)) entry.alwaysAllow = true;
     let record = {};
     if (onUrl) ({ record } = await signIn(name, { ...toConfig(name, entry), headers: { ...spec.headers, ...spec.secretHeaders } }, values['oauth:clientSecret'], onUrl, { force: true }));
     if (!read().mcpServers[name]) throw new Error(`${name} was removed meanwhile, so nothing was changed.`);
@@ -230,7 +232,9 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   async function patch(name, fields = {}) {
     const j = read();
     if (!j.mcpServers[name]) return false;
-    j.mcpServers[name] = { ...j.mcpServers[name], ...fields };
+    const old = j.mcpServers[name];
+    j.mcpServers[name] = { ...old, ...fields };
+    if (j.mcpServers[name].url !== old.url) delete j.mcpServers[name].alwaysAllow;
     await write(j);
     return true;
   }
@@ -259,6 +263,16 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!on) { if (mgr) await mgr.disconnect(name).catch(() => {}); live.delete(name); return null; }
     await ready();
     return connect(name, e);
+  }
+
+  /** "Always allow" for one connection: its routine calls don't ask (safety.mjs connectionAllows). Set from the panel only;
+   *  no chat tool does it. */
+  async function setAlwaysAllow(name, on) {
+    const j = read(), e = j.mcpServers[name];
+    if (!e) return false;
+    if (on === true) e.alwaysAllow = true; else delete e.alwaysAllow;
+    await write(j);
+    return true;
   }
 
   /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again.
@@ -322,7 +336,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
       const authMissing = (e.auth === 'oauth' && !tokenNow) || (!!l?.requiresAuth && !(l.ok && tokenNow));
       const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.needsKey ? 'needs-key'
         : authMissing ? 'needs-login' : l.ok ? 'connected' : 'error';
-      return { name, remote: !!e.url, where: whereOf(e), enabled: on, state, toolCount: l?.ok ? l.tools.length : 0, error: l && !l.ok ? l.error : null };
+      return { name, remote: !!e.url, where: whereOf(e), enabled: on, alwaysAllow: e.alwaysAllow === true, state, toolCount: l?.ok ? l.tools.length : 0, error: l && !l.ok ? l.error : null };
     });
   }
   /** One line per enabled server for the live state, with the actual tool names the model can call. */
@@ -407,7 +421,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return out;
   }
 
-  return { ready, probe, add, replace, patch, remove, setEnabled, login, status, liveText, tools, tool, verify, importable, has: (name) => !!read().mcpServers[name],
+  return { ready, probe, add, replace, patch, remove, setEnabled, setAlwaysAllow, alwaysAllows: (name) => read().mcpServers[name]?.alwaysAllow === true, login, status, liveText, tools, tool, verify, importable, has: (name) => !!read().mcpServers[name],
     entry: (name) => read().mcpServers[name] ?? null,
     setProviderSecret, hasToken,
     clientSecret: async (name) => secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null),
@@ -467,7 +481,7 @@ export function createDirectMcpTools({ mcp, checkCall, confirm, userName = 'the 
             const live = await mcp.tool(s.name, t.name);
             const v = checkCall({ name: t.name, annotations: live.annotations });
             if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
-            if (v.level !== 'safe' && !(await confirm(describeMcpCall({ server: s.name, name: t.name, args }), ctx, v.always))) throw new Error(`${userName} said no, so ${t.name} wasn't run.`);
+            if (v.level !== 'safe' && !connectionAllows({ name: t.name }, v, mcp.alwaysAllows?.(s.name)) && !(await confirm(describeMcpCall({ server: s.name, name: t.name, args }), ctx, v.always))) throw new Error(`${userName} said no, so ${t.name} wasn't run.`);
             return live.execute(args ?? {}, ctx);
           },
         });
@@ -649,7 +663,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         const t = await mcp.tool(server, tool);
         const v = checkCall({ name: tool, annotations: t.annotations });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
-        if (v.level !== 'safe' && !(await confirm(describeMcpCall({ server, name: tool, args: parsed }), ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
+        if (v.level !== 'safe' && !connectionAllows({ name: tool }, v, mcp.alwaysAllows?.(server)) && !(await confirm(describeMcpCall({ server, name: tool, args: parsed }), ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         return t.execute(parsed, ctx);
       },
     },

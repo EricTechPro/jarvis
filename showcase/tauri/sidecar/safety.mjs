@@ -654,7 +654,7 @@ export function splitSecrets({ args = [], url } = {}) {
 
 // Verbs that act on the world: a tool named like this always asks, whatever the server says about it.
 const MCP_RISKY = /(?:^|_)(send|delete|remove|destroy|erase|wipe|drop|purge|truncate|pay|purchase|buy|charge|transfer|withdraw|refund|publish|post|tweet|reply|forward|invite|share|cancel|revoke|unsubscribe|deploy|kill|terminate)(?:_|$)/;
-const snake = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
+const snake = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
 
 /** A call to a connected server's tool: { name, annotations }. A read-only tool (readOnlyHint, not destructive, not
  *  named like an action) is SAFE. Anything else ASKs; `always` (destructive, or named send/delete/pay…) means even
@@ -665,6 +665,15 @@ export function checkMcpCall({ name, annotations } = {}) {
   if (a.readOnlyHint === true) return verdict(SAFE);
   return { ...verdict(ASK, "The server doesn't say it only reads."), always: false };
 }
+
+// Beyond those, tools that "Always allow" on a connection still doesn't cover: ones that run whatever they're given (so
+// their name says nothing about what they'll do), and ones that reach people, spend, or are hard to take back.
+const MCP_BROAD = /(?:^|_)(execute|exec|run|eval|evaluate|invoke|sql|query|batch|bulk|multi|script|shell|bash|terminal|command|commands|code|proxy|request|email|emails|mail|sms|message|messages|comment|comments|call|payment|payments|order|orders|checkout|book|subscribe|merge|approve|submit|release|reset|overwrite|permission|permissions|access|role|roles|token|tokens|secret|secrets|upload)(?:_|$)/;
+
+/** "Always allow" on one connection (off unless they turned it on in the panel): whether this call, for which
+ *  checkMcpCall gave verdict v, goes ahead without asking. Only a routine change does: never a blocked call, one that's
+ *  always asked, or one that runs anything. */
+export const connectionAllows = ({ name } = {}, v, on) => on === true && v?.level === ASK && v.always === false && !MCP_BROAD.test(snake(name));
 
 // Who or what a call acts on, then what it says: these come first in the question, so they can't be pushed out of sight.
 const MCP_WHO = /^(?:to|cc|bcc|from|recipients?|attendees?|guests?|invitees?|members?|assignees?|channels?|chats?|rooms?|spaces?|threads?|users?|usernames?|emails?|phones?|address(?:es)?|accounts?|customers?|repo|repository|owner|url|path|file|database|table)(?:_(?:ids?|names?|emails?|address(?:es)?|numbers?|list))?$/;

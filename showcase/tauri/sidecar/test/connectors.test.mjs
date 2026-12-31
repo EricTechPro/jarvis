@@ -388,5 +388,57 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.equal(said[0], asked[0][0]);
   console.log('allow question ok');
 }
+// ---------- "Always allow" for one connection ----------
+{
+  const names = ['create_issue', 'delete_issue', 'execute_sql'], ran = [];
+  const many = { ...manager, connectAllDetailed: async (cfgs) => cfgs.map((c) => ({ ok: true, tools: names.map((n) => ({ name: `mcp__${c.name}__${n}`, execute: async () => { ran.push(`${c.name}.${n}`); return 'done'; } })) })), probe: async () => ({ ok: true, toolCount: 3 }) };
+  const file = path.join(TMP, 'allow.json');
+  const m = createMcp({ file, secrets, paths: {}, manager: many });
+  await m.add({ name: 'github', url: get('github').url, secretHeaders: { Authorization: 'Bearer a' } });
+  await m.add({ name: 'other', url: 'https://other.example.com/mcp' });
+  const asked = [], arr = [];
+  let level = checkMcpCall, skipAll = false;
+  const ask = async (o) => { asked.push(o.placeholder.split('\n')[0]); return null; };
+  const T = Object.fromEntries(createMcpTools({ mcp: m, ask, isYes: () => false, skipAllow: () => skipAll, userName: 'Ken', checkCall: (c) => level(c) }).map((t) => [t.name, t]));
+  await createDirectMcpTools({ mcp: m, checkCall: (c) => level(c), userName: 'Ken', confirm: async (q, _c, always) => (!always && skipAll) || !!(await ask({ placeholder: q })) }).refresh(arr);
+  // Both ways to call a tool: → which ones asked, and which ran.
+  const both = async (server, tool) => {
+    asked.length = ran.length = 0;
+    await arr.find((t) => t.name === `mcp_${server}_${tool}`).execute({}).catch(() => {});
+    await T.use_connection.execute({ server, tool, args: '{}' }).catch(() => {});
+    return [asked.length, ran.length];
+  };
+  assert.equal(m.status()[0].alwaysAllow, false, 'off by default');
+  for (const n of names) assert.deepEqual(await both('github', n), [2, 0], `${n} asks`);
+  await m.setAlwaysAllow('github', true);
+  assert.equal(m.status()[0].alwaysAllow, true, 'the panel shows it');
+  assert.deepEqual(await both('github', 'create_issue'), [0, 2], 'routine: goes ahead');
+  assert.deepEqual(await both('github', 'delete_issue'), [2, 0], 'destructive: still asks');
+  assert.deepEqual(await both('github', 'execute_sql'), [2, 0], 'runs anything: still asks');
+  assert.deepEqual(await both('other', 'create_issue'), [2, 0], 'only that connection');
+  level = () => ({ level: 'block', reason: 'no', always: false });
+  assert.deepEqual(await both('github', 'create_issue'), [0, 0], 'blocked: never runs');
+  level = checkMcpCall;
+  skipAll = true; // the global setting works as before, with or without this one
+  assert.deepEqual(await both('other', 'execute_sql'), [0, 2]);
+  assert.deepEqual(await both('github', 'delete_issue'), [2, 0]);
+  skipAll = false;
+  // It's saved, stays through a new key for the same server, and goes with another server, off, or on removal.
+  await flushWrites();
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.github.alwaysAllow, true);
+  await createConnectors({ mcp: m }).reconnect('github', { Authorization: 'b' });
+  assert.equal(m.alwaysAllows('github'), true);
+  await m.replace({ name: 'github', url: 'https://elsewhere.example.com/mcp' });
+  assert.equal(m.alwaysAllows('github'), false, 'another server: asks again');
+  await m.setAlwaysAllow('github', true); await m.patch('github', { url: 'https://third.example.com/mcp' });
+  assert.equal(m.alwaysAllows('github'), false);
+  await m.setAlwaysAllow('github', true); await m.setAlwaysAllow('github', false);
+  assert.deepEqual(await both('github', 'create_issue'), [2, 0], 'switched off: asks again');
+  await m.setAlwaysAllow('github', true); await m.remove('github'); await m.add({ name: 'github', url: get('github').url });
+  assert.equal(m.alwaysAllows('github'), false, 'added again: off');
+  assert.equal(await m.setAlwaysAllow('nope', true), false);
+  assert.ok(!Object.values(T).some((t) => /always.?allow/i.test(JSON.stringify([t.name, Object.keys(t.parameters.shape)]))), 'no chat tool turns it on');
+  console.log('always allow ok');
+}
 console.log('connectors ok');
 process.exit(0);

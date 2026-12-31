@@ -45,6 +45,18 @@ await click('[data-k="setup:notion"]');
 assert.ok($('[data-k="conngo-notion"]'), 'Setup opens one form with all the authorization fields');
 await click('[data-k="conncancel-notion"]');
 assert.ok(!$('.catcard'), 'the library starts closed');
+
+// "Always allow" is a switch on each connection: off at first, on with a click, and off again with another.
+const allow = () => $('[data-k="mcp:allow:linear"]');
+assert.equal(allow().getAttribute('aria-checked'), 'false');
+assert.match(allow().closest('li').textContent, /Sending, deleting, paying and run-anything tools still ask/);
+await click('[data-k="mcp:allow:linear"]'); await tick(150);
+assert.ok(sent.some((m) => m.id === 'mcp:allow:linear'));
+assert.equal(allow().getAttribute('aria-checked'), 'true');
+assert.equal($('[data-k="mcp:allow:notion"]').getAttribute('aria-checked'), 'false', 'only that one');
+await click('[data-k="mcp:allow:linear"]'); await tick(150);
+assert.ok(sent.some((m) => m.id === 'mcp:ask:linear'));
+assert.equal(allow().getAttribute('aria-checked'), 'false');
 await click('[data-k="conn-browse"]');
 assert.ok($$('.catcard').length >= 7, 'the app cards are there');
 assert.ok($('[data-k="conn-context7"]'), 'a new app has a Connect card');

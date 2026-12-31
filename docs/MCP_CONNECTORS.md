@@ -186,7 +186,14 @@ Nothing in the library bypasses the checks that already existed:
 - Every server is **probed** first; if it doesn't answer, nothing is written.
 - OAuth still uses the browser flow, now with a pre-registered client ID where needed; a failed sign-in leaves a
   “Sign in” / “Reconnect” row so you can retry from the panel.
-- Tool calls are screened by `checkMcpCall`; write-style tools ask for permission per call.
+- Tool calls are screened by `checkMcpCall`; write-style tools ask for permission per call, and the question lists every
+  argument, who it goes to first.
+- **Always allow** is a switch on each connection's row, off by default. With it on, that connection's routine changes
+  (`create_issue`, `update_page`) don't ask. Tools marked destructive, or named like sending, deleting, sharing or paying,
+  still ask, and so do ones that run whatever they're given (`execute_sql`, `COMPOSIO_MULTI_EXECUTE_TOOL`) or reach people
+  (`add_comment`). This goes by the tool's name and what its server says about it, so a server that names its tools
+  misleadingly can get past it: turn it on only for one you trust. Only the panel can switch it, never a chat tool, and
+  it's off again after removing the connection or pointing it at another server. **Skip Allow prompts** is unchanged.
 - The panel never receives tokens: the sidecar sends only names, addresses, categories, states and public config.
 
 - Library servers that run on this computer (`npx`, `uvx`) are **pinned to an exact version**, so a new release never runs

@@ -970,6 +970,10 @@
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
             on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } })),
         x.error ? el('div', { className: 'acct-error', textContent: x.error, title: x.error }) : null,
+        el('div', { className: 'acct-allow' },
+          el('span', { id: `lbl-allow-${x.name}` }, 'Always allow', el('small', { textContent: 'Skips asking for routine changes. Sending, deleting, paying and run-anything tools still ask.' })),
+          el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(x.alwaysAllow === true), 'aria-labelledby': `lbl-mcp-${x.name} lbl-allow-${x.name}`, 'data-k': `mcp:allow:${x.name}`,
+            on: { click: () => act(`mcp:${x.alwaysAllow === true ? 'ask' : 'allow'}:${x.name}`) } })),
         el('div', { className: 'acct-actions' },
           entry ? btn(open ? 'Close setup' : x.state === 'connected' ? 'Reauthorize' : x.state === 'needs-login' ? 'Sign in' : 'Setup', () => {
             ui.conn.setupFor = open ? null : x.name; ui.conn.setupValues = {}; renderConnSetup(); render(`setup:${x.name}`);
@@ -1599,6 +1603,8 @@
       if (s.voice && ['autolisten', 'listenevery'].includes(id)) { const k = id === 'autolisten' ? 'autoListen' : 'listenEvery'; s.voice[k] = !s.voice[k]; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('speechlang:')) { s.voice.lang = id.slice(11); s.voice.langOnline = ['ar-SA', 'he-IL'].includes(s.voice.lang) ? true : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('listensecs:')) { s.voice.listenSecs = Number(id.slice(11)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      const allow = /^mcp:(allow|ask):(.+)$/.exec(id);
+      if (allow) { const c = s.connections.find((x) => x.name === allow[2]); if (c) c.alwaysAllow = allow[1] === 'allow'; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       // Removing a row (a skill, connection, job, fact or commitment) comes back as new state, as from the sidecar.
       const gone = [[/^skill:forget:(.+)$/, 'skills', (x, v) => x.slug === v], [/^mcp:remove:(.+)$/, 'connections', (x, v) => x.name === v], [/^job:remove:(.+)$/, 'jobs', (x, v) => x.id === v],
         [/^forget:(.+)$/, 'facts', (x, v) => x.id === v], [/^(?:done|drop):(.+)$/, 'commitments', (x, v) => x.id === v]].find(([re]) => re.test(id));

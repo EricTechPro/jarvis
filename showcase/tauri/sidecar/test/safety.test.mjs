@@ -489,6 +489,7 @@ console.log('safety loophole tests: passed');
     [{ name: 'send_message', annotations: { readOnlyHint: true } }, ASK, true],
     [{ name: 'sendEmail' }, ASK, true],
     [{ name: 'delete_file' }, ASK, true],
+    [{ name: 'IMAPSendMail' }, ASK, true],
     [{ name: 'create_payment', annotations: {} }, ASK, false],
     [{ name: 'pay_invoice' }, ASK, true],
     [{ name: 'post' }, ASK, true],
@@ -497,6 +498,20 @@ console.log('safety loophole tests: passed');
   ];
   for (const [c, want, always] of callsTable) { const v = checkMcpCall(c); if (v.level !== want || v.always !== always) bad.push(`call: ${JSON.stringify(c)} → ${v.level}/${v.always}, wanted ${want}/${always}`); }
   assert.equal(bad.length, 0, `\n${bad.join('\n')}`);
+
+  // "Always allow" on one connection: only routine changes, only when on, and never what's blocked, always asked, or
+  // could do anything.
+  const { connectionAllows } = await import('../safety.mjs');
+  const skips = (c, on = true) => connectionAllows(c, checkMcpCall(c), on);
+  for (const name of ['create_issue', 'update_page', 'createEvent', 'move_file', 'add_label', 'save_draft']) {
+    assert.equal(skips({ name }), true, `${name} is routine`);
+    for (const on of [false, null, 'true', 1]) assert.equal(skips({ name }, on), false, `${name}: off unless it's really on (${on})`);
+  }
+  for (const c of [{ name: 'send_message' }, { name: 'delete_file' }, { name: 'pay_invoice' }, { name: 'share_document' }, { name: 'archive', annotations: { destructiveHint: true } }, { name: 'send_mail', annotations: { readOnlyHint: true } }]) assert.equal(skips(c), false, `${c.name} always asks`);
+  for (const name of ['COMPOSIO_MULTI_EXECUTE_TOOL', 'execute_sql', 'runQuery', 'browser_evaluate', 'browser_run_code_unsafe', 'batch_update', 'create_payment', 'add_comment', 'merge_pull_request', 'create_email', 'update_permissions', 'run-command', 'SQLQuery']) assert.equal(skips({ name }), false, `${name} still asks`);
+  assert.equal(connectionAllows({ name: 'create_issue' }, { level: BLOCK, reason: '', always: false }, true), false, 'blocked stays blocked');
+  assert.equal(connectionAllows({ name: 'create_issue' }, undefined, true), false);
+  assert.equal(connectionAllows({ name: 'create_issue' }, checkMcpCall({ name: 'create_issue' })), false, 'not given: off');
   console.log('MCP safety tests: passed');
 }
 
