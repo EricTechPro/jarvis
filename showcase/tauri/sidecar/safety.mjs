@@ -182,14 +182,27 @@ export function splitCommand(cmd) {
 const words = (s) => (s.match(/"(?:\\.|[^"])*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
 // for it (PAGER=, MANPAGER=, GIT_EXTERNAL_DIFF= and the like can make a read-only program run another one).
+function program(ws) {
+  let i = 0, assigns = false;
+  while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { i++; assigns = true; }
+  while (i < ws.length && ['command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'caffeinate', 'env', 'xargs', 'stdbuf'].includes(path.basename(ws[i]))) {
+    i++; while (i < ws.length && ws[i].startsWith('-')) i++;
+    while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { i++; assigns = true; }
+  }
+  return { name: slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, ''), args: ws.slice(i + 1), assigns };
+}
+// The same, read closely: each wrapper's flags and their values, quotes undone, a redirect in front. It's judged as well as
+// the plain reading above, never instead of it, so it can only make a command stricter (see checkSimple).
 // `hidden`: why the program, or what it does, can't be told. `rerun`: the command to judge in this one's place, for
 // env -S (its text is a command) and env -C (it runs in another folder).
-function program(ws) {
+function behind(ws) {
   let i = 0, assigns = false, hidden = '', last = null, fed = false; const marks = [];
   const skip = () => {
     for (; i < ws.length; i++) {
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) assigns = true;
-      else if (/^(\d*|&)[<>]/.test(ws[i])) { if (/^(\d*|&)[<>]+[&|]?$/.test(ws[i])) i++; } // a redirect may come first
+      else if (/^(\d*|&|\{\w+\})[<>]/.test(ws[i])) { // a redirect may come first
+        if (/^[<>]\(/.test(ws[i]) || (/^[^<>]*[<>]+[&|]?$/.test(ws[i]) && ws[++i] == null)) hidden ||= UNTOLD;
+      }
       else return;
     }
   };
@@ -208,19 +221,24 @@ function program(ws) {
       if (w === 'env' && /^(S|split-string)$/.test(o.key)) return { name: '', args: [], assigns, rerun: `${cd}env ${value.replace(/\\+[_tnrfv]/g, ' ').replace(/\\+\$/g, '$')} ${requote(ws.slice(i))}` };
       if (w === 'env' && /^(C|chdir)$/.test(o.key)) dir = value;
       if (w === 'xargs' && /^([IJi]|replace)$/.test(o.key)) marks.push(value || '{}');
+      // The shell may make another word, or several, of a value like $X or {a,b}. And some values are files it writes,
+      // reads its words from or finds the program in.
+      if ((/[$`{*?[<>]/.test(value) && value !== '{}') || FILE_FLAGS[w]?.test(o.key)) hidden ||= UNTOLD;
     }
     if (dir != null) return { name: '', args: [], assigns, rerun: `cd ${requote([dir])} && env ${requote(ws.slice(i))}` };
     skip();
   }
   const name = slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, '');
   // xargs hands over words nobody has seen: as the program itself (xargs env), or as what find should do.
-  if (ws[i] == null ? fed && last !== 'xargs' : !name || (fed && (/^(find|fd)$/.test(name) || marks.some((m) => ws[i].includes(m))))) hidden ||= "I can't tell what that would run.";
+  if (ws[i] == null ? fed && last !== 'xargs' : !name || (fed && (/^(find|fd)$/.test(name) || marks.some((m) => ws[i].includes(m))))) hidden ||= UNTOLD;
   return { name, args: ws.slice(i + 1), assigns, hidden };
 }
-// The same with quotes undone wherever they are (-S"rm x", my\ dir): with a wrapper in front, what's a flag, its value
-// and the program all depend on where each word ends.
-const pieces = (s) => (s.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s"'\\])+/g) ?? [])
-  .map((w) => w.replace(/\\([\s\S])|"((?:\\.|[^"\\])*)"|'([^']*)'/g, (m, c, d, q) => (c != null ? (/[\s"']/.test(c) ? c : m) : d ?? q)));
+const UNTOLD = "I can't tell what that would run.";
+const FILE_FLAGS = { time: /^o/, xargs: /^a/, env: /^P$/, arch: /^-e$/ };
+// Words with quotes undone wherever they are (-S"rm x", my\ dir) and lines joined: with a wrapper in front, what's a
+// flag, its value and the program all depend on where each word ends.
+const pieces = (s) => (s.replace(/\\\n/g, '').match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s"'\\])+/g) ?? [])
+  .map((w) => w.replace(/\\([\s\S])|"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'/g, (m, c, d, q) => (c != null ? (/[\s"']/.test(c) ? c : m) : d ?? q)));
 const requote = (ws) => ws.map((w) => (/^[\w@%+=:,./~$*?{}[\]!-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(' ');
 // Programs that only start the one named after their flags: [flags, flags whose value may be the next word, long flags,
 // long flags with a value]. A flag that isn't here may take the next word too, so then it's never SAFE.
@@ -249,7 +267,6 @@ function wrapperFlag(w, f) {
   }
   return { key: f, value: '' };
 }
-const programOf = (text) => { const ws = words(text); return program(/[<>]/.test(ws[0] ?? '') || ws.some(wrapperOf) ? pieces(text) : ws); };
 // "Read-only" programs that still write a file named in their arguments, or run another program they're given.
 // Said why, or null when the arguments are harmless.
 function sideEffect(name, args) {
@@ -341,13 +358,21 @@ function treeTargets(name, args, pathArgs, joined, cwd, home) {
   return [];
 }
 
+// One command, by its plain reading and, behind a wrapper or a redirect, by the close one too: the stricter counts.
 function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
-  const prog = programOf(text), args = prog.args;
-  if (prog.rerun) {
-    if (opts.depth > 6) return verdict(ASK, 'That command runs others inside others too deep for me to check.');
-    const v = classifyCommand(prog.rerun, home, { cwd, own: opts.own, readOnly: opts.readOnly, pipeIn, depth: (opts.depth ?? 0) + 1 });
-    return v.level === SAFE ? verdict(ASK) : v;
-  }
+  const ws = words(text), plain = checkProgram(program(ws), pipeIn, home, cwd, opts);
+  if (plain.level === BLOCK || !(/[<>]/.test(ws[0] ?? '') || ws.some(wrapperOf))) return plain;
+  const prog = behind(pieces(text));
+  let close;
+  if (prog.rerun) close = opts.depth > 6 ? verdict(ASK, 'That command runs others inside others too deep for me to check.')
+    : classifyCommand(prog.rerun, home, { cwd, own: opts.own, readOnly: opts.readOnly, pipeIn, depth: (opts.depth ?? 0) + 1 });
+  else close = checkProgram(prog, pipeIn, home, cwd, opts);
+  if (close.level === BLOCK) return close;
+  if (prog.hidden || prog.rerun) return verdict(ASK, prog.hidden || close.reason);
+  return plain.level === SAFE ? close : plain;
+}
+function checkProgram(prog, pipeIn, home, cwd, opts) {
+  const args = prog.args;
   // Path checks see relative arguments from the folder a cd moved to.
   const at = (a) => (cwd !== home && !a.startsWith('-') && !/^[~/$]/.test(a) && !/^[a-z]:[\\/]/i.test(a) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(a) ? path.join(cwd, slash(a)) : a);
   const pathArgs = args.map(at);
@@ -501,8 +526,6 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   let cwd = start ? norm(start, home) : home;
   for (const p of parts) {
     let v = checkSimple(p.text, p.pipeIn || pipeIn, home, cwd ?? home, { own, readOnly, depth });
-    const hidden = v.level === SAFE && programOf(p.text).hidden;
-    if (hidden) v = verdict(ASK, hidden);
     // Where it runs can't be told (cd into a wildcard or a variable): with read-only folders, nothing that changes.
     if (cwd == null && readOnly?.length && v.level !== SAFE) return verdict(BLOCK, `${READ_ONLY_REASON} I can't tell which folder that runs in, so I won't change anything there.`);
     if (cwd == null && v.level === SAFE) v = verdict(ASK, "I can't tell which folder that runs in.");
