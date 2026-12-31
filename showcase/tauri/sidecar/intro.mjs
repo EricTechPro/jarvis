@@ -1,4 +1,4 @@
-import { CUE } from './speech.mjs';
+import { CUE, unbrace } from './speech.mjs';
 import { EMOTES } from './reply.mjs';
 
 // The get-to-know-you chat after setup: a fixed opener, two questions
@@ -61,7 +61,7 @@ export function questionIn(reply, fallback = 'Type your answer…') {
 
 const TAGS = new RegExp(`\\[(?:${EMOTES.join('|')})\\]`, 'gi');
 /** A reply as plain text: no body tags, no voice cues. */
-export const plain = (reply) => String(reply ?? '').replace(TAGS, '').replace(CUE, '').replace(/[ \t]+/g, ' ').replace(/ ([,.!?])/g, '$1').trim();
+export const plain = (reply) => unbrace(reply).replace(TAGS, '').replace(CUE, '').replace(/[ \t]+/g, ' ').replace(/ ([,.!?])/g, '$1').trim();
 
 /** One turn for the guide window: the reaction (lead), the question (the heading) and the nudge after it (hint). */
 export function splitTurn(reply) {

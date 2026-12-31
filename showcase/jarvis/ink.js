@@ -50,6 +50,7 @@
     return [...arc(x + w - r, y + r, r, r, -Math.PI / 2, 0, 10), ...arc(x + w - r, y + h - r, r, r, 0, Math.PI / 2, 10), ...arc(x + r, y + h - r, r, r, Math.PI / 2, Math.PI, 10), ...arc(x + r, y + r, r, r, Math.PI, Math.PI * 1.5, 10)];
   }
   function stepped(x, y, w, h, c = 2 * P) {
+    if (R.uiStyle === 'clean') { const p = roundRect(x, y, w, h, c * 1.6); return [...p, p[0]]; }
     const s = c / 2;
     return [[x + c, y], [x + w - c, y], [x + w - c, y + s], [x + w - s, y + s], [x + w - s, y + c], [x + w, y + c], [x + w, y + h - c], [x + w - s, y + h - c], [x + w - s, y + h - s], [x + w - c, y + h - s], [x + w - c, y + h],
       [x + c, y + h], [x + c, y + h - s], [x + s, y + h - s], [x + s, y + h - c], [x, y + h - c], [x, y + c], [x + s, y + c], [x + s, y + s], [x + c, y + s], [x + c, y]];
@@ -964,8 +965,15 @@
       // 12 above the picture, 12 between it and the caption, as at its sides.
       const capY = 12 + ah + 12 + (long ? 12 : 15), credY = capRows.length ? capY + (capRows.length - 1) * capLh + 16 : 12 + ah + 12 + 10;
       const h = 26 + 12 + ah + 12 + capRows.length * capLh + credRows.length * 14 + 12;
-      let ready = false;
+      let ready = false, fine = null;
       if (img) {
+        // Clean: the picture at full detail, shaded smoothly in the same colours.
+        fine = document.createElement('canvas'); fine.width = gw * 6; fine.height = gh * 6;
+        const f2 = fine.getContext('2d', { willReadFrequently: true });
+        f2.drawImage(img, 0, 0, fine.width, fine.height);
+        const full = f2.getImageData(0, 0, fine.width, fine.height), q = full.data, ramp = Array.from({ length: 256 }, (_, n) => R.shade(n / 255));
+        for (let i = 0; i < q.length; i += 4) { const [r, g, bl] = ramp[Math.round(0.299 * q[i] + 0.587 * q[i + 1] + 0.114 * q[i + 2])]; q[i] = r; q[i + 1] = g; q[i + 2] = bl; }
+        f2.putImageData(full, 0, 0);
         const cv = document.createElement('canvas'); cv.width = gw; cv.height = gh;
         const c2 = cv.getContext('2d', { willReadFrequently: true });
         c2.drawImage(img, 0, 0, gw, gh); // the frame has the picture's proportions: all of it, none cut off
@@ -976,7 +984,8 @@
       }
       const c = await card(m, w, h, function (b, l, t, x, y, age) {
         const u = clamp(age / 1, 0, 1);
-        if (ready) for (const [gx, gy, v] of cells) { if ((B4[(gy % 4) * 4 + (gx % 4)] + 0.5) / 16 > u * 1.05) continue; b.fillStyle = LED[v]; b.fillRect(x + ix + gx * 3, y + 12 + gy * 3, 3, 3); }
+        if (ready && R.uiStyle === 'clean') { b.save(); b.globalAlpha *= u; b.imageSmoothingEnabled = true; b.drawImage(fine, x + ix, y + 12, gw * 3, gh * 3); b.restore(); }
+        else if (ready) for (const [gx, gy, v] of cells) { if ((B4[(gy % 4) * 4 + (gx % 4)] + 0.5) / 16 > u * 1.05) continue; b.fillStyle = LED[v]; b.fillRect(x + ix + gx * 3, y + 12 + gy * 3, 3, 3); }
         else { b.fillStyle = 'rgba(14,92,96,0.25)'; b.fillRect(x + ix, y + 12, pw, ph); typed(b, 'no picture found', x + w / 2, y + 12 + ph / 2, SMALL, DIM, 1, { anchor: 'middle' }); }
         capRows.forEach((r, i) => typed(b, r, x + w / 2, y + capY + i * capLh, CAPF, TEXT, (age - 0.6 - i * 0.15) / 0.5, { anchor: 'middle' }));
         credRows.forEach((r, i) => typed(b, r, x + w / 2, y + credY + i * 14, `400 10px ${MONO}`, DIM, (age - 0.8) / 0.4, { anchor: 'middle' }));
@@ -1069,11 +1078,22 @@
     },
     molecule: (m) => drawMolecule(m),
     async model(m) {
-      const w = 320, h = 26 + 236, view3d = R.ink3d?.create(m.parts, w - 24, 210);
+      const w = 320, h = 26 + 236, view3d = R.ink3d?.create(m.parts, w - 24, 210, R.uiStyle === 'clean' ? 1 : 3);
+      const soft = document.createElement('canvas');
+      let drawn = null;
       await card(m, w, h, function (b, l, t, x, y, age) {
         if (!view3d) { typed(b, '3D isn’t available here', x + w / 2, y + 100, SMALL, DIM, 1, { anchor: 'middle' }); return; }
         const u = clamp(age / 0.8, 0, 1), f = view3d.frame(reduced() ? 0 : t);
-        for (let i = 0; i < f.lv.length; i++) { const v = f.lv[i]; if (!v) continue; const gx = i % f.gw, gy = (i / f.gw) | 0; if ((B4[(gy % 4) * 4 + (gx % 4)] + 0.5) / 16 > u * 1.05) continue; b.fillStyle = LED[v]; b.fillRect(x + 12 + gx * 3, y + 6 + gy * 3, 3, 3); }
+        if (f.cell === 1) {
+          if (drawn !== f.lv || soft.width !== f.gw || f.fresh) {
+            soft.width = f.gw; soft.height = f.gh; drawn = f.lv; f.fresh = false;
+            const c2 = soft.getContext('2d'), pic = c2.createImageData(f.gw, f.gh);
+            for (let i = 0; i < f.lv.length; i++) if (f.lv[i]) { const [r, g, bl] = R.shade(f.lum[i]); pic.data.set([r, g, bl, 255], i * 4); }
+            c2.putImageData(pic, 0, 0);
+          }
+          b.save(); b.globalAlpha *= u; b.drawImage(soft, x + 12, y + 6, f.gw, f.gh); b.restore();
+        }
+        for (let i = 0; f.cell !== 1 && i < f.lv.length; i++) { const v = f.lv[i]; if (!v) continue; const gx = i % f.gw, gy = (i / f.gw) | 0; if ((B4[(gy % 4) * 4 + (gx % 4)] + 0.5) / 16 > u * 1.05) continue; b.fillStyle = LED[v]; b.fillRect(x + 12 + gx * 3, y + 6 + gy * 3, 3, 3); }
         // Labels follow their parts as it turns; one that would land on another this frame waits its turn.
         if (u >= 1) { const took = []; for (const lab of f.labels) { const lx = x + 12 + lab.x, ly = y + 6 + lab.y, r = [lx - 2, ly - 14, textW(lab.text, `600 10px ${MONO}`) + 10, 16]; if (took.some((q) => overlap(q, r) > 0)) continue; took.push(r); b.fillStyle = ACC; b.fillRect(lx - 1.5, ly - 1.5, 3, 3); typed(b, lab.text, lx + 6, ly - 4, `600 10px ${MONO}`, TEXT, 1, { rim: 3 }); } }
       }, { title: m.title || m.label || 'model', live: () => !!view3d && !reduced() });

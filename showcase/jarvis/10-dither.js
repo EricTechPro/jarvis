@@ -49,10 +49,12 @@
       let userForm = form;
       // Look: 'jarvis' (jarvis/jarvis.js: a globe of points with a lit heart, and a HUD reticle at cursor size, the
       // default) or a character from jarvis/people.js ('sarah', 'adrian', 'rita', 'ultren', 'glayos'). Moves, sizes and
-      // everything else are shared. Any other look (a gone one) is JARVIS; 'classic', the goo blob and its arrow, is
-      // only drawn when a page has no jarvis.js.
+      // everything else are shared. 'classic' is Roamie, the goo blob and its arrow. Any
+      // other look is JARVIS.
+      const clean = () => Jarvis.uiStyle === 'clean' && ['sidekick', 'guide', 'panel'].includes(o.id);
+      let styleSeen = false;
       const drawn = (l) => (l === 'jarvis' ? Jarvis.jarvis : Jarvis.people?.[l]);
-      const pickLook = (l) => (drawn(l) ? l : drawn('jarvis') ? 'jarvis' : 'classic');
+      const pickLook = (l) => (l === 'classic' || drawn(l) ? l : drawn('jarvis') ? 'jarvis' : 'classic');
       let look = pickLook(typeof location !== 'undefined' ? new URLSearchParams(location.search).get('look') : null);
       const jst = { spin: 0, dt: 0.016 };
       // Each hand springs to its pose in the body's own space (o: its offset from the body), so it moves with the body
@@ -222,13 +224,22 @@
         const ink = icon === 'heart' || icon === 'flame' ? 1 : 0;
         rows.forEach((r, j) => { for (let i = 0; i < r.length; i++) if (r[i] === '#') for (let a = 0; a < sc; a++) for (let b = 0; b < sc; b++) put(x0 + 2 + i * sc + b, y0 + 2 + j * sc + a, ink); });
       };
-      const drawHands = (bx, by) => {
-        if (arms < 0.12 || form === 'cursor' || look === 'jarvis') return;
+      const drawHands = (bx, by, ctx) => {
+        if (arms < 0.12 || form === 'cursor' || (!ctx && look === 'jarvis')) return;
         // Floating mitts, no arms: they pop out of the body edge and stay readable over it.
         const hr = Math.max(2, Math.round(((R * 0.25) / P) * Math.min(1, arms * 1.25)));
         for (const h of hands) {
           const sx = bx + h.s * R * 0.62, sy = by + R * 0.18;
-          const gx = Math.round(Jarvis.lerp(sx, bx + h.o.x, arms) / P), gy = Math.round(Jarvis.lerp(sy, by + h.o.y, arms) / P);
+          const x = Jarvis.lerp(sx, bx + h.o.x, arms), y = Jarvis.lerp(sy, by + h.o.y, arms);
+          if (ctx) {
+            const r = R * 0.22 * Math.min(1, arms * 1.25);
+            ctx.save(); ctx.translate(x, y); ctx.rotate(h.s * 0.4);
+            ctx.beginPath(); ctx.ellipse(0, 0, r, r * 1.08, 0, 0, Math.PI * 2);
+            ctx.fillStyle = '#78ffe2'; ctx.fill(); ctx.strokeStyle = '#032722'; ctx.lineWidth = 1.4; ctx.stroke();
+            ctx.beginPath(); ctx.arc(0, 0, r * 0.62, 3.5, 4.6); ctx.strokeStyle = '#e6fffa'; ctx.stroke(); ctx.restore();
+            continue;
+          }
+          const gx = Math.round(x / P), gy = Math.round(y / P);
           disc(gx, gy, hr + 1, hr + 1, 0);
           disc(gx, gy, hr, hr, Math.max(1, L - 1));
           for (let i = -hr + 1; i < hr; i++) put(gx + i, gy + hr - 1, Math.max(1, L - 2));
@@ -480,8 +491,15 @@
 
       // A drawn look: JARVIS's globe (or reticle at cursor size), or a character, with what it's doing passed in
       // for its motion and face.
-      const drawLook = (bx, by, env) => {
-        const J = drawn(look);
+      const drawArrow = (ctx, J, bx, by) => {
+        J.cursor({ ctx }, bx, by, bx - 12, by - 12, jst);
+        ctx.translate(bx - 12, by - 12);
+        const tip = new Path2D('M0 0L12 5L6 7L4 13Z');
+        ctx.lineJoin = 'round'; ctx.lineWidth = 2; ctx.strokeStyle = '#032722'; ctx.stroke(tip);
+        ctx.fillStyle = '#e6fffa'; ctx.fill(tip);
+      };
+      const drawLook = (bx, by, env, ctx) => {
+        const J = drawn(look) || (ctx ? Jarvis.classic : null);
         if (!J) return;
         const A = act?.name;
         Object.assign(jst, {
@@ -492,6 +510,21 @@
           brow: pose ? pose.brow : A === 'upset' ? 'angry' : A === 'motivate' ? 'determined' : A === 'remind' ? 'raised' : null,
           rest: pose?.rest ?? null, feel: pose?.feel ?? null, // the voice's feeling: the mouth between words, and JARVIS's heart
         });
+        if (ctx) {
+          jst.reduced = !!env.reduced;
+          ctx.save();
+          if ((pres.state === 'in' || pres.state === 'out') && pres.v === 'materialize') {
+            const edge = (by - R * 1.3) + front() * R * 2.6;
+            ctx.beginPath(); ctx.rect(bx - 2 * R, edge, R * 4, (pres.state === 'in' ? -3 : 3) * R); ctx.clip();
+          }
+          if (form === 'cursor') drawArrow(ctx, J, bx, by);
+          else {
+            const squash = clamp(1 + sq.x * 0.05, 0.76, 1.28);
+            ctx.translate(bx, by); ctx.scale(squash, 1 / squash);
+            J.body({ ctx }, 0, 0, R, jst);
+          }
+          ctx.restore(); return;
+        }
         // The globe's points overlap (the brightest wins); a character is drawn in layers (the last one wins).
         if (look !== 'jarvis') {
           const k = { put, L, th };
@@ -545,7 +578,7 @@
         get presence() { return pres.state; }, get presU() { return pres.u; }, get form() { return form; },
         get look() { return look; },
         // From the cursor form's arrow tip to the body point (the pen draws with the tip), and the size the user picked.
-        get tip() { return [AX * P, AY * P]; },
+        get tip() { return clean() ? [12, 12] : [AX * P, AY * P]; },
         get userForm() { return userForm; },
         morph: (to) => morph(to),
       };
@@ -556,7 +589,7 @@
       // The body as drawn right now, eyes open and shut: PNG (base64) at the screen's scale, its size in CSS px and
       // where the body point (m.x, m.y) is in it.
       kit.sprite = () => {
-        if (!lastEnv || pres.state !== 'shown') return null;
+        if (!lastEnv || pres.state !== 'shown' || clean()) return null; // the native follower only has LED pictures
         const env = lastEnv, dpr = env.dpr || 1, keep = face.open, out = [];
         let r = null;
         for (const open of [1, 0]) {
@@ -602,7 +635,7 @@
           IW = gw * K; IH = gh * K;
           off.width = IW; off.height = IH; img = octx.createImageData(IW, IH); u32 = new Uint32Array(img.data.buffer); pd = null;
           if (bloom) { bloom.width = Math.ceil(gw / 4); bloom.height = Math.ceil(gh / 4); }
-          R = form === 'cursor' ? 26 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : 1); m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
+          R = clean() ? (form === 'cursor' ? 13 : form === 'small' ? 22 : 44) : form === 'cursor' ? 26 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : 1); m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
         },
         boop() { sq.kick(11); S('boop'); if (ant) ant.forEach((p, i) => { p.vx += rand(-1, 1) * 260 * i; }); if (!forced) startAct('hype', true); },
         grab() { S('grab'); },
@@ -610,6 +643,8 @@
         bonk() { sq.kick(16); S('bonk'); if (!forced) pending = 'upset'; for (let i = 0; i < 6; i++) drips.push({ x: m.x, y: m.y, vx: rand(-260, 260), vy: rand(-300, 60), r: R * rand(0.12, 0.22), rMax: 0, hold: 0, life: 1 }); },
         update(dt, env) {
           t += dt; jst.dt = dt;
+          // The style was switched: sizes and the picture are worked out again.
+          if (styleSeen !== clean()) { styleSeen = clean(); if (lastEnv) self.resize(lastEnv); }
           EW = env.w; EH = env.h;
           if (pres.state === 'hidden') { blinkCut(); plug?.update?.(dt, env); return; }
           const performing = pres.state === 'in' || pres.state === 'out';
@@ -771,7 +806,11 @@
               : (gx, gy) => { const v = 0.5 * th(gx, gy) + 0.5 * clamp(((gy + 0.5) * P - top) / H2, 0, 1); return v < e ? 0 : v < e + 0.12 ? 2 : 1; };
           }
           if ((form === 'cursor' || look !== 'classic') && !clear) for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) setPx(gx, gy, PAL[0]);
-          if (look !== 'classic') drawLook(bx, by, env);
+          if (clean()) {
+            const pad = Math.ceil((R * (arms > 0.1 ? 2.5 : 1.45)) / P);
+            dx0 = Math.max(0, Math.floor(bx / P) - pad); dy0 = Math.max(0, Math.floor(by / P) - pad);
+            dx1 = Math.min(gw - 1, Math.ceil(bx / P) + pad); dy1 = Math.min(gh - 1, Math.ceil(by / P) + pad);
+          } else if (look !== 'classic') drawLook(bx, by, env);
           else if (form === 'cursor') drawCursor(bx, by, shX, shY, shK);
           else for (let gy = gy0; gy < gy1; gy++) {
             const y = (gy + 0.5) * P;
@@ -821,14 +860,14 @@
           const eye = o.eye === 'cyclops' ? eyeCyclops : o.eye === 'visor' ? eyeVisor : eyesPixel;
           const A = act?.name;
           browAt = [];
-          if (form !== 'cursor' && look === 'classic') {
+          if (!clean() && form !== 'cursor' && look === 'classic') {
             const my = eye(cx, cy);
             mouth(cx, my, pose?.mouth ?? (act && { wave: null, hype: 'shout', remind: 'o', upset: 'frown', motivate: 'grin' }[A]));
             const brow = pose ? pose.brow : A === 'upset' ? 'angry' : A === 'motivate' ? 'determined' : A === 'remind' ? 'raised' : null;
             if (brow) for (const b of browAt) drawBrow(b, brow);
           }
           plug?.gridUnder?.(env);
-          drawHands(bx, by);
+          if (!clean()) drawHands(bx, by);
           mask = null;
           for (const q of parts) {
             const gx = Math.round(q.x / P), gy = Math.round(q.y / P);
@@ -869,7 +908,7 @@
           // A fingerprint of the picture: the lit cells, where the patch sits and the glide offset. NaN (never equal)
           // whenever something is also drawn outside the grid or the CRT effect is playing.
           let sig = NaN;
-          if (clear && pd && !performing && !crtXform() && !mo && (!plug || plug.quiet?.())) {
+          if (!clean() && clear && pd && !performing && !crtXform() && !mo && (!plug || plug.quiet?.())) {
             let h = 2166136261 ^ (rect[0] * 73856093) ^ (rect[1] * 19349663) ^ (rect[2] * 83492791) ^ rect[3];
             for (let y = pd[1] * K; y < pd[3] * K; y++) for (let i = y * IW + pd[0] * K, e = y * IW + pd[2] * K; i < e; i++) h = Math.imul(h ^ u32[i], 16777619);
             const glide = !!m.drive && pres.state === 'shown';
@@ -896,7 +935,7 @@
           ctx.save();
           // Snapped to whole screen pixels: a part-pixel shift resamples the dots unevenly, so they'd shimmer.
           const dpr = env.dpr || 1;
-          if (glide) ctx.translate(Math.round((bx - Math.round(bx / P) * P) * dpr) / dpr, Math.round((by - Math.round(by / P) * P) * dpr) / dpr);
+          if (glide && !clean()) ctx.translate(Math.round((bx - Math.round(bx / P) * P) * dpr) / dpr, Math.round((by - Math.round(by / P) * P) * dpr) / dpr);
           const crt = crtXform(), mx = morphXform();
           if (crt) {
             ctx.save();
@@ -905,7 +944,12 @@
             ctx.save();
             ctx.translate(bx, by - mx.lift); ctx.rotate(mx.rot); ctx.scale(Math.max(mx.sx, 0.0001), Math.max(mx.sy, 0.0001)); ctx.translate(-bx, -by);
           }
-          if (!crt || crt.sx > 0.01) ctx.drawImage(off, sx, sy, sw, sh, X, Y, DW, DH);
+          if (clean() && (!crt || crt.sx > 0.01)) {
+            if (!env.transparent) ctx.drawImage(off, sx, sy, sw, sh, X, Y, DW, DH);
+            drawLook(bx, by, env, ctx);
+            drawHands(bx, by, ctx);
+          }
+          if ((!clean() || env.transparent) && (!crt || crt.sx > 0.01)) ctx.drawImage(off, sx, sy, sw, sh, X, Y, DW, DH);
           if (crt && crt.flash > 0.01 && crt.sx > 0.01) {
             // over-exposed tube warming up / cooling down
             ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = crt.flash * 0.85;

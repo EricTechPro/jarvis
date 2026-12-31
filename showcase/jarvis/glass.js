@@ -10,9 +10,33 @@
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const rgba = (h, a) => `rgba(${hex(h).join(',')},${a})`;
 
+  // Clean: the same outline with round corners and a pointed tail.
+  function smooth(x, y, w, h, c, tail) {
+    const rad = Math.min(c * 1.6, w / 2, h / 2), pts = [], w0 = tail?.w ?? 14;
+    const corner = (cx, cy, from) => { for (let i = 0; i <= 8; i++) { const a = from + (i / 8) * (Math.PI / 2); pts.push([cx + Math.cos(a) * rad, cy + Math.sin(a) * rad]); } };
+    const point = (side, ex, ey, nx, ny) => {
+      if (tail?.side !== side) return;
+      const len = ex ? w : h, lo = rad + w0 / 2, at = clamp(tail.at - (ex ? x : y), lo, Math.max(lo, len - lo));
+      const bx = ex ? x + at : nx > 0 ? x + w : x, by = ey ? y + at : ny > 0 ? y + h : y; // at is measured from the left or the top
+      const to = tail.to ?? [bx + nx * 14, by + ny * 14];
+      const depth = clamp((to[0] - bx) * nx + (to[1] - by) * ny, 6, tail.max ?? 18), shift = (to[0] - bx) * ex + (to[1] - by) * ey;
+      pts.push([bx - ex * w0 / 2, by - ey * w0 / 2], [bx + nx * depth + ex * shift, by + ny * depth + ey * shift], [bx + ex * w0 / 2, by + ey * w0 / 2]);
+    };
+    corner(x + rad, y + rad, Math.PI);
+    point('top', 1, 0, 0, -1);
+    corner(x + w - rad, y + rad, -Math.PI / 2);
+    point('right', 0, 1, 1, 0);
+    corner(x + w - rad, y + h - rad, 0);
+    point('bottom', -1, 0, 0, 1);
+    corner(x + rad, y + h - rad, Math.PI / 2);
+    point('left', 0, -1, -1, 0);
+    return pts;
+  }
+
   // The outline, clockwise from the top-left; tail: { side: 'top'|'right'|'bottom'|'left', at, to: [x, y] } adds a
   // stepped tail on that side, centred at `at` along it and stepping toward the point `to`.
   function stepped(x, y, w, h, c = 8, tail = null) {
+    if (R.uiStyle === 'clean') return smooth(x, y, w, h, c, tail);
     const s = c / 2, b = y + h, r = x + w;
     const pts = [[x + c, y], [r - c, y], [r - c, y + s], [r - s, y + s], [r - s, y + c], [r, y + c], [r, b - c], [r - s, b - c], [r - s, b - s], [r - c, b - s], [r - c, b],
       [x + c, b], [x + c, b - s], [x + s, b - s], [x + s, b - c], [x, b - c], [x, y + c], [x + s, y + c], [x + s, y + s], [x + c, y + s]];

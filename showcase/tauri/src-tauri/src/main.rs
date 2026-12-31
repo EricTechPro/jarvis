@@ -696,11 +696,35 @@ fn tray_image() -> tauri::image::Image<'static> {
     tauri::image::Image::new_owned(rgba, n as u32, n as u32)
 }
 
+/// The Clean style's menu bar icon: the pixel one drawn smooth (a round little face with two eyes and a sparkle),
+/// 36 px, black on transparent like the dots.
+fn tray_image_clean() -> tauri::image::Image<'static> {
+    const N: usize = 36;
+    const S: usize = 4; // samples per pixel each way, for smooth edges
+    let inside = |x: f32, y: f32| {
+        let oval = |cx: f32, cy: f32, rx: f32, ry: f32| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0;
+        let body = oval(12.5, 22.0, 12.0, 11.5) && !oval(8.0, 21.0, 2.0, 3.4) && !oval(17.0, 21.0, 2.0, 3.4);
+        // A four-point star: the sides curve in towards the middle.
+        let star = ((x - 29.5) / 6.5).abs().powf(0.65) + ((y - 8.0) / 6.5).abs().powf(0.65) <= 1.0;
+        body || star
+    };
+    let mut rgba = vec![0u8; N * N * 4];
+    for y in 0..N {
+        for x in 0..N {
+            let hits = (0..S * S)
+                .filter(|i| inside(x as f32 + ((i % S) as f32 + 0.5) / S as f32, y as f32 + ((i / S) as f32 + 0.5) / S as f32))
+                .count();
+            rgba[(y * N + x) * 4 + 3] = (hits * 255 / (S * S)) as u8;
+        }
+    }
+    tauri::image::Image::new_owned(rgba, N as u32, N as u32)
+}
+
 // ---------- panel ----------
 
 // Wide enough for the sidebar beside a page as roomy as the old one-column panel.
-const PANEL_W: f64 = 560.0;
-const PANEL_H: f64 = 560.0;
+const PANEL_W: f64 = 680.0;
+const PANEL_H: f64 = 700.0;
 
 /// Plays the panel's close animation, then hides it (unless it was opened again meanwhile). why: what closed it,
 /// for the log (blur, icon, esc, panel).
@@ -1756,6 +1780,14 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
     match msg.get("type").and_then(Value::as_str) {
         Some("update") => update(app, msg.get("install").and_then(Value::as_bool) == Some(true)),
         Some("login_item") => login_item(app, msg.get("on").and_then(Value::as_bool)),
+        Some("tray") => {
+            #[cfg(target_os = "macos")]
+            if let Some(tray) = app.tray_by_id("jarvis") {
+                let clean = msg.get("style").and_then(Value::as_str) == Some("clean");
+                let _ = tray.set_icon(Some(if clean { tray_image_clean() } else { tray_image() }));
+                let _ = tray.set_icon_as_template(true);
+            }
+        }
         Some("menu") => {
             if let Some(items) = msg.get("items").and_then(Value::as_array) {
                 set_menu(app, items);

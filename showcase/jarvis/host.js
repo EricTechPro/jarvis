@@ -83,7 +83,7 @@
   const field = document.createElement('input');
   Object.assign(field.style, { position: 'fixed', left: '0', top: '0', width: '1px', height: '1px', opacity: '0', pointerEvents: 'none' });
   // Its name is its look's (the sidecar's LOOKS).
-  const NAMES = { jarvis: 'JARVIS', glayos: 'GlayOS', ultren: 'Ultren', sarah: 'Sarah', adrian: 'Adrian', rita: 'Rita X' };
+  const NAMES = { jarvis: 'JARVIS', classic: 'Roamie', glayos: 'GlayOS', ultren: 'Ultren', anime: 'Anime Girl', sarah: 'Sarah', adrian: 'Adrian', rita: 'Rita X' };
   field.setAttribute('aria-label', 'Message for Jarvis');
   field.autocomplete = 'off'; field.spellcheck = false;
   document.addEventListener('DOMContentLoaded', () => document.body.appendChild(field));
@@ -442,7 +442,8 @@
       if (ask) finishAsk(null);
       endTalk();
       heard = null;
-      panel()?.close();
+      // Kept up: talking again, or Auto-listen opening the mic, leaves the card to read.
+      if (!Jarvis.keepReplies) panel()?.close();
       listenTake++;
       // Notch mode: the capsule listens (the cursor pill is switched off then, voice/wave.swift).
       if (notchOn()) {
@@ -532,6 +533,8 @@
     if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
     if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }
     if (m.kind === 'size') { for (const t of Jarvis.tiles ?? []) t.creature.setForm?.(m.size); return; }
+    if (m.kind === 'style') { Jarvis.setStyle(m.style); return; }
+    if (m.kind === 'keep_replies') { Jarvis.keepReplies = !!m.on; return; }
     if (m.kind === 'look') {
       for (const t of Jarvis.tiles ?? []) t.creature.setLook?.(m.look);
       field.setAttribute('aria-label', `Message for ${NAMES[m.look] ?? NAMES.jarvis}`);

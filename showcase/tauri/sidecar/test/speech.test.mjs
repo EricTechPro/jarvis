@@ -219,3 +219,12 @@ console.log('speech early and cap tests: passed');
   for (const f of Object.keys(FEELS)) assert.match(drawn, new RegExp(`\\n\\s+${f}: \\{`), `the face draws ${f}`);
   console.log('cue feeling tests: passed');
 }
+
+{ // A cue wrapped in braces is still a cue: never shown, even split across chunks. Other braces stay.
+  const run = (chunks) => { const g = new CueFilter(); return chunks.map((c) => g.push(c)).join('') + g.flush(); };
+  assert.equal(run(['{[plain tone]} Không có gì.']), 'Không có gì.');
+  assert.equal(run(['{', '[plain ', 'tone]', '} Hi.']), 'Hi.');
+  assert.equal(run(['{warm} Hi.']), 'Hi.');
+  assert.equal(run(['Use {name} and {', '"a": 1}.']), 'Use {name} and {"a": 1}.');
+  assert.equal(speakable('{[warm]} Hi there.'), '[warm] Hi there.');
+}

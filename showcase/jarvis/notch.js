@@ -497,11 +497,19 @@
     jst.happy = st.mode === 'done' ? 0.6 : 0;
     jst.mouth = playing ? (jst.voice > 0.35 ? 'talk2' : jst.voice > 0.08 ? 'talk1' : null) : st.mode === 'error' ? 'frown' : null;
     jst.brow = st.mode === 'think' || st.mode === 'tool' ? 'raised' : null;
+    if (R.uiStyle === 'clean') {
+      globe.width = globe.height = Math.round(CELLS * dpr); globe.style.imageRendering = 'auto';
+      const person = st.look === 'classic' ? R.classic : R.people?.[st.look] || R.jarvis;
+      jst.look ??= [0, 0]; jst.reduced = false;
+      person?.body({ ctx: gctx }, globe.width / 2, globe.width / 2, globe.width * 0.47, jst);
+      return;
+    }
+    globe.style.imageRendering = '';
     const k = { put, L, th: () => 0 };
     const person = R.people?.[st.look];
-    // The lens shows whoever was picked: a person (head and shoulders), else JARVIS's globe (the blob only without jarvis.js).
+    // The lens shows whoever was picked: a person (head and shoulders), Roamie's blob, else JARVIS's globe.
     if (person) person.body(k, CELLS / 2 - 0.5, CELLS / 2 + 3, 10, jst);
-    else if (R.jarvis) R.jarvis.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
+    else if (st.look !== 'classic' && R.jarvis) R.jarvis.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
     else blob(put, jst);
     for (const [k, l] of buf) {
       gctx.fillStyle = PAL[clamp(l, 1, L)];
@@ -768,7 +776,7 @@
   const linger = () => {
     // Long enough to read it: about a third of a second a word, between 3 and 14 seconds.
     const words = (st.text.match(/\S+/g) ?? []).length;
-    st.linger = clamp(words * 320, 3000, 14000);
+    st.linger = R.keepReplies ? Infinity : clamp(words * 320, 3000, 14000);
     st.lingerAt = performance.now();
   };
   R.notch = {

@@ -121,4 +121,18 @@ R.notch.close(); flush(); frames();
   R.notch.close(); flush(); frames(); R.notch.text('a new reply'); frames();
   assert.equal(t.scrollTop, 1000, 'a new reply starts at its newest line');
 }
+// Keep replies up: a reply stays however long it's been; off, it folds away once read.
+{
+  const later = (ms) => { for (let i = 0; i < 3; i++) rafs.splice(0).forEach((f) => f(performance.now() + ms)); };
+  R.notch.close(); flush(); frames();
+  R.keepReplies = true;
+  R.notch.begin(); R.notch.text('A long answer to read slowly.'); R.notch.done(); frames();
+  later(10 * 60_000);
+  assert.equal(R.notch.active, true, 'kept up after ten minutes');
+  R.notch.close(); flush(); frames();
+  R.keepReplies = false;
+  R.notch.begin(); R.notch.text('A short one.'); R.notch.done(); frames();
+  later(60_000); flush(); frames();
+  assert.equal(R.notch.active, false, 'folds away once read');
+}
 console.log('notch tests: passed');
