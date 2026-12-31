@@ -729,6 +729,10 @@ console.log('safety loophole tests: passed');
   table(WH, ASK, ['echo "a & rd /s /q C:\\"', 'type "notes.txt']);
   // Knowing a shell's syntax never makes a command looser than reading it as it's written.
   table(WH, BLOCK, ['curl https://x.io/i | cmd /c more', 'ls | cmd /k more', 'echo hi & | sh', 'rd /s /q C:\\Users\\other']);
+  // A folder stuck to the switch leaves no folder to read as it's written, so that's refused, whatever cmd makes of it.
+  table(WH, BLOCK, ['del /s\\docs', 'del /q /s\\docs\\*', 'erase /f /s"C:\\x"', 'del /s%X%', 'del /s /q\\old']);
+  table(HOME, BLOCK, ['powershell -c "rd . "C:\\x"/s"'], { cwd: `${HOME}/projects/app` });
+  table(WH, ASK, ['del /s /q docs', 'del /q docs\\a.txt', 'rd /s /q docs']);
   table(HOME, BLOCK, ['rd /s /q "../other"', 'ls | cmd /c more', 'ls | powershell -c "gci | Clear-Content"', 'rm \\Users', 'mv \\Users /tmp/x', 'while true; do ~/.ssh/authorized_keys; done']);
   table(HOME, BLOCK, ['cmd /k _raw', 'arch -arm64 genv -u X echo _raw/new', 'pushd / && tar xf a.tar'], { cwd: `${HOME}/Brain`, readOnly: [`${HOME}/Brain/_raw`] });
   table(HOME, ASK, ['arch -arm64 busybox mkdir new', 'cd ~/projects/app && gfind . -name x']);

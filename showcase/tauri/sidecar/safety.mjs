@@ -449,6 +449,9 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
 const knownDir = (cwd, opts) => (opts.cwdKnown === false ? null : cwd);
 const runAgain = (home, cwd, opts) => (c, more = {}) => judge(c, home, { cwd, own: opts.own, readOnly: opts.readOnly, cwdKnown: opts.cwdKnown !== false, depth: (opts.depth ?? 0) + 1, ...more });
 
+// The home folder, one next to it, a drive, or a Desktop, Documents or Downloads, with or without \* behind it.
+const wholeWinFolder = (t, home) => { const a = norm(t.replace(/[\\/]\*(\.\*)?$/, ''), home); return a === home || /^[a-z]:\/?$/i.test(a) || path.dirname(a) === path.dirname(home) || /\/(Desktop|Documents|Downloads)$/i.test(a); };
+
 function checkProgram(text, prog, pipeIn, home, cwd, opts) {
   const known = knownDir(cwd, opts), again = runAgain(home, cwd, opts), written = !!opts.asWritten, args = prog.args;
   // Path checks see relative arguments from the folder a cd moved to.
@@ -493,6 +496,11 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
     unsureDelete = ps.level === 'unsure' || runs.some((v) => v.always);
     if (unsureDelete) return askAlways();
   }
+  // As it's written, every word that starts with a slash is a switch, so a tree delete that names no other folder is refused.
+  if (written && ['rd', 'rmdir', 'del', 'erase'].includes(name) && /\/s\b/i.test(joined)) {
+    const t = args.filter((a) => !a.startsWith('/'));
+    if (!t.length || t.some((x) => wholeWinFolder(x, home))) return verdict(BLOCK, WHOLE_FOLDER);
+  }
   // cmd's switches start with a slash (/s, /q, /f) and are not paths.
   const cmdDel = name === 'del' || name === 'erase';
   // Set for a delete that may be asked about, once the key-file check further down has passed it.
@@ -500,7 +508,7 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
   if (cmdDel || ((name === 'rd' || name === 'rmdir') && /\/s(?![\w.-])/i.test(joined))) {
     const { tree, targets } = winDelete(args), v = judgeAll(targets, home, known, true);
     // Also a folder next to the home folder: another user's.
-    const beside = tree && targets.some((t) => { const a = norm(t.replace(/[\\/]\*(\.\*)?$/, ''), home); return a === home || path.dirname(a) === path.dirname(home) || /\/(Desktop|Documents|Downloads)$/i.test(a); });
+    const beside = tree && targets.some((t) => wholeWinFolder(t, home));
     if ((tree && !targets.length) || v === 'block' || beside) return verdict(BLOCK, WHOLE_FOLDER);
     if (tree) { deletes = 'This deletes folders and everything inside them.'; unsureDelete = v === 'unsure'; }
   }
