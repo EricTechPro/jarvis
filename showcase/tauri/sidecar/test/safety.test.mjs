@@ -694,6 +694,12 @@ console.log('safety loophole tests: passed');
       ['cd _ra* && rm x', BLOCK], ['cd $DIR && rm x', BLOCK], ['cd $DIR && ls', ASK],
       ['rm notes.md', ASK], ['rm -r _context/old', ASK], ['grep -rn deal .', SAFE],
     ]);
+    // The same on Windows, whose cd follows a wildcard too. Plain strings, so it's checked on every system.
+    const WB = 'C:\\Users\\ken\\Brain';
+    cases('cd to a folder that can\'t be told, on Windows', (s) => classifyCommand(s, 'C:\\Users\\ken', { readOnly: [`${WB}\\_raw`], cwd: WB }), [
+      ['cd _ra* && rm x', BLOCK], ['cd /d _ra? && del x', BLOCK], ['chdir "_ra*" & del x', BLOCK], ['pushd _ra* && del x', BLOCK], ['cd %DIR% && del x', BLOCK],
+      ['cd _ra* && ls', ASK], ['cd _context && del x', ASK],
+    ]);
     // From a subfolder: the repo is still the brain's, and .. still holds _raw.
     cases('tree-wide from a subfolder', at(CTX), [['git reset --hard', BLOCK], ['git checkout -- ..', BLOCK], ['find .. -delete', BLOCK], ['find . -delete', ASK], ['tar xf a.tar', ASK]]);
     // Another repo, or no read-only folders at all: as before.

@@ -563,7 +563,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
     if (win && /^(cd|chdir|pushd|popd|[a-z]:)$/i.test(ws[0] ?? '')) {
       const t = ws.slice(1).filter((a) => !/^\/d$/i.test(a)).join(' ');
       if (/^[a-z]:$/i.test(ws[0])) cwd = `${ws[0]}/`;
-      else if (t) cwd = resolveTarget(t, home, cwd); // cd alone only prints the folder
+      else if (t) cwd = /[*?]/.test(t) ? null : resolveTarget(t, home, cwd); // cmd's cd follows a wildcard; cd alone only prints the folder
       else if (/^popd$/i.test(ws[0])) cwd = null;
     } else if (unwrap(p.text, win).some((t) => t !== p.text && /^(cd|chdir|pushd)\b/i.test(t))) cwd = null; // (cd x …), if cd x: where that holds can't be told
     else if (ws[0] === 'cd' || ws[0] === 'pushd') {
