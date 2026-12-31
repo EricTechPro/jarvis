@@ -22,6 +22,7 @@ assert.ok(navPages.includes('secondbrain') && /function secondBrainPage\(\)/.tes
 assert.match(html, />Second brain</);
 assert.match(js, /Reply bubble duration/);
 assert.match(js, /Results card duration/);
+assert.match(js, /Reply bubble text size/);
 
 // About: no button, pane, render code or link left.
 assert.ok(!navPages.includes('about') && !/nav-about|pane-about/.test(html));

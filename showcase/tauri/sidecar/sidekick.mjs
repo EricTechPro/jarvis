@@ -44,7 +44,7 @@ import { SLOW_TOOLS, copyText, createTools, expand, fitImage, imageBlock, oneYes
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
-import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter, REPLY_SECS_MAX, PANEL_SECS_MAX, replySecs, panelSecs } from './speech.mjs';
+import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter, REPLY_SECS_MAX, PANEL_SECS_MAX, replySecs, panelSecs, bubbleText } from './speech.mjs';
 import { createSpeaker, voiceProblems, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -149,6 +149,7 @@ const DEFAULTS = {
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   replySecs: null, // how long a finished reply stays on screen, in seconds; null = automatic reading time
+  bubbleText: 'normal', // the size of the words in reply bubbles and Allow questions: normal, large or larger
   panelSecs: null, // how long a finished results card stays on screen, in seconds; null = automatic 60 seconds
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
   tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini', 'elevenlabs', 'pyttsx3' (offline) or 'voicestudio' (the VoiceStudio app on this computer)
@@ -250,6 +251,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
   if (!LOOKS.some(([id]) => id === config.look)) config.look = DEFAULT_LOOK;
   config.replySecs = replySecs(config.replySecs);
   config.panelSecs = panelSecs(config.panelSecs);
+  config.bubbleText = bubbleText(config.bubbleText);
   if (!THEMES.some(([id]) => id === config.theme)) config.theme = DEFAULT_THEME;
   // Before voices were per look: the one picked becomes the current look's.
   for (const [one, each] of [['geminiVoice', 'geminiVoices'], ['studioVoice', 'studioVoices']]) {
@@ -564,6 +566,7 @@ const notchMode = () => pickNotch({ notchScreen, pick: config.notch });
 // Tells the overlay page where I appear (and how the capsule animates).
 const notchUi = () => ui({ kind: 'notch', on: notchMode() !== 'off', style: notchMode() === 'off' ? 'spread' : notchMode() });
 const replyUi = () => ui({ kind: 'reply_secs', secs: config.replySecs });
+const bubbleUi = () => ui({ kind: 'bubble_text', size: config.bubbleText });
 const panelUi = () => ui({ kind: 'panel_secs', secs: config.panelSecs });
 // What the model is told about the computer. "darwin" alone left it using PC habits: Cmd+End (does nothing in Mac
 // text, so lines landed at the top) and GNU flags like cat -A that macOS doesn't have. Read once; it never changes mid-run.
@@ -2614,6 +2617,7 @@ function panelState() {
     size: sizeNow(), sizes: SIZES,
     replySecs: config.replySecs, replySecsMax: REPLY_SECS_MAX,
     panelSecs: config.panelSecs, panelSecsMax: PANEL_SECS_MAX,
+    bubbleText: config.bubbleText,
     theme: themeNow(), themes: THEMES,
     voiceMode: voiceModeOf(config), liveOk: LIVE_OK, liveWhy: OLD_CPU, liveSaved: !LIVE_OK && savedVoiceMode(config) === 'live', replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'), ...elevenState(),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
@@ -3051,6 +3055,7 @@ async function onMenu(id, via) {
   else if (id === 'listenevery') { config.listenEvery = !config.listenEvery; saveConfig(); agentStale = true; menu(); }
   else if (id.startsWith('listensecs:') && LISTEN_SECS.includes(Number(id.slice(11)))) { config.listenSecs = Number(id.slice(11)); saveConfig(); menu(); }
   else if (id.startsWith('replysecs:')) { config.replySecs = replySecs(id.slice(10)); saveConfig(); replyUi(); menu(); }
+  else if (id.startsWith('bubbletext:')) { config.bubbleText = bubbleText(id.slice(11)); saveConfig(); bubbleUi(); menu(); }
   else if (id.startsWith('panelsecs:')) { config.panelSecs = panelSecs(id.slice(10)); saveConfig(); panelUi(); menu(); }
   else if (id === 'snoozelisten') { config.snoozeListen = !config.snoozeListen; saveConfig(); menu(); }
   else if (id === 'wakeword' && WAKE_OK) { config.wakeWord = !config.wakeWord; saveConfig(); agentStale = true; voiceConfig(); menu(); }
@@ -3370,6 +3375,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     ui({ kind: 'follow', on: config.followCursor !== false });
     notchUi();
     replyUi();
+    bubbleUi();
     panelUi();
     ui({ kind: 'size', size: sizeNow() });
     ui({ kind: 'look', look: config.look ?? DEFAULT_LOOK });

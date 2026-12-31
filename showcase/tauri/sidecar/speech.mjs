@@ -289,3 +289,6 @@ const displaySecs = (value, max) => {
 };
 export const replySecs = (value) => displaySecs(value, REPLY_SECS_MAX);
 export const panelSecs = (value) => displaySecs(value, PANEL_SECS_MAX);
+// How large the words in a bubble are (jarvis/agent.js has what each comes to).
+export const BUBBLE_TEXTS = ['normal', 'large', 'larger'];
+export const bubbleText = (value) => (BUBBLE_TEXTS.includes(value) ? value : 'normal');

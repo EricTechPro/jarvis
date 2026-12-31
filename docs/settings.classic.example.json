@@ -5,6 +5,7 @@
   "voice": true,
   "replies": "voice",
   "replySecs": null,
+  "bubbleText": "normal",
   "panelSecs": null,
   "tts": "gemini",
   "allowActions": false,

@@ -1270,6 +1270,14 @@
     const max = state.replySecsMax ?? 300;
     return durationSetting({ id: 'replysecs', label: 'Reply bubble duration', hint: `1–${max} seconds · empty = automatic`, aria: 'Reply bubble duration in seconds', value: state.replySecs, max });
   }
+  function bubbleTextSetting() {
+    const sizes = [['normal', 'Normal'], ['large', 'Large'], ['larger', 'Larger']];
+    return el('div', { className: 'setting' },
+      el('span', {}, 'Reply bubble text size', el('small', { textContent: 'Also for my Allow questions' })),
+      el('span', { className: 'px field select' },
+        el('select', { 'aria-label': 'Reply bubble text size', 'data-k': 'bubbletext', on: { change: (e) => act(`bubbletext:${e.target.value}`) } },
+          sizes.map(([v, text]) => el('option', { value: v, textContent: text, selected: v === (state.bubbleText ?? 'normal') })))));
+  }
   function panelSetting() {
     const max = state.panelSecsMax ?? 300;
     return durationSetting({ id: 'panelsecs', label: 'Results card duration', hint: `1–${max} seconds · empty = automatic (60 seconds)`, aria: 'Results card duration in seconds', value: state.panelSecs, max });
@@ -1282,6 +1290,7 @@
         state.notch != null ? group('Where I appear', 'Beside your cursor, or from the top of the screen.', null,
           picks('Where I appear', [['off', 'Beside the cursor'], ['drop', 'Capsule'], ...(state.notchReal ? [['spread', 'Notch']] : [])], state.notch, (x) => act(`notch_${x}`), 'notch',
             { off: 'Everything beside your cursor, as usual.', spread: 'Everything in the notch, widening sideways.', drop: state.notchReal ? 'Everything in a capsule that drops from the notch.' : 'Everything in a capsule at the top of the screen.' })) : null,
+        bubbleTextSetting(),
         replySetting(),
         panelSetting(),
         state.gameMode != null ? toggle('Game mode', 'In a fullscreen game, I move to a panel at the edge of the screen.', state.gameMode, () => act('gamemode'), 'gamemode') : null,
@@ -1748,6 +1757,7 @@
       },
       sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
       replySecs: q.has('replysecs') ? Number(q.get('replysecs')) : null, replySecsMax: 300,
+      bubbleText: q.get('bubbletext') ?? 'normal',
       panelSecs: q.has('panelsecs') ? Number(q.get('panelsecs')) : null, panelSecsMax: 300,
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
@@ -1818,6 +1828,7 @@
       const allow = /^mcp:(allow|ask):(.+)$/.exec(id);
       if (allow) { const c = s.connections.find((x) => x.name === allow[2]); if (c) c.alwaysAllow = allow[1] === 'allow'; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('replysecs:')) { const raw = id.slice(10); s.replySecs = raw === 'auto' ? null : Number(raw); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('bubbletext:')) { s.bubbleText = id.slice(11); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('panelsecs:')) { const raw = id.slice(10); s.panelSecs = raw === 'auto' ? null : Number(raw); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       // Removing a row (a skill, connection, job, fact or commitment) comes back as new state, as from the sidecar.
       const gone = [[/^skill:forget:(.+)$/, 'skills', (x, v) => x.slug === v], [/^mcp:remove:(.+)$/, 'connections', (x, v) => x.name === v], [/^job:remove:(.+)$/, 'jobs', (x, v) => x.id === v],

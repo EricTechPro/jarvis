@@ -143,6 +143,7 @@ Risky things start off. Defaults:
 - Starters to copy into `~/Jarvis/Data/settings.json`: [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
 - Keys don't go in that file. AI sign-ins and AI keys are in `~/.gg/auth.json`; voice and connection keys are in your Keychain (macOS), DPAPI-encrypted (Windows) or in your keyring (Linux)
 - Reply bubbles: set `replySecs` to `1`–`300` seconds, or `null` for automatic reading time (also on the General page)
+- Reply bubble text: set `bubbleText` to `normal`, `large` or `larger` (also on the General page)
 - Results cards: set `panelSecs` to `1`–`300` seconds, or `null` for the automatic 60 seconds (also on the General page)
 
 ---

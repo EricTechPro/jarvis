@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { REPLY_SECS_MAX, PANEL_SECS_MAX, replySecs, panelSecs } from '../speech.mjs';
+import { REPLY_SECS_MAX, PANEL_SECS_MAX, replySecs, panelSecs, bubbleText, BUBBLE_TEXTS } from '../speech.mjs';
 
 assert.equal(replySecs(null), null);
 assert.equal(replySecs(''), null);
@@ -27,4 +27,17 @@ assert.equal(R.replyDwell(null, 'x'.repeat(100), false), 2.6, 'automatic mode gr
 assert.equal(R.replyDwell(null, 'x'.repeat(1000), true), 8, 'overflowing text keeps the existing longer maximum');
 assert.equal(R.replyDwell(0, 'x'.repeat(100), false), 2.6, 'an invalid value falls back to automatic');
 assert.ok(source.includes('R.replyDwell(R.replySecs, bb.text, bb.overflow)'), 'the bubble timer is wired to the setting');
+
+// The text size: three names, anything else is the usual one; the overlay's bubbles scale their type, lines and width.
+assert.deepEqual(BUBBLE_TEXTS, ['normal', 'large', 'larger']);
+for (const s of BUBBLE_TEXTS) assert.equal(bubbleText(s), s);
+for (const bad of [undefined, null, '', 'huge', 'constructor', 2, {}]) assert.equal(bubbleText(bad), 'normal', `invalid size: ${String(bad)}`);
+assert.equal(R.bubbleZoom(), 1, 'the usual size until told otherwise');
+const zooms = BUBBLE_TEXTS.map((s) => { R.bubbleText = s; return R.bubbleZoom(); });
+assert.ok(zooms[0] === 1 && zooms[1] > 1.1 && zooms[2] > zooms[1] && zooms[2] <= 1.5, `each size is larger: ${zooms}`);
+R.bubbleText = 'constructor';
+assert.equal(R.bubbleZoom(), 1);
+const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+assert.match(side, /bubbleText: 'normal'/, 'the default is unchanged');
+assert.match(side, /id\.startsWith\('bubbletext:'\)/, 'the panel can change it');
 console.log('reply bubble tests passed');

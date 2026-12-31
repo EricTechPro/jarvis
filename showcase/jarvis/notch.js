@@ -29,7 +29,9 @@
   // Fillet where the capsule meets the top edge, flowing into the screen like the notch's own corners.
   const FILLET = 9;
   // Compact: the notch plus a wing either side for the globe and the status. Open: wide enough to read.
-  const WING = 88, OPEN_W = 440, MAX_BODY = 7 * 20;
+  const WING = 88, OPEN_W = 440, LINE = 20, LINES = 7;
+  // The bubble text size (agent.js): the words, their lines and the card's width all grow by it.
+  const zoom = () => R.bubbleZoom?.() ?? 1;
   // Drop: the pill's height, and how far below the notch it floats.
   // GAP is past the goo's reach, so the neck always breaks once the pill has settled.
   const DROP_ROW = 40, GAP = 15;
@@ -174,7 +176,7 @@
 /* The scrollbar has its own lane in the card's right margin (--sb wide), so it never sits over the words, whether the
    system draws it over the content (macOS's default) or beside it; the words keep the same width either way. */
 .nc-text { --sb: 12px; margin: 0 calc(-1 * var(--sb)) 0 0; padding-right: var(--sb); box-sizing: border-box; scrollbar-gutter: stable;
-  max-height: ${MAX_BODY}px; overflow: hidden auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink);
+  font-size: calc(12.5px * var(--tz, 1)); line-height: calc(${LINE}px * var(--tz, 1)); max-height: calc(${LINE * LINES}px * var(--tz, 1)); overflow: hidden auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink);
   scrollbar-width: thin; scrollbar-color: rgba(var(--accent-rgb, 120, 255, 226), .35) transparent;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%); }
 /* Long replies scroll (wheel or trackpad); the edges fade only where there's more to see. */
@@ -280,6 +282,8 @@
     if (R.safeTop0 == null) R.safeTop0 = R.safe?.top ?? 0;
     if (R.safe) R.safe.top = Math.max(R.safeTop0, px);
   };
+  // How wide the open card is: enough to read, and in the notch style never narrower than the notch and its wings.
+  const cardW = () => Math.round(Math.min(Math.max(OPEN_W * zoom(), drop() ? 0 : notch().w + WING * 2), innerWidth - 24));
   // The shape it should have now: open for a prompt or a reply (unless folded), else the slim one.
   // The card waits for the pill to split off the notch, and goes back in before the pill does.
   const want = () => (!st.retractT && st.liq?.dir !== 'out' && (st.prompt || (st.text && !st.folded)) ? 'full' : 'compact');
@@ -298,8 +302,8 @@
     let w = n.w, h = n.real ? n.h : 0, r = n.real ? n.h * 0.36 : 0;
     if (s === 'compact') { w = n.w + wing * 2; h = row; r = row / 2; }
     else if (s === 'full') {
-      w = Math.min(Math.max(OPEN_W, n.w + WING * 2), innerWidth - 24);
-      el.style.setProperty('--bw', `${Math.round(w)}px`);
+      w = cardW();
+      el.style.setProperty('--bw', `${w}px`);
       const body = $('.nc-body');
       h = row + body.scrollHeight; r = 26;
     }
@@ -328,7 +332,7 @@
     } else if (s === 'full') {
       const side = Math.max($('.nc-mark').scrollWidth, statusW);
       w = Math.max(190, 2 * (side + 18 + 12) + 30, st.minW || 0); h = row; r = row / 2; y = n.h + GAP;
-      el.style.setProperty('--bw', `${Math.round(Math.min(OPEN_W, innerWidth - 24))}px`);
+      el.style.setProperty('--bw', `${cardW()}px`);
     }
     // Within a turn the pill only grows: a shorter status doesn't shrink it and grow it again a moment later.
     if (s !== 'rest') st.minW = Math.max(st.minW || 0, w);
@@ -456,7 +460,9 @@
   // Grows (or shrinks) to fit what's in it, once the text has laid out.
   // One re-fit per frame at most, however fast the words stream in.
   let fitQ = 0;
-  const refit = () => { if (st.open && !fitQ) fitQ = requestAnimationFrame(() => { fitQ = 0; if (st.open) { textEl.classList.toggle('short', textEl.scrollHeight <= MAX_BODY);
+  // Before the card is measured: at another text size it needs its new width too, or the lines are counted wrongly.
+  const sized = () => { el.style.setProperty('--tz', String(zoom())); el.style.setProperty('--bw', `${cardW()}px`); };
+  const refit = () => { if (st.open && !fitQ) fitQ = requestAnimationFrame(() => { fitQ = 0; if (st.open) { sized(); textEl.classList.toggle('short', textEl.scrollHeight <= LINE * LINES * zoom() + 1);
     // New words keep the newest line in view, unless they've scrolled up to read: then it stays where they are.
     if (st.follow) textEl.scrollTop = textEl.scrollHeight;
     edges();
@@ -809,6 +815,8 @@
     yieldTo(words) { st.folded = true; st.lingerAt = 0; setMode('tool', words || 'Showing you'); show(); refit(); },
     // A new request: clears the last reply, then thinks.
     begin() { fresh(); this.think(); },
+    // The text size changed: an open card is fitted to it.
+    refit() { sized(); refit(); },
     think(text) {
       if (closing() || st.lingerAt) fresh();
       st.lingerAt = 0;
@@ -869,7 +877,7 @@
       render(); textEl.scrollTop = 0; show();
       return {
         select: (i) => [...choicesEl.querySelectorAll('button')].forEach((b, j) => b.classList.toggle('sel', j === i)),
-        scroll: (dir) => { textEl.scrollTop += dir * (MAX_BODY - 20); edges(); },
+        scroll: (dir) => { textEl.scrollTop += dir * LINE * zoom() * (LINES - 1); edges(); },
         close: () => {
           if (st.prompt !== me) return; // already answered, or the capsule went away
           st.prompt = null; st.follow = true; choicesEl.hidden = true;

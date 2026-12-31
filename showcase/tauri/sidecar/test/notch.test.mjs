@@ -184,4 +184,16 @@ speaking = false;
 tick(1001);
 assert.equal(R.notch.active, false, 'it closes after the voice and the chosen duration');
 delete R.voiceOut;
+// The bubble text size: the words, their lines and the card's width grow together, also while it's open.
+{
+  const last = (k) => capsule.style.set.filter(([n]) => n === k).at(-1)?.[1];
+  R.notch.text('A reply.'); frames(); flush();
+  assert.deepEqual([last('--tz'), last('--bw')], ['1', '440px'], 'the usual size');
+  R.bubbleZoom = () => 1.4; R.notch.refit(); frames();
+  assert.deepEqual([last('--tz'), last('--bw')], ['1.4', '616px'], 'larger words get a wider card');
+  ctx.innerWidth = 500; R.notch.refit(); frames();
+  assert.equal(last('--bw'), '476px', 'never wider than the screen');
+  ctx.innerWidth = 1512; R.bubbleZoom = undefined;
+}
+
 console.log('notch tests: passed');

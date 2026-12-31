@@ -118,6 +118,9 @@
     return clamp(1.1 + text.length * 0.015, 1.3, overflow ? 8 : 4.5);
   };
   R.replyDwell = replyDwell;
+  // The bubble text size (General page): how much larger the words are. The bubble keeps its letters per line, so it
+  // grows with them. The capsule (notch.js) uses it too.
+  R.bubbleZoom = () => (R.bubbleText === 'larger' ? 1.4 : R.bubbleText === 'large' ? 1.2 : 1);
 
   // Where the task tag goes: under the body and centred on it (above it when the bubble is below), 8 px inside the
   // visible screen. A bubble beside the body (a permission prompt at the small size: level with the head, growing
@@ -408,7 +411,8 @@
     // Bubble text: Martian Mono (0.7 em per letter), sized to the bubble's line grid.
     const fontPx = (t) => Math.round(CH * t * 0.64 * 2) / 2;
     const colW = (t) => fontPx(t) * 0.7 + 0.35;
-    const T = () => clamp(k.P * 0.42, 1.4, 2.4);
+    // The size of a bubble's words; the thinking tag keeps its own.
+    const T = (bb) => clamp(k.P * 0.42, 1.4, 2.4) * (bb?.kind === 'thought' ? 1 : R.bubbleZoom());
     const G = R.glass;
     // Padding inside a bubble. The thinking tag is slim, one line, with its three dots before the words.
     const DOTS_W = 24;
@@ -486,7 +490,7 @@
 
     // ---- layout targets ----
     const innerSize = (bb) => {
-      const t = T();
+      const t = T(bb);
       if (bb.kind === 'thought' && !bb.text) return { cols: 4, rows: 1, w: DOTS_W + 6, h: CH * t };
       const maxCols = bb.kind === 'thought' ? THINK_COLS : bb.expanded ? Math.min(72, Math.floor((W - 80) / colW(t))) : MAX_COLS;
       const maxRows = bb.kind === 'thought' ? THINK_LINES : bb.expanded ? tallRows() : MAX_LINES;
@@ -718,7 +722,7 @@
       const ph = bb.input && !bb.text;
       const fr = bb.frame;
       if (!fr || (!bb.text && !bb.input)) return;
-      const P = k.P, t = T(), dpr = env.dpr || 1, cw = colW(t), lh = CH * t;
+      const P = k.P, t = T(bb), dpr = env.dpr || 1, cw = colW(t), lh = CH * t;
       const fade = bb.closing ? clamp(1 - bb.closing / 0.25, 0, 1) : clamp((bb.age - 0.08) / 0.2, 0, 1);
       if (fade <= 0 || bb.pop.x < 0.6) return;
       const ix = fr.x + padX(bb) + dotsDx(bb), iy = fr.y + padY(bb);

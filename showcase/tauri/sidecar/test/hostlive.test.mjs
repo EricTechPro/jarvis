@@ -37,6 +37,12 @@ assert.equal(window.Jarvis.replySecs, null, 'automatic duration clears the custo
 host({ kind: 'reply_secs', secs: 'bad' });
 assert.equal(window.Jarvis.replySecs, null, 'a malformed duration falls back to automatic');
 
+let refits = 0;
+window.Jarvis.notch = { ...window.Jarvis.notch, refit: () => { refits++; } };
+host({ kind: 'bubble_text', size: 'larger' });
+assert.equal(window.Jarvis.bubbleText, 'larger', 'the overlay receives the bubble text size');
+assert.equal(refits, 1, 'an open capsule is fitted to it at once');
+
 host({ kind: 'panel_secs', secs: 12.5 });
 assert.equal(window.Jarvis.panelSecs, 12.5, 'the overlay receives the custom results-card duration');
 host({ kind: 'panel_secs', secs: null });
