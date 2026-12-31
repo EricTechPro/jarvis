@@ -49,6 +49,16 @@ function runCommandWith({ skipAllow, answer }) {
   fs.rmSync(workdir, { recursive: true, force: true });
 }
 
+// 4. A recursive delete whose target can't be told asks even with skip on, and a no stops it.
+{
+  const { run, file, asked, workdir } = runCommandWith({ skipAllow: true, answer: null });
+  const wipe = process.platform === 'win32' ? 'rd /s /q "%JARVIS_NO_SUCH_VAR%"' : 'rm -rf "$JARVIS_NO_SUCH_VAR"';
+  await assert.rejects(run.execute({ command: wipe }, undefined), /said no/, 'an unclear recursive delete needs a yes');
+  assert.equal(asked.length, 1, 'asked even with skip on');
+  assert.equal(fs.existsSync(file), true);
+  fs.rmSync(workdir, { recursive: true, force: true });
+}
+
 console.log('skipallow: ok');
 
 // The working folder (~/Jarvis for the chat): commands run there, and the tool says so instead of "home folder".

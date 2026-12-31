@@ -85,6 +85,8 @@ cases('wrapped command', cmd, [
   ['echo hi | xargs env', ASK], ['echo hi | xargs nice', ASK], ['echo hi | xargs -I ls ls -la', ASK], ['echo hi | xargs find', ASK],
   // arch -arm64 starts a program too.
   ['arch -arm64 sudo ls', BLOCK], ['arch -arm64 rm -rf ~', BLOCK], ['arch -arch arm64 rm x', ASK], ['arch -e A=1 rm x', ASK], ['ARCH -arm64 rm x', ASK], ['Env -S "sudo ls"', BLOCK],
+  // What follows a shell's command is given to it, so it's judged with it.
+  ["sh -c 'rm -rf' ~", BLOCK], ['bash -c rm -rf ~', BLOCK], ['bash -c env sudo ls', BLOCK], ['bash -c "sudo" ls', BLOCK], ["sh -c 'ls' notes", ASK], ["bash -c 'grep -c sudo notes.txt'", ASK],
   // Flags nobody knows here, and redirects in front.
   ['env --new-flag ls', ASK], ['nice -z ls', ASK], ['2>/tmp/ls rm x', ASK], ['> /tmp/ls sudo ls', BLOCK], ['env 2>/tmp/ls rm x', ASK],
   // A value the shell may still turn into other words, or a redirect where a value goes.
@@ -666,4 +668,145 @@ console.log('safety loophole tests: passed');
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
   console.log('safety (read-only tree) tests: passed');
+}
+
+// Recursive deletes of a drive, home, Desktop, Documents, Downloads or a system folder are blocked however they are
+// spelled (an ASK runs unasked with "Skip Allow prompts" on). One whose target can't be told asks every time
+// (`always`), and ordinary deletes keep asking as before. Only strings are checked; nothing here is ever run.
+{
+  const WH = 'C:\\Users\\ken', ALWAYS = 'always';
+  const got = (v) => (v.level === ASK && v.always ? ALWAYS : v.level);
+  const bad = [];
+  const table = (home, want, list, opts) => { for (const c of list) { const v = classifyCommand(c, home, opts); if (got(v) !== want) bad.push(`${JSON.stringify(c)} → ${got(v)} (${v.reason}), wanted ${want}`); } };
+
+  table(WH, BLOCK, [
+    // Wrapped, prefixed, escaped.
+    'cmd /c rd /s /q C:\\Users\\ken', 'cmd /k rd /s /q C:\\Users\\ken', 'cmd.exe /d /s /c "rd /s /q C:\\Users\\ken\\Desktop"', 'cmd /c "rd /s /q "C:\\Users\\ken\\Documents""',
+    'CMD/C rd /s /q C:\\', 'C:\\Windows\\System32\\cmd.exe /c del /s /q C:\\Users\\ken\\*', '%COMSPEC% /c rd /s /q C:\\Users\\ken', 'cmd /c cmd /c rd /s /q C:\\', 'cmd /crd /s /q C:\\',
+    '@rd /s /q C:\\Users\\ken', '@ rd /s /q C:\\Users\\ken', '(rd /s /q C:\\Users\\ken)', 'call rd /s /q C:\\Users\\ken', 'start "" /b cmd /c rd /s /q C:\\Users\\ken',
+    'if exist C:\\Users\\ken rd /s /q C:\\Users\\ken', 'if not exist "C:\\a b" rd /s /q C:\\', 'r^d /s /q C:\\Users\\ken', 'rd /^s /q C:\\Us^ers\\ken', 'cmd /c r^d /s /q C:\\', 'cmd /c echo hi ^& rd /s /q C:\\',
+    'for /d %i in ("%USERPROFILE%\\*") do rd /s /q "%i"', 'for %i in (C:\\Users\\ken\\Desktop) do @rd /s /q %i',
+    // Variables.
+    'rd /s /q %USERPROFILE%', 'rd /s /q "%UserProfile%\\Desktop"', 'rd /s /q %HOMEPATH%', 'rd /s /q %HOMEDRIVE%%HOMEPATH%', 'rd /s /q "%HOMEDRIVE%%HOMEPATH%\\Documents"', 'rd /s /q %HOMEDRIVE%\\', 'rd /s /q %OneDrive%',
+    'rd /s /q "%OneDrive%\\Documents"', 'rd /s /q $env:USERPROFILE', 'rd /s /q %SystemDrive%\\', 'rd /s /q %windir%', 'rd /s /q C:\\Users\\%USERNAME%', 'del /s /q %APPDATA%', 'del /s /q !USERPROFILE!\\*',
+    // Other ways to write the path.
+    'rd /s /q \\\\?\\C:\\Users\\ken', 'rd /s /q \\\\.\\C:\\', 'rd /s /q \\\\?\\C:\\', 'rd /s /q \\Users\\ken', 'rd /s /q \\', 'rd /s /q \\Users', 'rd /s /q \\\\localhost\\C$\\Users\\ken', 'rd /s /q C:/Users/ken',
+    'del /s /q C:\\Users\\ken\\?*', 'del /s /q C:\\Users\\ken\\*?', 'del /s /q C:\\Users\\ken\\Desktop\\*.*', 'rd /s /q C:\\Users\\ken\\projects\\..', 'rd /s /q C:\\Users\\ken\\Desktop\\.', 'rd /s /q C:\\Users\\ken.',
+    'rd /s /q C:\\Users\\ken\\DOCUME~1', 'rd /s /q C:\\PROGRA~1', 'rd /s /q C:\\Users\\"ken"', 'rd /s /q "C:\\Users\\ken\\"', 'rd /s /q "C:\\', 'rd /s /q "C:\\Users\\ken\\" "D:\\x"', 'rd /s /q C:\\..\\Users\\ken', 'rd /s /q C:\\Windows\\System32', 'rd /s /q "C:\\Program Files (x86)"',
+    // Switches in any order, glued, or after the path.
+    'rd /q/s C:\\Users\\ken', 'rd/q/s C:\\Users\\ken', 'rd C:\\Users\\ken /q /s', 'rd C:\\Users\\ken/s/q', 'rd /S /Q C:\\Users\\ken', 'rd /s/q"C:\\Users\\ken"', 'rd;/s;/q;C:\\Users\\ken', 'rmdir /q /s C:\\Users\\ken',
+    'del /f/s/q C:\\Users\\ken', 'del /q /a:h /s C:\\Users\\ken', 'erase /q/s C:\\*',
+    'cd C:\\ & rd /s /q Users', 'cd /d %USERPROFILE% && rd /s /q Desktop', 'cd C:\\&rd /s /q Users', 'pushd C:\\Users && rd /s /q ken', "echo 'a & rd /s /q C:\\ & echo '", 'rd /s /q C:\\Users\\ken\\projects\\old C:\\Users\\ken\\Desktop',
+    // PowerShell, in full, by alias, by short switch.
+    'powershell -Command "Remove-Item -Recurse -Force C:\\Users\\ken"', 'powershell -c "ri -r -fo $env:USERPROFILE"', 'powershell "rm -r $HOME"', "pwsh -NoProfile -c \"del -rec '~\\Desktop'\"", 'powershell -c "rd -r ${env:USERPROFILE}\\Documents"',
+    'powershell -c "ri $env:HOMEDRIVE$env:HOMEPATH -r"', 'powershell -c "ri -Path C:\\a,C:\\Users\\ken -rec"', 'powershell -c "gci ~ | ri -r -fo"', 'powershell -c "& { ri -r C:\\ }"', "powershell -c \"cmd /c 'rd /s /q C:\\Users\\ken'\"",
+    'powershell -c "[IO.Directory]::Delete(\'C:\\Users\\ken\', $true)"', 'powershell -c "r`i -r ~"', 'powershell -c "cd C:\\; ri -r Users"', 'p^owershell -c "ri -r ~"', 'powershell -ec SQBFAFgA', 'Remove-Item -Recurse -Force $env:USERPROFILE',
+    'cmd /c powershell -c "ri -r ~"', "bash -lc 'rm -rf $USERPROFILE'", 'powershell -c "Start-Process cmd -ArgumentList \'/c rd /s /q C:\\Users\\ken\'"', 'for /r C:\\Users\\ken %i in (*) do del /q "%i"', 'cmd /s/c"rd /s /q C:\\Users\\ken"', 'bash -c "rm -rf /c/Users/ken"', 'wsl rm -rf /mnt/c/Users/ken', 'cmd /c format D:',
+  ]);
+  // PowerShell's '…' quotes don't hide a key file.
+  table(WH, BLOCK, ["powershell -c \"cat 'C:\\Users\\ken\\app\\fake.pem'\"", "powershell cat 'C:\\Users\\ken\\app\\fake.pem'"]);
+  // Can't tell what it would delete: asks every time.
+  table(WH, ALWAYS, [
+    'rd /s /q %TARGET%', 'cmd /c rd /s /q "%X%\\*"', 'rd /s /q !X!', 'for /f %i in (list.txt) do rd /s /q %i', 'del /s /q C:\\Users\\ken\\*.txt', 'rd /s /q \\\\server\\share', '%X% /s /q C:\\Users\\ken\\projects\\old',
+    'powershell -c "ri -r $x"', 'powershell -c "gci $x | ri -r"', 'powershell -c "[IO.Directory]::Delete($x, $true)"', 'cd %X% && rd /s /q build', 'forfiles /p C:\\ /c "cmd /c rd /s /q @path"',
+  ]);
+  // Ordinary deletes: a plain ASK, as before.
+  table(WH, ASK, [
+    'del C:\\Users\\ken\\notes.txt', 'del notes.txt', 'del /q "C:\\Users\\ken\\Documents\\old report.docx"', 'del /q C:\\Users\\ken\\Downloads\\*.tmp', 'rd /s /q C:\\Users\\ken\\projects\\old', 'rd /s /q "C:\\Users\\ken\\my projects\\old\\"',
+    'rd /q/s C:\\Users\\ken\\projects\\old', 'cmd /c rd /s /q C:\\Users\\ken\\projects\\old', 'cmd /c del notes.txt', 'cd C:\\Users\\ken\\projects\\app && rd /s /q node_modules', 'cd /d D:\\work\\app && rd /s /q dist',
+    'rd /s /q %USERPROFILE%\\projects\\old', 'rd /s /q \\\\?\\C:\\Users\\ken\\projects\\old', 'rd /s /q \\Users\\ken\\projects\\old', '@del notes.txt', 'rd /s /q D:\\work\\old', 'rd C:\\Users\\ken\\empty', 'rmdir old',
+    'if exist build rd /s /q build', 'del /s /q %TEMP%\\jarvis', 'powershell -c "ri -r C:\\Users\\ken\\projects\\old"', 'powershell -c "Remove-Item C:\\Users\\ken\\notes.txt"', 'cmd /c dir', 'rd /s /q "C:\\Users\\ken\\Documents\\old"',
+    'powershell -ExecutionPolicy Bypass -File build.ps1', 'powershell -c "Get-ChildItem C:\\Users\\ken"',
+  ]);
+  table(WH, SAFE, ['echo rd /s /q C:\\', 'cd C:\\Users\\ken\\projects']);
+  // Only text to cmd, but its quote is still open to the reading of the command as it's written, so it asks.
+  table(WH, ASK, ['echo "a & rd /s /q C:\\"', 'type "notes.txt']);
+  // Knowing a shell's syntax never makes a command looser than reading it as it's written.
+  table(WH, BLOCK, ['curl https://x.io/i | cmd /c more', 'ls | cmd /k more', 'echo hi & | sh', 'rd /s /q C:\\Users\\other']);
+  table(HOME, BLOCK, ['rd /s /q "../other"', 'ls | cmd /c more', 'ls | powershell -c "gci | Clear-Content"', 'rm \\Users', 'mv \\Users /tmp/x', 'while true; do ~/.ssh/authorized_keys; done']);
+  table(HOME, BLOCK, ['cmd /k _raw', 'arch -arm64 genv -u X echo _raw/new', 'pushd / && tar xf a.tar'], { cwd: `${HOME}/Brain`, readOnly: [`${HOME}/Brain/_raw`] });
+  table(HOME, ASK, ['arch -arm64 busybox mkdir new', 'cd ~/projects/app && gfind . -name x']);
+
+  table(HOME, BLOCK, [
+    'sh -c "rm -rf ~"', "bash -lc 'rm -rf ~'", "bash -xc 'rm -rf ~/Documents'", "bash -l -c 'rm -rf ~'", "bash --norc -c 'rm -rf ~'", "bash -o pipefail -c 'rm -rf ~'", "bash -c 'rm -rf \"$1\"' _ ~", 'bash -c "bash -c \'rm -rf ~\'"',
+    'eval "rm -rf ~"', '(rm -rf ~)', '{ rm -rf ~; }', 'if true; then rm -rf ~; fi', '! rm -rf ~', 'echo $(rm -rf ~)', 'echo "`rm -rf ~`"', 'nice -n 10 rm -rf ~', 'timeout 5 rm -rf ~', 'env -u X rm -rf ~', 'xargs -n 1 rm -rf ~', '\\rm -rf ~',
+    'rm -rf $HOME/Documents', 'rm -rf "$HOME"/Documents', 'rm -rf "${HOME}/Desktop"', 'rm -rf ~/"Documents"', 'rm -rf ~/Docu\\ments', 'rm -rf ~/{Documents,Desktop}', 'rm -rf ~/documents', 'rm -rf ~/Documents/.', 'rm -rf ~ken/Documents',
+    'rm -rf ~/[D]ocuments', 'rm -rf ~/D?sktop', 'cd /Users && rm -rf ken', 'cd / && rm -rf Users/ken', 'rm --recursive --force ~', 'rm --rec ~/Downloads', 'rm -rf /usr/bin', 'rm -rf /System/Library', 'rm -rf /System/Volumes/Data/Users/ken',
+    'find ~/Documents -delete', 'find ~/Desktop -type f -delete', 'find ~/Documents -exec rm -rf {} +', 'nice -n 5 sudo ls',
+  ]);
+  table(HOME, ALWAYS, [
+    'rm -rf "$DIR"', 'rm -rf $DIR/build', 'rm -rf ~/$X', 'rm -rf $(cat list)', 'rm -rf `cat list`', 'ls | xargs rm -rf', 'ls | xargs -I {} rm -rf {}', 'for d in a b; do rm -rf "$d"; done', "bash -c 'rm -rf \"$X\"'", 'eval "rm -rf $X"', 'cd "$X" && rm -rf build',
+    'find ~/projects -name node_modules -exec rm -rf {} +', 'python3 -c "import shutil; shutil.rmtree(p)"', "node -e \"fs.rmSync(p, { recursive: true })\"", 'rm -rf "unterminated', 'bash <(echo rm -rf ~)', "ssh host 'rm -rf ~'", 'cd ~/projects && (cd / && rm -rf Users)', '$X -rf ~/projects/old',
+  ]);
+  // Ways to lose many files at once that aren't called delete: mirroring over a folder, emptying what a wildcard
+  // matches, and moving a whole personal folder away.
+  table(WH, ALWAYS, [
+    'robocopy C:\\empty C:\\Users\\ken\\projects /MIR', 'robocopy C:\\a D:\\b /e /purge', 'ROBOCOPY.EXE a b /mir /r:1', 'cmd /c robocopy a b /MIR', 'cmd /c "robocopy "C:\\a b" D:\\c /purge"', 'if exist a robocopy a b /mir',
+    'powershell -c "robocopy a b /MIR"', 'robocopy %USERPROFILE%\\Documents D:\\x /e /move', 'echo hi & robocopy a b /mir',
+    'move C:\\Users\\ken\\Documents D:\\old', 'move /y "%USERPROFILE%\\Desktop" D:\\old', 'move C:\\Users\\ken D:\\old', 'move C:\\Users\\ken\\Documents\\* D:\\old', 'cd C:\\Users\\ken && move Documents D:\\old', 'ren C:\\Users\\ken\\Documents Docs2',
+    'powershell -c "Move-Item $HOME\\Documents D:\\old"', 'powershell -c "mi -Destination D:\\old -Path ~\\Desktop"', 'powershell -c "gci ~\\Documents | Move-Item -Destination D:\\old"', 'powershell -c "Rename-Item ~\\Documents Docs2"',
+    'wsl rsync -a --delete a/ b/',
+  ]);
+  table(WH, ASK, [
+    'robocopy C:\\a D:\\b /e', 'robocopy C:\\a\\mir D:\\purge /e', 'move notes.txt C:\\Users\\ken\\Documents', 'move C:\\Users\\ken\\Documents\\a.txt D:\\old', 'move /y a.txt C:\\Users\\ken\\Desktop', 'ren notes.txt Documents',
+    'powershell -c "Move-Item a.txt ~\\Documents"', 'powershell -c "Move-Item -Path a.txt -Destination ~\\Documents"', 'powershell -c "robocopy a b /e"',
+  ]);
+  table(HOME, ALWAYS, [
+    'rsync -a --delete ~/empty/ ~/projects/', 'rsync -av --delete-after a b', 'rsync --delete-excluded -a a b', 'rsync --del -a a b', "bash -c 'rsync -a --delete a b'", 'nice rsync -a --delete a b', '/usr/bin/rsync -a "--delete" a b', 'ssh host "rsync -a --delete a b"',
+    'truncate -s 0 *', 'truncate -s 0 ~/projects/*.md', 'truncate -s0 *.txt', 'truncate --size=0 *.txt', 'truncate --size 0 notes?.txt', 'truncate -cs 0 *.log', 'cd ~/projects && truncate -s 0 *', 'ls | xargs truncate -s 0', 'find ~/projects -type f -exec truncate -s 0 {} +',
+    'mv ~/Documents /tmp/x', 'mv ~/Desktop ~/old', 'mv -f "$HOME/Documents" ~/old', 'mv ~/Documents/* ~/old/', 'mv ~/{Documents,Desktop} /tmp/x', 'mv -t /tmp/x ~/Documents', 'mv --target-directory=/tmp/x ~/Documents', 'cd ~ && mv Documents old', 'mv ~/* /tmp/x', 'mv "$HOME" /tmp/x',
+    'mv ~/Doc* /tmp/x', "bash -c 'mv ~/Documents /tmp/x'", 'mv ~/Documents/ /tmp/x',
+  ]);
+  table(HOME, BLOCK, ['mv ~ /tmp/x', 'mv /Users /tmp/x']);
+  table(HOME, ASK, [
+    'rsync -a a b', 'rsync -a --exclude=--delete a b', 'rsync -a a delete', 'truncate -s 0 app.log', 'truncate -s +1K *.bin', 'mv notes.txt ~/Documents', 'mv notes.txt ~/Documents/', 'mv -t ~/Documents notes.txt', 'mv ~/Documents/a.txt ~/old', 'mv ~/projects/app ~/projects/app2',
+    'mv ~/projects/*.md ~/Desktop',
+  ]);
+  table(HOME, ASK, [
+    'rm notes.txt', 'rm "my notes.txt"', 'rm my\\ notes.txt', 'rm ~/Documents/old.pdf', 'rm $FILE', 'rm -r ~/projects/old-app', 'rm -rf node_modules', 'rm -rf ~/Documents/old', 'rm -rf "$HOME/projects/old"', 'cd ~/projects/app && rm -rf dist build',
+    'bash -c "rm -rf ~/projects/old"', "bash -lc 'rm notes.txt'", '(rm notes.txt)', '(ls)', 'rm -rf ~/projects/{a,b}', 'rm -rf /Applications/Old.app', 'find ~/Downloads -name "*.tmp" -delete', 'rmdir old', 'eval "$X"', 'python3 -c "print(1)"',
+    'while true; do ls; done', 'git commit -m "rm -rf cleanup"',
+  ]);
+  assert.equal(bad.length, 0, `\n${bad.length} wrong\n${bad.join('\n')}`);
+  // Wrapped over and over: answered at once, and never waved through.
+  const t0 = Date.now(), deep = got(classifyCommand('cmd /c "'.repeat(40) + 'rd /s /q x', WH));
+  assert.equal(deep, ALWAYS); assert.ok(Date.now() - t0 < 2000, 'deep nesting is quick');
+  // The same ways, behind another command, in a loop, by another name, or with a source that can't be told.
+  table(WH, ALWAYS, [
+    'move/Y C:\\Users\\ken\\Documents D:\\old', 'ren/Y C:\\Users\\ken\\Desktop x', 'robocopy/MIR a b', 'for /f "delims=" %a in (list.txt) do move "%a" D:\\old', 'for %f in (C:\\Users\\ken\\Documents\\*) do move "%f" D:\\old', 'move %SRC%\\* D:\\old',
+    'powershell -c "gci ~\\Documents | % { Move-Item $_ D:\\old }"', 'powershell -c "gci ~\\Documents | ForEach-Object { $n = 1; Move-Item -Path $_.FullName -Destination D:\\old }"', 'powershell -c "gci ~\\Documents | ? { $_.Length } | Move-Item -Destination D:\\old"',
+    'powershell -c "foreach ($f in gci ~\\Documents) { Move-Item $f.FullName D:\\old }"', 'powershell -c "$files | Move-Item -Destination D:\\old"', 'powershell -c "Move-Item $dir\\* D:\\old"',
+    'powershell -c "Clear-Content *"', 'powershell -c "Clear-Content -Path *.log"', 'powershell -c "clc a.txt,b.txt"', 'powershell -c "gci | Clear-Content"', 'powershell -c "gci C:\\x | % { Clear-Content $_ }"',
+    'Move-Item -Destination D:\\old -Path C:\\Users\\ken\\Documents',
+  ]);
+  table(WH, ASK, [
+    'Move-Item -Destination C:\\Users\\ken\\Documents -Path a.txt', 'Move-Item a.txt -Destination:C:\\Users\\ken\\Documents', 'Rename-Item -NewName Documents -Path a.txt', 'powershell -c "Move-Item -Dest ~\\Documents a.txt"', 'powershell -c "Rename-Item -n Documents a.txt"',
+    'powershell -c "gci C:\\x\\in | Move-Item -Destination ~\\Documents"', 'powershell -c "gci C:\\x\\in | % { Move-Item $_ ~\\Documents }"', 'powershell -c "foreach ($f in gci C:\\x\\in) { Move-Item $f ~\\Documents }"',
+    'move/Y a.txt C:\\Users\\ken\\Documents', 'robocopy a b /MIR /L', 'powershell -c "robocopy a b /mir /l"', 'powershell -c "Clear-Content app.log"', 'move "%FILE%" D:\\old',
+  ]);
+  table(HOME, ALWAYS, [
+    'rsync -a --remove-source-files a/ b/', 'rsync -a --delete --exclude -n a b', 'rsync -a --delete -e -n a b',
+    'truncate -r empty.txt *.log', 'truncate --reference=empty.txt *.log', 'truncate --ref empty.txt a b', 'truncate --siz=0 *.log', 'truncate --s 0 *.log', 'truncate -s 0 a.log b.log', 'truncate -s 0 {a,b}.log', 'truncate -r empty.txt -s +0 *.log', 'truncate -s -1K *.bin',
+    'gtruncate -s 0 *', 'gmv ~/Documents /tmp/x', 'gfind ~/Documents -type f -exec gmv -t /tmp/x {} +', 'ls | gxargs gtruncate -s 0',
+    'find ~/Documents -type f -exec mv {} /tmp/x \\;', 'find ~/Documents -name "*.pdf" -exec mv -t /tmp/x {} +', 'find ~/Documents -name "*.pdf" -exec sh -c \'mv "$1" /tmp/x\' _ {} \\;', 'find ~/projects -exec rsync -a --remove-source-files {} host: \\;', 'cd ~/Documents && find . -type f -exec mv {} /tmp/x \\;',
+    'find ~/projects -type f -exec truncate -r empty.txt {} \\;',
+    'find ~/Documents -type f | xargs mv -t /tmp/x', 'ls ~/Documents | xargs -I{} mv {} /tmp/x', 'ls -d ~/Documents | grep x | xargs -I % mv % /tmp/x', 'cat list.txt | xargs mv -t /tmp/x', 'xargs mv -t /tmp/x < list.txt', 'echo ~/Documents | xargs -J % mv % /tmp/x',
+    'for f in ~/Documents/*; do mv "$f" /tmp/x; done', 'for f in *; do mv "$HOME/Documents/$f" /tmp/x; done', 'for d in Documents Desktop; do mv ~/$d /tmp/x; done', 'ls | while read f; do mv "$f" /tmp/x; done', 'for f in *.log; do truncate -s 0 "$f"; done', 'for a in 1 2; do for b in 3; do ls; done; mv "$HOME/Documents/$X" /tmp/x; done',
+    'mv $DIR/* /tmp/x', 'mv ~/Documents/*.pdf /tmp/x', 'cd "$X" && mv * /tmp/x',
+  ]);
+  // As it's written, the wildcard after the quoted name reads as one in /, which mv never gets.
+  table(HOME, BLOCK, ['mv "$DIR"/*.pdf /tmp/x']);
+  table(HOME, BLOCK, ['grm -rf ~', 'gmv ~ /tmp/x', 'find ~/Documents -print0 | xargs -0 sh -c \'mv "$@" /tmp/x\' _']);
+  table(HOME, ASK, [
+    'rsync -an --delete a b', 'rsync -a --delete --dry-run a b', 'rsync -avn --remove-source-files a b', 'rsync -a --delete -n a b', 'ssh host "rsync -an --delete a b"',
+    'truncate -s +1K a b', 'truncate --size=+1K *.bin', 'truncate -s ">1K" *.bin', 'truncate -r empty.txt app.log', 'find ~/projects -name "*.bin" -exec truncate -s +1K {} +', 'gtruncate -s 0 app.log',
+    'find ~/projects/app -name "*.md" -exec mv {} ~/Documents \\;', 'find ~/projects/app | xargs mv -t ~/Documents', 'ls ~/projects/app | xargs -I{} mv {} ~/Documents', 'echo a.txt | xargs mv -t ~/Documents',
+    'for f in ~/projects/app/*.txt; do mv "$f" "${f%.txt}.md"; done', 'for f in a.txt b.txt; do mv "$f" ~/Documents; done', 'mv "$FILE" ~/Documents', 'for i in 1 2; do ls; done; mv "$FILE" ~/Documents',
+  ]);
+  assert.equal(bad.length, 0, `\n${bad.length} wrong\n${bad.join('\n')}`);
+  // Set only when it means something, and a chain keeps it whichever part it came from.
+  assert.equal('always' in classifyCommand('rm notes.txt', HOME), false);
+  assert.equal(classifyCommand('touch x && rm -rf "$DIR"', HOME).always, true);
+  assert.match(classifyCommand('touch x && rm -rf "$DIR"', HOME).reason, /can't tell/);
+  console.log('recursive delete tests: passed');
 }
