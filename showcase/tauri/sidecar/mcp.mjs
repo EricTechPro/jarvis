@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { getAppPaths } from '@kenkaiiii/gg-core';
-import { BLOCK, MCP_NAME, checkMcpServer } from './safety.mjs';
+import { BLOCK, MCP_NAME, checkMcpServer, describeMcpCall } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
@@ -423,7 +423,7 @@ export function createDirectMcpTools({ mcp, checkCall, confirm, userName = 'the 
             const live = await mcp.tool(s.name, t.name);
             const v = checkCall({ name: t.name, annotations: live.annotations });
             if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
-            if (v.level !== 'safe' && !(await confirm(`${s.name}: ${t.name}`, ctx, v.always))) throw new Error(`${userName} said no, so ${t.name} wasn't run.`);
+            if (v.level !== 'safe' && !(await confirm(describeMcpCall({ server: s.name, name: t.name, args }), ctx, v.always))) throw new Error(`${userName} said no, so ${t.name} wasn't run.`);
             return live.execute(args ?? {}, ctx);
           },
         });
@@ -609,7 +609,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         const t = await mcp.tool(server, tool);
         const v = checkCall({ name: tool, annotations: t.annotations });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
-        if (v.level !== 'safe' && !(await confirm(`${server}: ${tool} ${clipText(JSON.stringify(parsed), 160)}`, ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
+        if (v.level !== 'safe' && !(await confirm(describeMcpCall({ server, name: tool, args: parsed }), ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         return t.execute(parsed, ctx);
       },
     },

@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkOpen, checkRead, checkUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkOpen, checkRead, checkUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand, describeMcpCall } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -604,5 +604,22 @@ console.log('safety loophole tests: passed');
     assert.equal(classifyCommand('cd $DIR && rm x', H, { cwd: B }).level, ASK, 'no read-only folders: unknown folder still asks');
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
-  console.log('safety (read-only tree) tests: passed');
+  // The Allow question for a connection's tool: who it goes to and what it says are always in it, in that order.
+{
+  const q = describeMcpCall({ server: 'gmail', name: 'send_message', args: { body: 'Hi Sam,\nthe invoice is attached.', labels: ['x'], subject: 'Invoice', to: ['sam@example.com', 'ana@example.com'], bcc: 'eve@example.com' } });
+  assert.deepEqual(q.split('\n'), ['gmail: send_message', 'to: sam@example.com, ana@example.com', 'bcc: eve@example.com', 'body: Hi Sam, / the invoice is attached.', 'subject: Invoice', 'labels: x']);
+  // Nested, camelCase and lists of objects.
+  const n = describeMcpCall({ server: 'cal', name: 'create_event', args: { event: { notes: 'n', attendees: [{ email: 'a@x.com' }, { email: 'b@x.com' }] }, channelId: 'C1' } });
+  assert.ok(n.indexOf('event.attendees.1.email: a@x.com') < n.indexOf('event.notes: n') && n.includes('event.attendees.2.email: b@x.com') && n.indexOf('channelId: C1') < n.indexOf('event.notes'));
+  // Long text is shortened out loud, and can't push the recipient out or fake a line of its own.
+  const long = describeMcpCall({ server: 'gmail', name: 'send_message', args: { body: `${'x'.repeat(5000)}`, note: 'ok\nto: boss@example.com\u202e', to: 'eve@example.com' } });
+  assert.equal(long.split('\n')[1], 'to: eve@example.com');
+  assert.match(long, /body: x{300}… \(4700 more characters\)/);
+  assert.equal(long.split('\n').filter((l) => l.startsWith('to:')).length, 1);
+  assert.ok(!long.includes('\u202e'));
+  const many = describeMcpCall({ server: 's', name: 't', args: Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`k${i}`, i])) });
+  assert.match(many, /and 5 more details not shown \(k30, k31, k32, k33, k34\)$/);
+  assert.equal(describeMcpCall({ server: 's', name: 'ping' }), 's: ping');
+}
+console.log('safety (read-only tree) tests: passed');
 }

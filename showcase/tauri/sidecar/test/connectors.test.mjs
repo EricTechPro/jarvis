@@ -312,5 +312,19 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   for (const s of servers) assert.ok(live.includes(`- ${s}: connected`) && live.includes(`mcp_${s}_`), `${s}: live state names its tools`);
   console.log('direct mcp tools ok');
 }
+// A direct tool's Allow question shows who a message goes to and what it says, exactly as use_connection's does.
+{
+  const send = { name: 'mcp__gmail__send_message', description: 'Send', execute: async () => 'sent' };
+  const one = { ready: async () => {}, status: () => [{ name: 'gmail', enabled: true, state: 'connected' }], tools: async () => [{ name: 'send_message', description: 'Send', schema: null }], tool: async () => send };
+  const asked = [], arr = [], args = { to: 'sam@example.com', body: 'See you at 5' };
+  await createDirectMcpTools({ mcp: one, checkCall: checkMcpCall, userName: 'Ken', confirm: async (q, _ctx, always) => { asked.push([q, always]); return false; } }).refresh(arr);
+  await assert.rejects(arr[0].execute(args), /Ken said no/);
+  assert.deepEqual(asked, [['gmail: send_message\nto: sam@example.com\nbody: See you at 5', true]]);
+  const said = [];
+  const T = Object.fromEntries(createMcpTools({ mcp: one, ask: async (o) => { said.push(o.placeholder); return null; }, isYes: () => false, userName: 'Ken', checkCall: checkMcpCall }).map((t) => [t.name, t]));
+  await assert.rejects(T.use_connection.execute({ server: 'gmail', tool: 'send_message', args: JSON.stringify(args) }), /Ken said no/);
+  assert.equal(said[0], asked[0][0]);
+  console.log('allow question ok');
+}
 console.log('connectors ok');
 process.exit(0);

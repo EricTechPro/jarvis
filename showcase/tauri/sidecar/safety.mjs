@@ -639,3 +639,35 @@ export function checkMcpCall({ name, annotations } = {}) {
   if (a.readOnlyHint === true) return verdict(SAFE);
   return { ...verdict(ASK, "The server doesn't say it only reads."), always: false };
 }
+
+// Who or what a call acts on, then what it says: these come first in the question, so they can't be pushed out of sight.
+const MCP_WHO = /^(?:to|cc|bcc|from|recipients?|attendees?|guests?|invitees?|members?|assignees?|channels?|chats?|rooms?|spaces?|threads?|users?|usernames?|emails?|phones?|address(?:es)?|accounts?|customers?|repo|repository|owner|url|path|file|database|table)(?:_(?:ids?|names?|emails?|address(?:es)?|numbers?|list))?$/;
+const MCP_WHAT = /^(?:subject|title|name|summary|amount|currency|body|html|text|message|content|markdown|description|comment|query|sql|command|script|code)(?:_[a-z]+)?$/;
+const WHO_MAX = 700, VALUE_MAX = 300, ROWS_MAX = 30;
+// One line, with nothing in it that hides or reorders what's read (control, zero-width and text-direction characters).
+const flatText = (v) => String(v).replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' / ').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, ' ').trim();
+const cut = (s, n) => (s.length > n ? `${s.slice(0, n)}… (${s.length - n} more characters)` : s);
+
+/** The Allow question for a connected server's tool: the server and tool, then every argument on its own line, who
+ *  it goes to first and what it says next. Anything shortened or left out says so. */
+export function describeMcpCall({ server, name, args } = {}) {
+  const rows = [];
+  const walk = (v, at, depth) => {
+    const list = Array.isArray(v);
+    if (v === null || typeof v !== 'object' || depth > 5 || (list && v.every((x) => x === null || typeof x !== 'object'))) {
+      const text = list ? v.map(flatText).join(', ') : v !== null && typeof v === 'object' ? flatText(JSON.stringify(v)) : flatText(v);
+      const keys = at.map((k) => snake(k));
+      const rank = keys.some((k) => MCP_WHO.test(k)) ? 0 : keys.some((k) => MCP_WHAT.test(k)) ? 1 : 2;
+      rows.push({ rank, key: cut(flatText(at.join('.')), 60), text: cut(text, rank ? VALUE_MAX : WHO_MAX) || '(empty)' });
+      return;
+    }
+    const entries = Object.entries(v);
+    if (!entries.length) return void rows.push({ rank: 2, key: cut(flatText(at.join('.')), 60), text: '(empty)' });
+    for (const [k, x] of entries) walk(x, [...at, list ? String(Number(k) + 1) : k], depth + 1);
+  };
+  for (const [k, v] of Object.entries(args ?? {})) walk(v, [k], 1);
+  rows.sort((a, b) => a.rank - b.rank); // stable: the server's own order within each kind
+  const more = rows.length - ROWS_MAX;
+  return [`${server}: ${flatText(name)}`, ...rows.slice(0, ROWS_MAX).map((r) => `${r.key}: ${r.text}`),
+    ...(more > 0 ? [`…and ${more} more detail${more === 1 ? '' : 's'} not shown (${cut(rows.slice(ROWS_MAX).map((r) => r.key).join(', '), VALUE_MAX)})`] : [])].join('\n');
+}
