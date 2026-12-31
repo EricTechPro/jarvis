@@ -8,6 +8,10 @@
 # quarantine flag, so the unsigned build opens without the "damaged" warning.
 # Linux (beta, x86_64): puts the AppImage in ~/Applications, adds a menu entry and starts it.
 #
+# Before installing, the download is checked against the release's published SHA-256 (its SHA256SUMS file, or the
+# digest GitHub's API lists for the file on releases without one). A mismatch always stops the install. The checksum
+# comes from GitHub too, so it catches a damaged or swapped file, not a taken-over GitHub account.
+#
 # Options:
 #   --version <tag>   install that release (for example v0.2.0) instead of the latest
 #   --no-open         install only, don't start Jarvis
@@ -16,8 +20,9 @@
 # Environment:
 #   JARVIS_VERSION    same as --version
 #   JARVIS_REPO       GitHub owner/repo to download from (default EricTechPro/jarvis)
-#   JARVIS_URL        exact file URL to install instead (file:// works; used for testing)
+#   JARVIS_URL        exact file URL to install instead, not checksummed (file:// works; used for testing)
 #   JARVIS_APP_DIR    folder to install into (default /Applications on macOS, ~/Applications on Linux)
+#   JARVIS_ALLOW_UNVERIFIED   set to 1 to install even when no checksum can be found (never past a mismatch)
 #
 # Written for bash 3.2 (stock macOS). The whole script lives in main(), called on the last line, so a
 # download cut off halfway through runs nothing.
@@ -29,7 +34,7 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$1" >&2; exit "${2:-1}"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-usage() { sed -n '2,21p' "${BASH_SOURCE[0]:-$0}" 2>/dev/null | sed 's/^# \{0,1\}//' || true; }
+usage() { sed -n '2,26p' "${BASH_SOURCE[0]:-$0}" 2>/dev/null | sed 's/^# \{0,1\}//' || true; }
 
 # Release asset names. Keep in step with the "Attach to a draft release" step in .github/workflows/release.yml.
 asset_for() {
@@ -39,6 +44,57 @@ asset_for() {
     Linux-x86_64) echo "Jarvis-linux-x64.AppImage" ;;
     *) return 1 ;;
   esac
+}
+
+is_sha256() { printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{64}$'; }
+
+sha256_of() {
+  if have sha256sum; then sha256sum "$1" | cut -d' ' -f1
+  elif have shasum; then shasum -a 256 "$1" | cut -d' ' -f1
+  elif have openssl; then openssl dgst -sha256 "$1" | sed 's/.*= *//'
+  fi
+}
+
+# Prints the SHA-256 the release publishes for a file, or nothing when there's none to be had. SHA256SUMS first: it's
+# a plain download, while GitHub's API allows 60 requests an hour per address without a sign-in.
+published_sha256() {
+  local repo="$1" version="$2" name="$3" tmp="$4" files api sum=""
+  if [ -n "$version" ]; then
+    files="https://github.com/$repo/releases/download/$version"
+    api="https://api.github.com/repos/$repo/releases/tags/$version"
+  else
+    files="https://github.com/$repo/releases/latest/download"
+    api="https://api.github.com/repos/$repo/releases/latest"
+  fi
+  if curl -fsSL --max-time 30 "$files/SHA256SUMS" -o "$tmp/SHA256SUMS" 2>/dev/null; then
+    sum="$(awk -v n="$name" '!s && ($2 == n || $2 == "*" n) { s = tolower($1) } END { print s }' "$tmp/SHA256SUMS")"
+  fi
+  if ! is_sha256 "$sum" && curl -fsSL --max-time 30 "$api" -o "$tmp/release.json" 2>/dev/null; then
+    # One key per line, then the digest that follows this file's name (an asset lists its name first). Quotes inside
+    # the release notes are escaped in JSON, so they can't pass for a key.
+    sum="$(tr ',{}' '\n\n\n' < "$tmp/release.json" | awk -v n="$name" '
+      /^[ \t]*"name"[ \t]*:/ { on = (index($0, "\"" n "\"") > 0) }
+      on && !s && /^[ \t]*"digest"[ \t]*:[ \t]*"sha256:/ { s = $0; sub(/.*"sha256:/, "", s); sub(/".*/, "", s) }
+      END { print s }')"
+  fi
+  if is_sha256 "$sum"; then printf '%s\n' "$sum"; fi
+}
+
+# Stops the install unless the file matches its published checksum.
+verify_download() {
+  local file="$1" want got
+  want="$(published_sha256 "$2" "$3" "$4" "$5")"
+  if [ -z "$want" ]; then
+    [ "${JARVIS_ALLOW_UNVERIFIED:-}" = 1 ] || die "couldn't get the checksum for $4 from GitHub, so nothing was installed. Try again in a while (GitHub limits how often it answers), or set JARVIS_ALLOW_UNVERIFIED=1 to install without the check."
+    warn "no checksum found for $4; installing it unchecked (JARVIS_ALLOW_UNVERIFIED=1)."
+    return 0
+  fi
+  got="$(sha256_of "$file")"
+  [ -n "$got" ] || die "can't check the download: sha256sum, shasum and openssl are all missing." 69
+  [ "$got" = "$want" ] || die "the download doesn't match its published checksum, so nothing was installed. Try again; if it keeps happening, report it.
+  expected $want
+  got      $got"
+  say "-> checksum matches"
 }
 
 install_macos() {
@@ -163,6 +219,10 @@ main() {
   say "-> downloading $url"
   curl -fL --progress-bar "$url" -o "$tmp/$name" \
     || die "download failed: $url. Check your internet connection, or that the release exists." 1
+
+  if [ -n "${JARVIS_URL:-}" ]; then warn "JARVIS_URL is set, so the file isn't checked against a published checksum."
+  else verify_download "$tmp/$name" "$repo" "$version" "$name" "$tmp"
+  fi
 
   if [ "$os" = Darwin ]; then install_macos "$tmp/$name" "$tmp" "$open"
   else install_linux "$tmp/$name" "$open"
