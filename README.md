@@ -45,7 +45,7 @@ cd jarvis/showcase/tauri
 ./build.sh
 ```
 
-- Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+- Needs Rust, Node.js 24+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ## How it works
 
