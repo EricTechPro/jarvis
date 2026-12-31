@@ -968,6 +968,30 @@
       foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),
     };
   }
+  function durationSetting({ id, label, hint, aria, value, max }) {
+    const input = el('input', {
+      type: 'number', min: 1, max, step: 'any', value: value ?? '', placeholder: 'Auto', inputMode: 'decimal', autocomplete: 'off',
+      'aria-label': aria,
+      on: { keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } } },
+    });
+    const apply = () => {
+      if (!input.validity.valid) return input.reportValidity();
+      act(`${id}:${input.value.trim() || 'auto'}`);
+    };
+    return el('div', { className: 'setting' },
+      el('span', {}, label, el('small', { textContent: hint })),
+      el('div', { className: 'duration' },
+        el('div', { className: 'px field' }, input),
+        btn('Apply', apply, { kind: 'ghost mini', k: id, aria: `Apply ${label.toLowerCase()}` })));
+  }
+  function replySetting() {
+    const max = state.replySecsMax ?? 300;
+    return durationSetting({ id: 'replysecs', label: 'Reply bubble duration', hint: `1–${max} seconds · empty = automatic`, aria: 'Reply bubble duration in seconds', value: state.replySecs, max });
+  }
+  function panelSetting() {
+    const max = state.panelSecsMax ?? 300;
+    return durationSetting({ id: 'panelsecs', label: 'Results card duration', hint: `1–${max} seconds · empty = automatic (60 seconds)`, aria: 'Results card duration in seconds', value: state.panelSecs, max });
+  }
   // What I may do, and when I start.
   function generalPage() {
     return [
@@ -976,6 +1000,8 @@
         state.notch != null ? group('Where I appear', 'Beside your cursor, or from the top of the screen.', null,
           picks('Where I appear', [['off', 'Beside the cursor'], ['drop', 'Capsule'], ...(state.notchReal ? [['spread', 'Notch']] : [])], state.notch, (x) => act(`notch_${x}`), 'notch',
             { off: 'Everything beside your cursor, as usual.', spread: 'Everything in the notch, widening sideways.', drop: state.notchReal ? 'Everything in a capsule that drops from the notch.' : 'Everything in a capsule at the top of the screen.' })) : null,
+        replySetting(),
+        panelSetting(),
         state.gameMode != null ? toggle('Game mode', 'In a fullscreen game, I move to a panel at the edge of the screen.', state.gameMode, () => act('gamemode'), 'gamemode') : null,
         toggle('Allow file edits and commands', 'Change files and run commands', state.actions, () => act('actions'), 'actions'),
         state.actions ? toggle('Skip Allow prompts', 'Go ahead without asking first. Blocked steps stay blocked.', state.skipAllow, () => act('skipallow'), 'skipallow') : null,
@@ -1396,6 +1422,8 @@
       efforts: { default: '', computer: 'high', code: '', agents: '', draw: '', web: '', backup1: 'high', backup2: '' },
       voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' }, shortcuts: { talk: { value: 'control+option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] }, keys: [{ id: 'summon', words: 'Control+Option+S' }, { id: 'snap', words: 'Control+Option+A' }, { id: 'list', words: 'Control+Option+L' }] }, writeKeys: { value: 'option+command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] },
       sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
+      replySecs: q.has('replysecs') ? Number(q.get('replysecs')) : null, replySecsMax: 300,
+      panelSecs: q.has('panelsecs') ? Number(q.get('panelsecs')) : null, panelSecsMax: 300,
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
     };
@@ -1456,6 +1484,8 @@
       if (s.voice && ['autolisten', 'listenevery'].includes(id)) { const k = id === 'autolisten' ? 'autoListen' : 'listenEvery'; s.voice[k] = !s.voice[k]; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('speechlang:')) { s.voice.lang = id.slice(11); s.voice.langOnline = ['ar-SA', 'he-IL'].includes(s.voice.lang) ? true : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('listensecs:')) { s.voice.listenSecs = Number(id.slice(11)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('replysecs:')) { const raw = id.slice(10); s.replySecs = raw === 'auto' ? null : Number(raw); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('panelsecs:')) { const raw = id.slice(10); s.panelSecs = raw === 'auto' ? null : Number(raw); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       // Removing a row (a skill, connection, job, fact or commitment) comes back as new state, as from the sidecar.
       const gone = [[/^skill:forget:(.+)$/, 'skills', (x, v) => x.slug === v], [/^mcp:remove:(.+)$/, 'connections', (x, v) => x.name === v], [/^job:remove:(.+)$/, 'jobs', (x, v) => x.id === v],
         [/^forget:(.+)$/, 'facts', (x, v) => x.id === v], [/^(?:done|drop):(.+)$/, 'commitments', (x, v) => x.id === v]].find(([re]) => re.test(id));

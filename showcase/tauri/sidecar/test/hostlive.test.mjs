@@ -25,6 +25,20 @@ vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/host.js', import.met
 const host = window.__jarvisHost;
 const answers = () => calls.filter(([c, a]) => c === 'sidecar_send' && a.msg.type === 'answer');
 
+host({ kind: 'reply_secs', secs: 12.5 });
+assert.equal(window.Jarvis.replySecs, 12.5, 'the overlay receives the custom reply duration');
+host({ kind: 'reply_secs', secs: null });
+assert.equal(window.Jarvis.replySecs, null, 'automatic duration clears the custom value');
+host({ kind: 'reply_secs', secs: 'bad' });
+assert.equal(window.Jarvis.replySecs, null, 'a malformed duration falls back to automatic');
+
+host({ kind: 'panel_secs', secs: 12.5 });
+assert.equal(window.Jarvis.panelSecs, 12.5, 'the overlay receives the custom results-card duration');
+host({ kind: 'panel_secs', secs: null });
+assert.equal(window.Jarvis.panelSecs, null, 'automatic duration clears the custom results-card value');
+host({ kind: 'panel_secs', secs: 'bad' });
+assert.equal(window.Jarvis.panelSecs, null, 'a malformed results-card duration falls back to automatic');
+
 host({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
 assert.equal(bubbles.at(-1).opts.placeholder, 'Live · Connecting…');
 host({ kind: 'live', state: 'listening', hint: 'Live · Listening… tap ⌃+⌥ to hang up' });

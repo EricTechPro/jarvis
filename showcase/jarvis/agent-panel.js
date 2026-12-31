@@ -207,9 +207,16 @@
 
   const armClose = () => {
     clearTimeout(closeTimer);
-    // Read at leisure: it stays while the cursor is on it, and goes a while after the answer is done.
-    const tick = () => { if (hovered) { closeTimer = setTimeout(tick, 4000); return; } api.close(); };
-    closeTimer = setTimeout(tick, 60000);
+    const custom = Number(R.panelSecs);
+    const closeAt = performance.now() + (Number.isFinite(custom) && custom > 0 ? custom * 1000 : 60000);
+    // Read at leisure: the cursor pauses the countdown; leaving resumes whatever time was left.
+    const tick = () => {
+      const left = closeAt - performance.now();
+      if (hovered) { closeTimer = setTimeout(tick, 250); return; }
+      if (left > 0) { closeTimer = setTimeout(tick, left); return; }
+      api.close();
+    };
+    closeTimer = setTimeout(tick, Math.max(0, closeAt - performance.now()));
   };
 
   const api = {

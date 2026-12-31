@@ -2,6 +2,8 @@
   "voiceMode": "live",
   "liveModel": "gemini-3.8-live",
   "liveVoice": "Charon",
+  "replySecs": null,
+  "panelSecs": null,
   "allowActions": false,
   "secondBrain": { "root": "~/Notes" }
 }
