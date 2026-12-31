@@ -250,6 +250,8 @@ function truncated(args) {
   return { files, grows: !like && sizes.every((v) => /^\s*[+>%]/.test(v)) };
 }
 
+// Stands for things nobody can tell, maybe many: judged 'unsure', and a wildcard.
+const UNKNOWN = '$(unknown)/*';
 // PowerShell's parameters that take a value which isn't the thing acted on.
 const PS_VALUE = /^-(ea|erroraction|wa|warningaction|filter|fi|include|exclude|depth|credential)$/i, PS_TO = /^-(?!debug)(d|n)\w*(:|$)/i;
 /** What a Move-Item or Rename-Item moves: -Destination and -NewName say where to, whatever the order. */
@@ -290,7 +292,7 @@ export function massLoss(name, args, home, cwd, cmd, loop = null) {
 
 // ---------- PowerShell ----------
 
-const PS_DELETE = /^(?:.*[\\/])?(remove-item|ri|rm|rmdir|rd|del|erase)$/i, PS_LIST = /^(get-childitem|gci|ls|dir|get-item|gi)$/i;
+const PS_DELETE = /^(?:.*[\\/])?(remove-item|ri|rm|rmdir|rd|del|erase)$/i, PS_LIST = /^(get-childitem|gci|ls|dir|get-item|gi)$/i, PS_PICKS = /^(where-object|where|\?|sort-object|sort|select-object|select)$/i;
 export const isPsDelete = (name) => /^(remove-item|ri)$/i.test(name);
 /** A PowerShell script: 'block' or 'unsure' for a delete in it, 'ok' for none (or an ordinary one), and `inner`: the
  *  cmd commands it runs. */
@@ -299,9 +301,10 @@ export function psDeletes(script, home, cwd) {
   // Backticks are escapes; statements end at ; and newlines, and { } ( ) & only group.
   const src = script.replace(/`([\s\S])/g, '$1');
   // inside: in the { } of a stage that something is piped into (gci | % { … }), where $_ is each of those.
-  const stages = [], blocks = []; let words = [], cur = '', any = false, q = null, piped = false;
+  // head: in the ( ) of a foreach, whose list may be in parentheses, pipelines and sums of its own.
+  const stages = [], blocks = []; let heads = 0, parens = 0, words = [], cur = '', any = false, q = null, piped = false;
   const word = () => { if (any) words.push(cur); cur = ''; any = false; };
-  const stage = (pipe) => { word(); if (words.length) { stages.push({ words, piped, inside: blocks.includes(true) }); piped = pipe; } else if (!pipe) piped = false; words = []; };
+  const stage = (pipe) => { word(); if (words.length) { stages.push({ words, piped, inside: blocks.includes(true), head: parens ? heads : 0 }); piped = pipe; } else piped = pipe && stages.length > 0; words = []; };
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     if (q) { if (c === q) q = null; else cur += c; continue; }
@@ -310,16 +313,18 @@ export function psDeletes(script, home, cwd) {
     if (c === '|') { stage(true); continue; }
     if (c === '{') { const fed = piped; stage(false); blocks.push(fed); continue; }
     if (c === '}') { stage(false); piped = blocks.pop() ?? false; continue; }
-    if (/[;\n()&]/.test(c)) { stage(false); continue; }
+    if (c === '(' && /^[$@]$/.test(cur)) { cur = ''; any = false; } // $(…) and @(…)
+    if (c === '(' && !parens) { word(); const loops = words.length === 1 && /^foreach$/i.test(words[0]); stage(false); if (loops) { parens = 1; heads++; } continue; }
+    if (/[;\n()&]/.test(c)) { stage(false); if (parens) parens += c === '(' ? 1 : c === ')' ? -1 : 0; continue; }
     if (/[\s,]/.test(c)) { word(); continue; }
     cur += c; any = true;
   }
   stage(false);
   let source = null; // what a pipeline started with
-  const each = {}; // foreach ($f in …): what $f goes over
+  const each = {}; let over = null; // foreach ($f in …): what $f goes over, and the list being read: { head, name }
   // Things named or piped in, with $_ and a foreach's variable as what they stand for.
-  const meant = (targets, inside) => targets.flatMap((t) => { const v = /^\$(\w+)(\.(fullname|pspath|name))?$/i.exec(t)?.[1].toLowerCase(); return (v && (each[v] ?? (inside && /^(_|psitem)$/.test(v) ? source?.targets : null))) || [t]; });
-  for (const { words: [name = '', ...args], piped: fed, inside } of stages) {
+  const meant = (targets, inside) => targets.flatMap((t) => { const v = /^\$(\w+)(\.(fullname|pspath|name))?$/i.exec(t)?.[1].toLowerCase(); return (v && ((each[v]?.length === 0 ? [UNKNOWN] : each[v]) ?? (inside && /^(_|psitem)$/.test(v) ? source?.targets : null))) || [t]; });
+  for (const { words: [name = '', ...args], piped: fed, inside, head } of stages) {
     const flags = args.filter((a) => /^-[a-z]/i.test(a)), rest = [];
     for (let i = 0; i < args.length; i++) {
       if (PS_VALUE.test(args[i])) { i++; continue; }
@@ -342,8 +347,15 @@ export function psDeletes(script, home, cwd) {
       if (moves ? takesMuch(what, home, cwd, false, loop) : fed || inside || several(what, loop)) found.push('unsure');
       continue;
     }
-    if (/^\$\w+$/.test(name) && /^in$/i.test(args[0] ?? '')) { const listed = PS_LIST.test(args[1] ?? ''), of = rest.slice(listed ? 2 : 1); each[name.slice(1).toLowerCase()] = of.length ? of : ['.']; continue; }
+    if (/^\$\w+$/.test(name) && /^in$/i.test(args[0] ?? '')) { const v = name.slice(1).toLowerCase(), listed = PS_LIST.test(args[1] ?? ''), of = rest.slice(listed ? 2 : 1); each[v] = of.length ? of : listed ? ['.'] : []; over = { head, v }; continue; }
     if (massLoss(verb, args, home, cwd)) { found.push('unsure'); continue; }
+    // The rest of a foreach's list: more listings add to it, sorting and picking don't change where it's from, and
+    // what anything else gives can't be told.
+    if (head && over?.head === head) {
+      if (!fed && PS_LIST.test(name)) { source = { deep, targets: rest.length ? rest : ['.'] }; each[over.v].push(...source.targets); }
+      else if (!inside && !/^\W+$|^\./.test(name) && !(fed && PS_PICKS.test(name))) each[over.v].push(UNKNOWN);
+      continue;
+    }
     if (PS_LIST.test(name)) source = { deep, targets: rest.length ? rest : ['.'] };
     else if (!fed && !inside) source = null;
   }

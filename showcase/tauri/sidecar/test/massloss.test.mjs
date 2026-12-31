@@ -24,5 +24,21 @@ table(HOME, ALWAYS, [
 ]);
 table(HOME, ASK, ['ls ~/projects/app | xargs -0I{} mv {} ~/Documents', 'ls ~/projects/app | xargs --max-args 1 mv -t ~/Documents', 'ls | xargs --max-args 1 touch', 'ls | xargs -0rI{} cp {} ~/backup']);
 table(HOME, SAFE, ['ls | xargs --max-args 1 --max-procs 4 cat', 'ls | xargs -0I{} cat {}', 'ls | xargs --delimiter X wc -l']);
+// PowerShell's foreach over a list in parentheses.
+table(WH, ALWAYS, [
+  'powershell -c "foreach ($f in (gci ~\\Documents)) { Move-Item $f D:\\old }"', 'powershell -c "foreach($f in (gci ~\\Documents -File)) { Move-Item $f.FullName D:\\old }"', 'powershell -c "foreach ($f in @(gci ~\\Documents)) { Move-Item $f D:\\old }"',
+  'powershell -c "foreach ($f in $(gci ~\\Documents)) { Move-Item $f D:\\old }"', 'powershell -c "foreach ($f in (gci ~\\Documents | sort Name)) { Move-Item $f D:\\old }"', 'powershell -c "foreach ($f in (gci ~\\Documents).FullName) { Move-Item $f D:\\old }"',
+  'powershell -c "foreach ($f in (gci C:\\x\\in) + (gci ~\\Documents)) { Move-Item $f D:\\old }"', 'powershell -c "cd C:\\x; foreach ($f in (gci ~\\Documents)) { Move-Item $f D:\\old }"',
+  // What it goes over can't be told.
+  'powershell -c "cd C:\\x\\in; foreach ($f in (Get-Content list.txt)) { Move-Item $f D:\\old }"', 'powershell -c "foreach ($f in (Get-Content list.txt)) { Move-Item $f D:\\old }"', 'powershell -c "foreach ($f in (gci $dir)) { Move-Item $f D:\\old }"',
+  'powershell -c "foreach ($f in $list) { Move-Item $f D:\\old }"', 'powershell -c "(gci ~\\Documents) | Move-Item -Destination D:\\old"', 'powershell -c "(Get-Content list.txt) | Move-Item -Destination D:\\old"',
+]);
+table(WH, ASK, [
+  'powershell -c "foreach ($f in (gci C:\\x\\in)) { Move-Item $f ~\\Documents }"', 'powershell -c "foreach ($f in (gci C:\\x\\in | ? { $_.Length } | sort Name)) { Move-Item $f D:\\old }"', 'powershell -c "foreach ($f in @(gci C:\\x\\in)) { Move-Item $f.FullName D:\\old }"',
+  'powershell -c "cd ~\\Documents; foreach ($f in (gci C:\\x\\in)) { Move-Item $f D:\\old }"', 'powershell -c "(gci C:\\x\\in) | Move-Item -Destination D:\\old"', 'powershell -c "foreach ($f in \'a.txt\',\'b.txt\') { Move-Item $f D:\\old }"',
+  'powershell -c "foreach ($f in (gci C:\\x\\in)) { Write-Host $f }"',
+]);
+table(WH, ALWAYS, ['powershell -c "foreach ($f in (robocopy C:\\a C:\\b /mir)) { echo $f }"']);
+table(WH, BLOCK, ['powershell -c "foreach ($f in (gci ~ | ri -r)) { echo $f }"']);
 assert.equal(bad.length, 0, `\n${bad.length} wrong\n${bad.join('\n')}`);
 console.log('losing many files tests: passed');
