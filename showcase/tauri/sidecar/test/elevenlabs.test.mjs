@@ -226,6 +226,7 @@ globalThis.fetch = (u, o) => (String(u).startsWith('${ELEVEN_API}/') ? real(Stri
     send({ type: 'menu', id: 'elevenmodel:eleven_multilingual_v2' });
     s = await state((x) => x.elevenModel === 'eleven_multilingual_v2', 'the model');
     assert.equal(s.elevenVoice, 'v2');
+    await until(() => saved().elevenVoices?.jarvis === 'v2', 'the voice in the settings file'); // written a moment after the panel hears
     assert.deepEqual(saved().elevenVoices, { jarvis: 'v2' });
 
     // Setup's reply step shows the same.
