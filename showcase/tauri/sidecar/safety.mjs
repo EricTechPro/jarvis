@@ -956,26 +956,33 @@ const given = (v) => v !== null && v !== undefined && v !== false && v !== '' &&
 // its value is a verb known to be harmless (and one of the everyday things, maybe). A state or status asks when it puts
 // the thing away. Any other setting is only what someone wrote, named or picked: a task called "Buy", a category "post".
 const MCP_DOES = /^do$|(?:^|_)(?:operation|action|method|op|mode|command|verb)s?(?:_(?:name|type|kind))?$/;
-const MCP_HARMLESS = /^(?:create|add|insert|append|prepend|save|update|edit|set|get|read|view|show|list|search|find|query|fetch|open)(?:_(?:issue|sub_?issue|task|subtask|todo|card|checklist|note|page|block|document|doc|label|tag|draft)s?)?$/;
-const MCP_STATE = /(?:^|_)(?:state|status)(?:_(?:name|type))?$/, MCP_PUT_AWAY = /(?:^|_)(?:deleted?|archived?|trash(?:ed)?)(?:_|$)/;
+const MCP_HARMLESS = /^(?:create|add|insert|append|prepend|save|update|edit|set|get|read|view|show|list|search|find|query|fetch|open|complete)(?:_(?:issue|sub_?issue|task|subtask|todo|card|checklist|note|page|block|document|doc|label|tag|draft|content|text)s?)?$/;
+const MCP_STATE = /(?:^|_)(?:states?|status(?:es)?)(?:_(?:name|type))?$/, MCP_PUT_AWAY = /(?:^|_)(?:deleted?|removed?|archived?|trash(?:ed)?)(?:_|$)/;
+// A type, a kind, a tool… can say what to do too, or just what something is ("bug"): it asks when it starts with a
+// risky verb. So does the mode of a tool that only looks things up. "post" is mostly a thing, except as a request.
+const MCP_SAYS = /(?:^|_)(?:(?:type|kind|event|request)s?|(?:cmd|func(?:tion)?|tool)s?(?:_name)?)$/, MCP_ASKED_FOR = /(?:^|_)(?:requests?(?:_(?:type|kind))?|(?:cmd|func(?:tion)?|tool)s?(?:_name)?)$/;
+const MCP_LOOKS = /^(?:[a-z]+_)?(?:get|list|search|find)_/, MCP_MODE = /(?:^|_)modes?$/;
+const MCP_STARTS_RISKY = /^(?:(?:bulk|batch|mass|multi|hard|soft|force|permanent(?:ly)?)_)?(?:delet(?:e[ds]?|ing|ion)|remov(?:e[ds]?|ing|al)|archiv(?:e[ds]?|ing)|trash(?:ed)?|move_to_trash|send|destroy|erase|wipe|drop(?!_down)|purge|truncate|pay|purchase|buy|charge|transfer|withdraw|refund|(?:un)?publish|tweet|reply|forward|invite|(?:un)?share|cancel|revoke|unsubscribe|deploy|kill|terminate)(?:_|$)/;
+const saysRisky = (key, w) => MCP_STARTS_RISKY.test(w) || (MCP_ASKED_FOR.test(key) && /^post(?:_|$)/.test(w));
 // A word as it reads: one form of each letter, nothing invisible in it, and _ for any punctuation.
 const plainWord = (s) => snake(String(s).normalize('NFKC').replace(/[\p{Cf}\p{Cc}\p{Mn}\u115f\u1160\u3164]/gu, '')).replace(/^_+|_+$/g, '');
-function asksByArgs(v, depth = 0, key = '') {
+function asksByArgs(v, looks = false, depth = 0, key = '') {
+  const does = MCP_DOES.test(key) && !(looks && MCP_MODE.test(key)), says = !does && (MCP_SAYS.test(key) || MCP_MODE.test(key));
   if (v === null || typeof v !== 'object') {
     if (typeof v === 'string' && /@\w/.test(v)) return true; // an email address, or someone mentioned
-    if (typeof v === 'string' && /^\s*[[{]/.test(v)) { try { return asksByArgs(JSON.parse(v), depth + 1, key); } catch {} } // arguments packed into a string
-    return given(v) && ((MCP_DOES.test(key) && !MCP_HARMLESS.test(plainWord(v))) || (MCP_STATE.test(key) && MCP_PUT_AWAY.test(plainWord(v))));
+    if (typeof v === 'string' && /^\s*[[{]/.test(v)) { try { return asksByArgs(JSON.parse(v), looks, depth + 1, key); } catch {} } // arguments packed into a string
+    return given(v) && ((does && !MCP_HARMLESS.test(plainWord(v))) || (says && saysRisky(key, plainWord(v))) || (MCP_STATE.test(key) && MCP_PUT_AWAY.test(plainWord(v))));
   }
   if (depth > 8) return true; // too deep to tell
   // { action: { type: 'delete' } } and { status: { name: 'Archived' } } say it one step further in.
-  const at = (k) => (Array.isArray(v) || (/^(?:name|type|kind|value)$/.test(k) && (MCP_DOES.test(key) || MCP_STATE.test(key))) ? key : k);
-  return Object.entries(v).some(([k, x]) => { const w = plainWord(k); return (!Array.isArray(v) && MCP_ASK_ARG.test(w) && given(x)) || asksByArgs(x, depth + 1, at(w)); });
+  const at = (k) => (Array.isArray(v) || (/^(?:name|type|kind|value)$/.test(k) && (does || says || MCP_STATE.test(key))) ? key : k);
+  return Object.entries(v).some(([k, x]) => { const w = plainWord(k); return (!Array.isArray(v) && MCP_ASK_ARG.test(w) && given(x)) || asksByArgs(x, looks, depth + 1, at(w)); });
 }
 
 /** "Always allow" on one connection (off unless they turned it on in the panel): whether this call, for which
  *  checkMcpCall gave verdict v, goes ahead without asking. Only a routine one does (MCP_ROUTINE), when nothing in its
  *  args makes it more than that: never a blocked call, or one that's always asked. */
-export const connectionAllows = ({ name, args } = {}, v, on) => on === true && v?.level === ASK && v.always === false && MCP_ROUTINE.test(snake(name)) && !asksByArgs(args);
+export const connectionAllows = ({ name, args } = {}, v, on) => on === true && v?.level === ASK && v.always === false && MCP_ROUTINE.test(snake(name)) && !asksByArgs(args, MCP_LOOKS.test(snake(name)));
 
 // Who or what a call acts on, then what it says: these come first in the question, so they can't be pushed out of sight.
 const MCP_WHO = /^(?:to|cc|bcc|from|recipients?|attendees?|guests?|invitees?|members?|assignees?|channels?|chats?|rooms?|spaces?|threads?|users?|usernames?|emails?|phones?|address(?:es)?|accounts?|customers?|repo|repository|owner|url|path|file|database|table)(?:_(?:ids?|names?|emails?|address(?:es)?|numbers?|list))?$/;
