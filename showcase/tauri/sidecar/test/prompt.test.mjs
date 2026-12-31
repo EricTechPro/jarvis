@@ -113,7 +113,9 @@ assert.match(tools, /when \$\{userName\} says "remember how to do this"/, 'save_
 const mcpSrc = readFileSync(fileURLToPath(new URL('../mcp.mjs', import.meta.url)), 'utf8');
 assert.match(mcpSrc, /search the web for "<service> MCP server", prefer the service's own remote https address[^`]*Never ask for a key in your reply/, 'add_connection says how to connect something');
 assert.ok(!/^Connections: /m.test(side), 'no second copy of it in the prompt');
-assert.match(side, /- Connections \(connection_tools shows a server's tools, use_connection calls one\)/, 'the live state lists the connections');
+assert.match(side, /- Connected apps: their tools are already in your tool list as mcp_<app>_<tool>/, 'the live state lists the connections');
+assert.match(side, /id\.slice\('mcp:secret:'\.length\)/, 'client-secret action parses the connection name');
+assert.match(side, /id\.slice\('mcp:clientid:'\.length\)/, 'client-id action parses the connection name');
 assert.match(side, /A skill is installed with install_skill, never add_connection\./, 'a skill is not a connection');
 assert.match(tools, /Given only a name \("the frontend-design skill"\), search the web for it/, 'install_skill says how to find one by name');
 // A how-to in an app on screen is drawn, never listed, in both reply styles (it used to be both "steps" and "drawn").
