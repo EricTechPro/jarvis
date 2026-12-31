@@ -13,6 +13,12 @@
 
   const R = (window.Jarvis = { types: [], TAU, clamp, lerp, damp, rand, angDamp });
   R.register = (def) => R.types.push(def);
+  // How everything is drawn: 'pixel' (LED dots) or 'clean' (smooth vector), in the same colours.
+  R.uiStyle = 'pixel';
+  R.setStyle = (s) => {
+    R.uiStyle = s === 'clean' ? 'clean' : 'pixel';
+    if (globalThis.document?.documentElement) document.documentElement.dataset.ui = R.uiStyle;
+  };
   R.unit = (env) => env.unit ?? Math.min(env.w, env.h);
   // Screen edges covered by the menu bar / Dock / taskbar, in CSS px. The desktop host keeps it current.
   R.safe = { top: 0, right: 0, bottom: 0, left: 0 };

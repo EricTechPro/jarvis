@@ -2337,6 +2337,7 @@ function panelState() {
     connections: mcp.status(),
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description, readonly: !!k.readonly })), learnSkills: config.learnSkills !== false,
     commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
+    style: config.uiStyle ?? 'pixel',
     look: config.look ?? DEFAULT_LOOK, looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
     voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
@@ -2599,6 +2600,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('local:remove:')) removeServer(id.slice(13));
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
+  else if (/^style:(pixel|clean)$/.test(id)) { config.uiStyle = id.slice(6); saveConfig(); ui({ kind: 'style', style: config.uiStyle }); menu(); }
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
@@ -2876,6 +2878,7 @@ function obState() {
     voiceModel: NEEDS_MODEL ? { status: voiceModel.status, done: voiceModel.done, total: voiceModel.total, error: voiceModel.error, size: sizeLabel() } : null,
     filesAsked: config.filesAsked,
     look: config.look ?? DEFAULT_LOOK,
+    style: config.uiStyle ?? 'pixel',
     size: sizeNow(),
     replies: VOICE_ON() ? 'voice' : 'text', // voice only when it can really speak: a service picked without its key yet shows as text
     tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
@@ -2997,6 +3000,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     ui({ kind: 'sound', on: config.sound });
     notchUi();
     ui({ kind: 'size', size: sizeNow() });
+    ui({ kind: 'style', style: config.uiStyle ?? 'pixel' });
     ui({ kind: 'look', look: config.look ?? DEFAULT_LOOK });
     if (config.onboarded) ui({ kind: 'greet' });
     agents.sync();

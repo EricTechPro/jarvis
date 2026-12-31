@@ -532,6 +532,7 @@
     if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
     if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }
     if (m.kind === 'size') { for (const t of Jarvis.tiles ?? []) t.creature.setForm?.(m.size); return; }
+    if (m.kind === 'style') { Jarvis.setStyle(m.style); return; }
     if (m.kind === 'look') {
       for (const t of Jarvis.tiles ?? []) t.creature.setLook?.(m.look);
       field.setAttribute('aria-label', `Message for ${NAMES[m.look] ?? NAMES.jarvis}`);

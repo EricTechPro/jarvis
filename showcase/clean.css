@@ -1,0 +1,22 @@
+/* The Clean style: the same colours, smooth and glossy instead of LED pixels. Only applies under data-ui="clean";
+   the Pixel style is the stylesheets as they are. */
+html[data-ui="clean"] {
+  --display: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Jarvis Arabic", sans-serif;
+}
+html[data-ui="clean"] .frame { background: linear-gradient(180deg, rgba(120, 255, 226, 0.07), transparent 38%), var(--bg); border-radius: 16px; }
+/* Rounded frames in place of the stepped ones. */
+html[data-ui="clean"] .px { --notch: inset(0 round 12px); border-radius: 12px; }
+html[data-ui="clean"] .px::before {
+  clip-path: inset(0 round 11px); border-radius: 11px;
+  background-image: linear-gradient(180deg, rgba(230, 255, 250, 0.09), rgba(230, 255, 250, 0.015) 48%, transparent);
+}
+html[data-ui="clean"] .btn, html[data-ui="clean"] .navi, html[data-ui="clean"] .looktile .name {
+  font-stretch: normal; letter-spacing: 0; text-transform: none;
+}
+html[data-ui="clean"] .navi .dot { border-radius: 50%; }
+/* Pages fade in smoothly instead of dissolving in dots. */
+html[data-ui="clean"] .pane.enter > *, html[data-ui="clean"] .pane.enter .list > li {
+  animation: clean-in 200ms ease-out both; animation-delay: calc(var(--i, 0) * 20ms);
+}
+@keyframes clean-in { from { opacity: 0; } to { opacity: 1; } }

@@ -283,6 +283,431 @@
     return s.x;
   };
 
+  // Canvas portraits use a 200-unit square. Only fixed geometry belongs in the path cache.
+  const mint = '#78ffe2', teal = '#28c4b8', ice = '#e6fffa', dark = '#061618', deep = '#0e5c60';
+  const ink = '#020b12', wave = '#103d40', strand = '#217477', skin = '#b4f9e3', shade = '#63cabb';
+  const pearl = '#f6fffc', steel = '#408b91', slate = '#153741', ocean = '#0a2231', glass = '#97e9df';
+  const paths = new Map(), tau = Math.PI * 2;
+  function shape(d) {
+    if (!paths.has(d)) paths.set(d, new Path2D(d));
+    return paths.get(d);
+  }
+  function paint(c) {
+    const stops = (g, colors) => {
+      colors.forEach((col, i) => g.addColorStop(i / (colors.length - 1), col));
+      return g;
+    };
+    const linear = (x, y, u, v, ...colors) => stops(c.createLinearGradient(x, y, u, v), colors);
+    const radial = (x, y, r, ...colors) => stops(c.createRadialGradient(x, y, 0, x, y, r), colors);
+    const draw = (d, fill, edge, width = 1.6) => {
+      const p = shape(d);
+      if (fill) { c.fillStyle = fill; c.fill(p); }
+      if (edge) { c.strokeStyle = edge; c.lineWidth = width; c.stroke(p); }
+    };
+    const line = (d, col, w) => draw(d, null, col, w);
+    const oval = (x, y, w, h, col, rot = 0) => {
+      c.beginPath(); c.ellipse(x, y, w, h, rot, 0, tau); c.fillStyle = col; c.fill();
+    };
+    const dot = (x, y, r, col) => oval(x, y, r, r, col);
+    const glow = (x, y, r, col, strength = 1) => {
+      c.save(); c.globalCompositeOperation = 'lighter'; c.globalAlpha *= strength;
+      dot(x, y, r, radial(x, y, r, col, col + '55', col + '00')); c.restore();
+    };
+    const star = (x, y, r) => {
+      c.save(); c.translate(x, y); c.scale(r, r);
+      draw('M0 -1 Q.08 -.08 .78 0 Q.08 .06 0 1 Q-.1 .06 -.78 0 Q-.1 -.08 0 -1Z', pearl); c.restore();
+    };
+    return { c, draw, line, dot, oval, glow, star, linear, radial };
+  }
+
+  function jelly(p, a) {
+    const { c, draw, line, oval, dot, glow, star, radial, linear } = p;
+    const { t, lx, ly, open, talk, smile, concern, wink, listen, think, pen, fine, edge, dizzy } = a;
+    const skinPath = 'M-93 17C-87 -45 -57 -88 0 -88C57 -88 87 -45 93 17C101 75 61 85 0 85C-61 85 -101 75 -93 17Z';
+    c.scale(1 - .018 * a.sway, 1 + .024 * a.sway);
+    draw(skinPath, radial(-23, -30, 118, mint, teal, deep, ocean), ink, edge + 3);
+    c.save(); c.clip(shape(skinPath));
+    oval(0, 46, 97, 54, radial(0, 66, 85, ice, mint, teal + '00'));
+    oval(-11, -20, 87, 93, radial(-21, -30, 92, ice + 'ca', mint + '61', mint + '00'));
+    draw('M-92 9Q-85 -78 -13 -87Q-73 -59 -83 19Q-91 59 -54 74Q-103 62 -92 9', glass + '96');
+    draw('M-68 68C-32 80 79 81 89 17Q85 70 51 74Q-21 93 -68 68', mint);
+    glow(0, 52, 43 + 10 * talk, mint, .4 + talk * .5);
+    if (!pen) {
+      const n = fine ? 21 : 8;
+      for (let i = 0; i < n; i++) {
+        const phase = t * (think ? 1.8 : .65) + i * 2.4, side = i % 2 ? -1 : 1;
+        const x = side * (56 + i % 6 * 5 + 5 * Math.sin(phase)), y = 70 - ((i * 79 + t * (7 + i % 5)) % 128);
+        dot(x, y, 1 + i % 3, ice + 'a0');
+      }
+      line('M-76 44Q-59 82 37 72M84 -3Q92 33 69 54', ice + 'ac', 1.9);
+    }
+    c.restore();
+    line(skinPath, linear(0, -87, 0, 86, ice, teal, mint), edge);
+    draw('M-76 -25Q-57 -82 -6 -79C7 -78 2 -68 -15 -66Q-52 -59 -64 -31Q-72 -16 -76 -25', pearl + 'd0');
+    oval(56, -55, 5, 13, ice + 'bc', -.7); dot(-78, -10, 4, ice);
+    if (fine) star(-46, -63, 9 + 4 * Math.sin(t * 2));
+    c.translate(lx * 11, ly * 9);
+    for (const side of [-1, 1]) {
+      c.save(); c.translate(32 * side, 0);
+      if (!pen) { oval(side * 11, 21, 15, 6, mint + 'a0'); glow(side * 12, 20, 18, mint, .3); }
+      const lid = open * (side === 1 ? 1 - wink : 1);
+      if (dizzy) line('M-9 -10L9 10M-9 10L9 -10', dark, 6);
+      else if (lid < .2 || (smile > .8 && !talk)) line('M-10 2Q0 -10 10 2', dark, 6);
+      else {
+        c.scale(1, lid * (listen ? 1.16 : 1));
+        oval(0, 0, 13, 18, ink); oval(1, 9, 9, 6, deep); oval(-4, -6, 4.8, 6, pearl); dot(5, 7, 2.5, mint);
+      }
+      c.restore();
+    }
+    c.translate(0, 29);
+    if (talk > .08) { oval(0, 0, 13, 5 + 12 * talk, dark); oval(0, 2 + 7 * talk, 8, 3 + talk, teal); }
+    else line(concern ? 'M-11 4Q0 -8 11 4' : smile > .3 ? 'M-15 -4Q0 13 15 -4' : 'M-10 0Q0 8 10 0', dark, 5.5);
+  }
+
+  // The fixed rail, pivot and camera turn about different centres.
+  function surveyor(p, a) {
+    const { c, draw, line, dot, oval, glow, linear, radial } = p;
+    const { t, lx, ly, talk, listen, think, fine, pen, edge, tilt, sway, open } = a;
+    const enamel = linear(-35, -47, 23, 63, pearl, ice, glass, steel, slate);
+    const metal = linear(-35, -55, 39, 21, slate, steel, ocean, steel, ink);
+    if (!pen) {
+      line('M-67 16C-102 -18 -85 -67 -45 -73Q-22 -76 -19 -85M36 -78C89 -77 65 -44 84 -12', ink, 12);
+      line('M-67 16C-102 -18 -85 -67 -45 -73Q-22 -76 -19 -85M36 -78C89 -77 65 -44 84 -12', steel, 4);
+      line('M-75 -2Q-89 -66 -29 -69M-72 -10Q-81 -56 -32 -64', mint, 1.7);
+      draw('M-38 -89L-22 -99H27L41 -84L32 -68L-25 -69Z', metal, dark, 4);
+      draw('M-54 -81L-37 -93L21 -94L43 -83L23 -72L-38 -72Z', enamel, ice, 2);
+      draw('M-25 -73L23 -76L37 -52L7 -23L-32 -45Z', ink, steel, 3);
+      for (let i = 0; i < 4; i++) { c.save(); c.translate(0, i * 6); line('M-15 -69L23 -72', i === 1 ? mint : steel, 3); c.restore(); }
+    }
+    c.translate(pen ? 0 : lx * 8, pen ? -10 : 10 + ly * 5 + sway * 3);
+    c.rotate(pen ? -.18 : -.21 + .12 * lx + tilt + (think ? -.15 : 0));
+    if (pen) c.scale(1.1, 1.1);
+    draw('M-85 -2Q-83 -38 -57 -51L25 -58L73 -33L83 8L54 41L8 56L-67 35Z', metal, ink, edge + 4);
+    for (const s of [-1, 1]) {
+      c.save(); c.scale(s, 1);
+      c.translate((listen ? 5 : 0) + talk * 4, s * 3);
+      draw('M52 -31L72 -27L81 -15V22L61 40L48 15Z', ink, steel, edge);
+      draw('M69 -27L81 -19L88 7L72 31L62 33L75 4Z', enamel, mint, 2);
+      if (fine) for (let i = 0; i < 5; i++) { c.save(); c.translate(0, i * 6); line('M59 -14H68', i < 1 + 4 * talk ? mint : steel, 2.6); c.restore(); }
+      c.restore();
+    }
+    draw('M-68 -10Q-75 -41 -37 -56Q11 -72 49 -45L67 -21L56 -3Q36 -38 3 -31L-39 -17Z', enamel, ice, edge);
+    draw('M-68 -10Q-34 -25 0 -32Q37 -43 56 -3L47 9L-57 19Z', slate);
+    draw('M-65 5Q-37 23 12 20L62 4Q65 46 25 70L-1 78L-38 61Z', linear(-27, 23, 21, 72, ice, glass, steel), mint, edge);
+    draw('M-34 42Q-2 56 47 33L23 56L4 65L-18 55Z', metal, ink, 2);
+    line('M-14 54L4 61L22 54', mint, 3 + talk * 4);
+    if (fine) {
+      line('M-48 -39Q-24 -56 19 -51M30 -51L44 -32M-44 -48L-37 -26M-44 44L-37 32M43 47L53 28', steel, 1.8);
+      line('M-33 -50Q-12 -59 13 -54M-59 20Q-52 39 -35 48', pearl, 3);
+      dot(-51, -30, 3.5, ocean); dot(49, -21, 3.4, ocean);
+    }
+    c.translate(-9 + lx * 8, 4 + ly * 6);
+    dot(0, 0, 48, ink); dot(0, 0, 45, linear(0, -44, 6, 42, ice, slate, ink, glass)); dot(0, 0, 40, ink);
+    if (!pen) {
+      c.save(); c.rotate(t * (think ? 1.8 : .32));
+      const n = fine ? 36 : 16;
+      for (let i = 0; i < n; i++) {
+        c.rotate(tau / n); line('M0 -34V-38', i % 4 ? steel : mint, fine ? 2.6 : 4);
+      }
+      c.restore();
+    }
+    const r = (pen ? 32 : 24) + 4 * talk + (listen ? 4 : 0);
+    c.scale(1, Math.max(.1, open));
+    glow(0, 0, 57, teal, .35 + talk * .3);
+    dot(0, 0, r, radial(-3, -4, r + 2, pearl, mint, teal, deep, mint));
+    dot(0, 0, r * .62, ink); dot(lx * 4, ly * 4, r * .44, mint); dot(lx * 4, ly * 4, r * .28, pearl);
+    glow(0, 0, r * 1.5, mint, .64); oval(-10, -15, 8, 3.5, pearl, -.4);
+    c.save(); c.globalCompositeOperation = 'lighter'; oval(0, 0, 56, 1.2, mint + '75'); c.restore();
+  }
+
+  function sentinel(p, a) {
+    const { c, draw, line, glow, dot, linear } = p;
+    const { t, talk, lx, ly, tilt, edge, pen, fine, listen, think, open } = a;
+    const alloy = linear(-58, -21, 52, 31, ice, steel, ocean, glass, slate, ink);
+    const crown = linear(12, -92, -9, 6, steel, ice, steel, slate, glass);
+    const facet = linear(19, -41, 58, 48, pearl, steel, slate, ink, steel);
+    c.rotate(tilt * .7);
+    if (!pen) {
+      draw('M-73 65L-49 48L49 48L73 65L43 84L0 98L-43 84Z', alloy, ink, 4);
+      draw('M-51 52L0 80L51 52L37 80L0 92L-37 80Z', ink, steel, 2);
+      line('M-39 72L0 88L39 72', teal, 3);
+    }
+    c.translate(lx * 5, ly * 4 + (pen ? 6 : -6));
+    draw('M0 -87L44 -73L69 -43L64 21L37 60L17 78H-17L-37 60L-64 21L-69 -43L-44 -73Z', alloy, dark, edge + 5);
+    draw('M0 -45L62 -39L48 33L15 69H-15L-48 33L-62 -39Z', ink);
+    for (const s of [-1, 1]) {
+      c.save(); c.scale(s, 1);
+      c.save(); c.rotate((listen ? .08 : 0) + .018 * a.sway);
+      draw('M49 -39L82 -76L77 -6L66 26L55 34Z', facet, glass, edge);
+      draw('M61 -29L79 -60L69 -17L61 -3Z', ink);
+      line('M67 -26L75 -48', mint, 3); c.restore();
+      draw('M4 -15L11 -69L31 -85L57 -63L62 -37L37 -28Z', facet, dark, 2.6);
+      draw('M15 -37L31 -80L47 -65L28 -62Z', crown);
+      draw('M5 -10L22 -37L57 -52L48 -33L17 -12Z', alloy, ice, 1.8);
+      draw('M60 -21L54 3L32 20L21 47L33 54L56 29L65 -5Z', facet, glass, 2.6);
+      draw('M28 38L39 17L56 7L49 21Z', ink);
+      line('M37 29L49 15', teal, 2.7);
+      if (fine) {
+        line('M53 -56L36 -48L29 -40M60 -10L55 9M57 25L43 41M68 -7L72 -19', ice, 1.5);
+        dot(54, 14, 2.2, ice); dot(64, -33, 2.5, deep);
+        for (let i = 0; i < 5; i++) { c.save(); c.translate(35 - 3 * i, 44 + 5 * i); line('M0 0L8 -6', steel, 2.3); c.restore(); }
+      }
+      c.save(); c.translate(0, -9); c.scale(1, Math.max(.23, open) * (pen ? 1.5 : 1));
+      glow(30, -1, 30, mint, .38 + talk * .38);
+      draw('M10 3L50 -12L42 1L23 7Z', pearl, mint, 3.4);
+      line('M13 3L58 -14', mint, 1.6); glow(28 + lx * s * 9, 1, 15, ice, .7); c.restore();
+      c.restore();
+    }
+    draw('M0 -91L26 -80L13 -38L0 -14L-13 -38L-26 -80Z', crown, dark, 2.5);
+    draw('M0 -87L18 -76L5 -57L0 -24L-4 -55Z', alloy);
+    draw('M0 -68L6 -57L0 -38L-6 -57Z', ink); glow(0, -54, 14, teal, .5);
+    dot(0, -54, 3 + (think ? 1.5 * Math.sin(t * 6) : 0), mint);
+    draw('M0 -19L17 12L23 36L0 23L-23 36L-17 12Z', alloy, ink, 2);
+    draw('M0 -14L8 14L0 20Z', glass);
+    c.translate(0, talk * 6);
+    draw('M-25 32L0 25L25 32L19 66L0 81L-19 66Z', facet, steel, edge);
+    draw('M-22 35L0 28L22 35L14 54L0 64L-14 54Z', ink);
+    for (let i = -2; i <= 2; i++) {
+      const h = 15 - 3 * Math.abs(i) + talk * (4 + 5 * Math.cos(12 * t + i));
+      c.fillStyle = talk || !i ? mint : steel; c.fillRect(i * 6 - 1.7, 39 - talk * 3, 3.4, h);
+    }
+    line('M-14 61L0 72L14 61', ice, 2);
+  }
+
+  function eyes(p, a, who) {
+    const { c, draw, line, dot, oval, star, linear } = p;
+    const { lx, ly, open, wink, listen, think, concern, fine, pen, smile, dizzy } = a;
+    const anime = who === 'anime', beard = who === 'adrian', rita = who === 'rita';
+    const soft = who === 'sarah';
+    const eye = anime ? 'M-15 0Q-13 -17 1 -17Q18 -18 17 -3Q16 16 1 16Q-13 16 -15 0Z'
+      : soft ? 'M-14 2Q-6 -13 8 -7Q15 -4 15 0Q9 10 -4 7Z'
+      : beard ? 'M-14 2Q-3 -10 15 -3Q6 8 -14 2Z' : 'M-14 3Q-6 -11 14 -4Q9 8 -5 6Z';
+    for (const side of [-1, 1]) {
+      c.save(); c.translate(side * (anime ? 27 : 23), 0); c.scale(side, 1);
+      const lid = open * (side === 1 ? 1 - wink : 1);
+      const lift = (think && side > 0 ? 7 : listen || a.raised ? 4 : 0) + (anime ? 8 : soft ? 3 : 0);
+      if (!pen) {
+        c.save(); c.translate(0, -lift); c.rotate(concern || a.stern ? -.22 : rita ? -.07 : 0);
+        draw(beard ? 'M-15 -10L-14 -17L5 -19L19 -13L5 -14Z' : 'M-14 -12Q5 -27 19 -13Q6 -20 -12 -10Z', ink); c.restore();
+      }
+      if (dizzy) line('M-8 -7L8 7M-8 7L8 -7', dark, 4);
+      else if (lid < .25 || smile > .88 && !a.talk) line('M-13 2Q0 -10 14 0', ink, 4.4);
+      else if (pen) { oval(lx * side * 4, 0, 9, (anime ? 15 : 10) * lid, ink); dot(-2, -3, 3, ice); }
+      else {
+        c.save(); c.scale(1, lid * (listen ? 1.15 : 1) * (a.small && !anime ? 1.26 : 1));
+        draw(eye, pearl, deep, 1.6);
+        c.save(); c.clip(shape(eye));
+        const x = lx * side * (anime ? 4.5 : 3), y = ly * 2 - (anime ? 0 : .5), r = anime ? 13 : soft ? 8.4 : 7.3;
+        dot(x, y, r, linear(0, -r, 0, r, ink, deep, mint));
+        dot(x, y - 1, r * .72, ink);
+        if (anime) { oval(x, y + 8, 6, 3, mint); star(x + side * 4, y + 6, 4); }
+        c.restore();
+        if (anime) draw('M-16 1Q-13 -22 10 -18L21 -22L17 -16L23 -17L17 -8L15 1Q13 -24 -10 -10Z', ink);
+        else if (soft) draw('M-15 4Q-7 -14 9 -9L18 -10L15 -6L20 -7L15 0Q2 -14 -15 4Z', ink);
+        else draw(beard ? 'M-15 3Q-2 -10 17 -4L14 -1Q0 -5 -15 3Z' : 'M-15 4Q-11 -10 12 -7L20 -11L16 -5L20 -6L11 0Q-1 -8 -15 4Z', ink);
+        dot(x - side * r * .36, y - r * .26, r * .27, pearl);
+        if (fine) line(anime ? 'M-9 14Q-2 19 8 15' : 'M-8 9Q2 12 11 6', strand, 1.3);
+        c.restore();
+      }
+      if (rita) {
+        // Frames are relative to the bridge, independent of eye position and blinking.
+        c.translate(-23, 0);
+        const frame = 'M3 -6Q13 -15 28 -15L52 -20L46 -6Q40 16 21 16Q6 16 3 -6Z';
+        draw(frame, teal + '18', mint, pen ? 12 : 6.8); line(frame, ink, pen ? 8 : 4.6);
+        draw('M4 -7Q14 -18 46 -18L39 -13Q17 -12 4 -4Z', ink);
+        if (fine) {
+          c.save(); c.clip(shape(frame)); c.translate(-48 + 130 * ((a.t % 5.6) / 5.6), 0);
+          draw('M-5 -24L-18 17H-9L4 -24ZM8 -24L-3 16H0L11 -24Z', ice + '84'); c.restore();
+          star(43, -15, 4 + 2 * a.sway);
+        }
+      }
+      c.restore();
+    }
+    if (rita) line('M-5 -5Q0 -9 5 -5', ink, pen ? 7 : 4);
+  }
+
+  function expression(p, a, who) {
+    const { c, draw, line, dot, oval, radial, linear } = p;
+    const { lx, ly, smile, talk, concern, fine, pen } = a;
+    const anime = who === 'anime', beard = who === 'adrian', rita = who === 'rita';
+    c.save(); c.translate(lx * 5 + (rita ? -3 : beard ? 2 : 0), ly * 3 + (anime ? 2 : -5));
+    if (!pen) {
+      for (const side of [-1, 1]) {
+        const x = side * 33, y = anime ? 21 : 13;
+        oval(x, y, 18, 10, radial(x, y, 17, teal + '95', teal + '00'));
+        if (fine && anime) for (let i = 0; i < 3; i++) { c.save(); c.translate(x - 6 + i * 5, y); line('M0 2L3 -2', strand, 1.5); c.restore(); }
+      }
+      if (!anime) {
+        draw(beard ? 'M-4 -4L-9 17L0 21L9 16L2 14Z' : 'M0 -1L-5 15L0 18L6 14L0 13Z', linear(-8, 12, 5, 17, strand, shade, skin));
+        line(beard ? 'M-8 17L0 21L7 18' : 'M-4 16L0 18L4 16', deep, 1.7);
+        line('M-3 13L0 12', pearl, 2.2);
+      } else dot(0, 17, 1.7, deep);
+    }
+    eyes(p, a, who);
+    if (rita && fine) dot(28, 20, 1.9, dark);
+    c.translate(lx * 1.5, anime ? 30 : beard ? 33 : 29);
+    c.rotate(rita ? -.09 : beard ? .045 : 0);
+    const lift = concern ? -6 : smile * 5 + (who === 'sarah' ? 2 : 0);
+    if (pen) {
+      if (talk > .1) oval(0, 0, 13, 6 + talk * 8, beard ? ice : ink);
+      else line(concern ? 'M-10 5Q0 -7 10 5' : 'M-12 0Q0 9 12 0', beard ? ice : ink, 6);
+    } else {
+      c.scale((anime ? .73 : rita ? .88 : 1) * (a.round ? .6 : 1), 1);
+      if (rita || who === 'sarah') draw('M-15 -1Q-6 -6 0 -3Q7 -6 15 -2Q2 13 -15 -1', strand);
+      c.beginPath(); c.moveTo(-14, -1 - lift); c.quadraticCurveTo(0, lift + 1, 14, -1 - lift);
+      c.quadraticCurveTo(0, lift + 6 + talk * 19, -14, -1 - lift); c.fillStyle = ink; c.fill();
+      if (talk > .28 || smile > .3 || who === 'sarah' && !concern) {
+        c.beginPath(); c.moveTo(-11, -lift * .5); c.quadraticCurveTo(0, 1, 11, -lift * .5);
+        c.quadraticCurveTo(0, lift + 5, -11, -lift * .5); c.fillStyle = pearl; c.fill();
+      }
+      if (talk > .6) oval(0, 8, 5, 2, teal);
+      if (fine && !anime && !beard) line('M-4 6L1 6', mint, 1.6);
+      if (fine && beard) line('M-6 5Q2 7 7 4', skin, 1.6);
+    }
+    c.restore();
+  }
+
+  function portraiture(p, a, who) {
+    const { c, draw, line, dot, oval, glow, star, linear, radial } = p;
+    const { fine, small, pen, tilt, lx, ly, sway, t } = a;
+    const anime = who === 'anime', rita = who === 'rita', beard = who === 'adrian';
+    const hair = linear(-52, -65, 50, 31, deep, ocean, ink, wave, ink);
+    const sheen = linear(-63, -69, 61, -28, mint, strand, slate, teal, wave);
+    const fabric = linear(-82, 61, 78, 92, strand, ink, slate, ink, deep);
+    const face = radial(-12, -3, 72, pearl, skin, shade, strand);
+    const rim = pen ? 6 : small ? 3.9 : 2.2;
+    if (pen) { c.scale(anime ? 1 : 1.12, 1.12); c.translate(0, 12); }
+    if (!anime && !beard) {
+      c.save(); c.transform(1, 0, .045 * sway + .09 * tilt, 1, 0, 0);
+      if (rita) {
+        draw('M-66 -17Q-72 -89 14 -90C85 -83 65 -33 80 13Q96 49 75 58Q64 76 90 80Q64 95 47 63L35 82L-49 58Z', hair, mint, rim);
+        draw('M54 -31Q84 17 75 34Q54 54 71 74Q40 65 54 37Q68 13 54 -31', sheen);
+        line('M71 -4Q92 23 70 50Q60 64 76 74', teal, 2);
+      } else {
+        draw('M-69 -26C-79 -94 44 -112 64 -53C78 -23 64 18 87 35Q100 49 78 61Q96 78 63 80L16 62L-69 78Q-100 68 -83 53Q-99 36 -79 20Q-69 10 -69 -26Z', hair, mint, rim);
+        draw('M-65 -7Q-66 22 -81 34Q-91 46 -71 54Q-87 45 -74 36Q-59 25 -65 -7M47 50Q84 57 68 79Q82 72 77 62Q72 47 47 50', sheen);
+      }
+      c.restore();
+    }
+    if (!pen) {
+      draw('M-89 92Q-86 71 -57 65L-24 52H24L58 65Q85 71 89 92Q0 103 -89 92Z', fabric, mint, rim);
+      draw('M-20 34L-24 59L0 86L25 59L20 34Z', linear(0, 44, 0, 81, deep, shade, skin), dark, 1.8);
+      if (anime) {
+        draw('M-28 52L0 74L27 52L52 62L17 96H-18L-53 62Z', ice, deep);
+        draw('M-31 65L0 76L32 65L21 91L0 82L-23 91Z', sheen, mint, 2.6);
+        draw('M0 67L10 79L0 93L-10 79Z', dark, mint, 2); star(0, 79, 7); glow(0, 79, 14, mint, .42);
+      } else if (rita) {
+        draw('M-25 47L0 80L24 47L42 64L13 96H-13L-42 64Z', ice, deep);
+        draw('M-34 49L-6 96H-38L-57 80L-47 74L-58 69ZM35 49L7 96H36L56 80L46 74L57 69Z', ocean, teal, 2);
+        line('M-34 51L-8 96M35 51L9 96M-39 77L-31 85M-39 85L-31 77', mint, 2.6);
+      } else if (beard) {
+        draw('M-70 78L-55 43L-30 36L-6 93L-41 83L-62 93ZM70 78L55 43L30 36L6 93L41 83L62 93Z', fabric, teal, rim);
+        line('M-51 55L-20 90M51 55L20 90', steel, 3);
+        line('M-80 83L-65 80M80 83L65 80', mint, 3);
+      } else {
+        draw('M-47 60Q-4 87 46 60L32 83L3 94L-43 82Z', linear(0, 60, 0, 92, teal, slate), glass, 2);
+        line('M-41 67Q-3 89 40 67M-40 74Q-12 90 26 83', deep, 3);
+      }
+    }
+    c.translate(lx * 2, ly * 2 + (pen ? 0 : -6)); c.rotate(tilt + (rita ? -.055 : beard ? .035 : 0));
+    if (anime) {
+      for (const side of [-1, 1]) {
+        c.save(); c.scale(side, 1); c.translate(60, -44); c.rotate(.085 * Math.sin(t * 2.4 + side) + .06 * side * lx);
+        draw('M-9 -4C23 -50 43 -16 35 16C28 54 18 75 39 98Q1 94 7 46Q-6 77 18 105Q-23 83 -9 -4Z', hair, mint, rim);
+        draw('M1 1Q28 -37 29 -2Q18 -16 1 1M29 6Q8 68 26 87Q-1 69 17 14Z', sheen);
+        line('M23 -1Q16 27 12 48', teal, 2.8);
+        c.rotate(.23); draw('M-16 -16L7 -22L18 -5L7 15L-13 17Z', ink, glass, 2.8); star(3, -5, 12); glow(4, -6, 15, teal, .58); c.restore();
+      }
+    }
+    for (const s of [-1, 1]) {
+      c.save(); c.scale(s, 1); oval(53, 5, 10, 17, shade, .29); line('M53 11Q64 -7 54 -4', deep, 2); c.restore();
+    }
+    const jaw = beard ? 'M-53 -40Q0 -88 53 -40L51 15L41 46L13 65H-13L-41 46L-51 15Z'
+      : anime ? 'M-57 -23Q-56 -79 5 -76Q59 -67 57 -23L52 18Q46 40 0 60Q-47 42 -52 18Z'
+      : rita ? 'M-49 -39Q-28 -75 48 -42L46 17Q44 34 5 55Q0 57 -6 54Q-43 31 -46 14Z'
+      : 'M-53 -37Q-35 -80 31 -62Q62 -47 49 17Q46 39 8 56Q-6 62 -30 44Q-53 31 -53 3Z';
+    draw(jaw, face, ink, 3);
+    c.save(); c.clip(shape(jaw));
+    draw('M-56 -10Q-34 -60 3 -57Q40 -62 60 -7L66 -61L-49 -69Z', deep + 'a0');
+    draw('M34 -52C41 -12 52 18 28 40L3 57L61 39L57 -42Z', deep + '7c');
+    line('M-46 -11Q-54 23 -22 43', ice + 'b0', 3); c.restore();
+    if (beard) {
+      draw('M-52 -9Q-36 31 -18 20Q-4 14 21 20Q42 24 52 -10L49 34Q42 61 16 68H-12Q-51 56 -51 28Z', linear(-41, 18, 36, 53, strand, ocean, ink, wave), dark, 2.4);
+      draw('M-20 27Q-12 21 0 25Q9 22 21 26L14 35Q0 41 -13 35Z', shade);
+      draw('M-20 30Q-11 18 0 22Q14 18 22 30L9 26L0 27L-10 26Z', ocean);
+      line('M-10 42L-5 49M-1 42L1 50M6 41L7 45', strand, 1.8);
+      if (fine) {
+        line('M-43 24L-36 37M-36 26L-31 35M-31 41L-20 52M-38 43L-22 58M-15 50L-8 58M41 29L34 42M33 35L27 41M27 46L15 56', strand, 2.2);
+        line('M-45 26L-38 43L-26 52M33 47L24 55', teal, 1.5);
+      }
+    }
+    if (anime) {
+      draw('M-55 33Q-85 -39 -52 -63Q-40 -79 -7 -76L-24 -92Q-2 -94 12 -77C77 -79 77 -1 52 35L44 -23L28 -38L34 -18L7 -47L9 -16L-16 -42L-27 -24L-29 -45Q-47 -29 -55 33Z', hair, mint, rim);
+      draw('M-54 -39Q-46 -67 -17 -69L-29 -61Q-1 -76 26 -63L11 -63Q43 -62 55 -34L29 -50L25 -46L4 -56L12 -48L-9 -54L-21 -47L-22 -53Z', sheen);
+      line('M-42 -55L-31 -61M-25 -60L-21 -62M21 -59Q42 -51 46 -42', mint, 3);
+      line('M-51 -33L-42 -27M-54 -26L-46 -20', ice, 3.3);
+      if (fine) line('M-6 -83Q2 -78 5 -67M-38 -43L-24 -51M-11 -46Q-4 -38 3 -29M48 -41Q60 -25 57 5', teal, 1.5);
+    } else if (beard) {
+      c.save(); c.transform(1, 0, -.025 * sway, 1, 0, 0);
+      draw('M-52 1L-60 -36L-68 -59L-52 -55L-55 -78Q-35 -69 -21 -78Q4 -95 38 -87L25 -79L60 -78L51 -66Q68 -52 52 3L42 -36L33 -43Q2 -29 -37 -42L-46 -32Z', hair, mint, rim);
+      draw('M-52 -44Q-17 -75 33 -75L20 -66L48 -69Q19 -40 -32 -49L-19 -55Z', sheen);
+      draw('M-60 -58L-42 -57L-47 -68L-7 -71L-40 -58L-25 -60L-48 -46Z', steel);
+      line('M-31 -48Q-5 -46 22 -60M-30 -64L3 -77M41 -46L51 -37', teal, 2.6);
+      if (fine) line('M-25 -53Q0 -53 15 -61M-19 -66Q3 -79 19 -80M36 -62L26 -55M-53 -40L-51 -29M46 -54L55 -46', glass, 1.5);
+      c.restore();
+    } else if (rita) {
+      draw('M-50 8Q-84 -56 -42 -71C-37 -87 -11 -96 25 -86C74 -73 80 -26 57 13C40 41 60 44 45 70Q20 56 36 28Q57 -15 26 -25Q-15 -34 -31 -53Q-49 -43 -50 8Z', hair, mint, rim);
+      draw('M-46 -52Q-35 -88 11 -84Q52 -81 61 -42Q31 -78 -1 -62L11 -68Q-21 -63 -46 -52M-29 -51C3 -47 24 -65 48 -23Q38 -38 3 -37Z', sheen);
+      draw('M49 -13Q61 -2 46 32Q39 46 46 58Q29 49 46 18Z', strand);
+      line('M-33 -63Q-18 -78 9 -78M-24 -47Q-7 -41 11 -43M54 -33Q62 -15 54 -4', mint, 2.7);
+      if (fine) line('M-55 -25Q-65 -58 -40 -63M-31 -71Q2 -99 41 -69M15 -58Q36 -56 47 -39M58 7Q42 34 51 45', teal, 1.6);
+      c.save(); c.translate(-54, 20); c.rotate(sway * .16); line('M0 0V14', glass, 2.3);
+      draw('M0 8L6 17L0 29L-6 17Z', glass, dark, 1.7); star(0, 16, 6); dot(0, 0, 4, pearl); c.restore();
+    } else {
+      draw('M-57 9Q-73 -40 -52 -66C-37 -88 -9 -93 16 -82Q52 -91 65 -54C81 -12 48 26 78 48Q54 47 48 27C37 1 59 -22 22 -52Q-8 -13 -45 -20L-52 14Z', hair, mint, rim);
+      draw('M-57 -12C-69 -57 -30 -91 9 -77Q-13 -74 -33 -53Q-7 -73 17 -69Q-9 -28 -46 -30L-30 -37Q-55 -35 -57 -12M25 -74Q64 -83 63 -31Q54 -59 25 -74', sheen);
+      draw('M-63 -21C-33 11 -85 31 -44 59Q-77 62 -75 31Q-48 11 -63 -21Z', hair, teal, 2);
+      line('M-56 -38Q-46 -61 -25 -68M-38 -28Q-13 -30 4 -52M32 -69Q52 -58 56 -43', glass, 2.5);
+      if (fine) line('M-45 -47Q-20 -72 3 -73M-13 -31Q1 -35 15 -61M47 -64Q76 -40 58 -3Q50 25 72 42M-61 20Q-73 36 -55 51', teal, 1.5);
+      dot(-53, 18, 6, strand); dot(-54, 17, 4, ice); glow(-54, 17, 11, mint, .45);
+    }
+    expression(p, a, who);
+    if (fine) {
+      const glint = Math.max(0, Math.cos(t * 1.74)) ** 10;
+      glow(-34 + 10 * sway, -61, 22, teal, .12 + .35 * glint);
+    }
+  }
+
+  function portrait(c, who, x, y, radius, st, level, pen = false) {
+    const t = st.reduced ? 0 : st.t, small = radius <= 24, [lx, ly] = st.look;
+    const listen = st.mode === 'listen', think = st.mode === 'think', sway = Math.sin(t * 1.88);
+    const wink = !st.reduced && st.act === 'wave' ? Math.max(0, 1 - Math.abs(st.actA - .4) * 5) : 0;
+    const a = {
+      t, lx, ly, listen, think, sway, wink, pen, small, fine: !small, edge: pen ? 8 : small ? 4 : 2.4,
+      tilt: (listen ? -.09 : think ? .075 : 0) + .046 * lx + .025 * sway - .095 * wink,
+      open: st.open * (1 + st.wide * .2) * (1 - .62 * st.sleepy), dizzy: st.dizzy > .4,
+      concern: st.mouth === 'frown' || st.brow === 'angry', raised: st.brow === 'raised', stern: st.brow === 'determined',
+      smile: st.mouth === 'grin' ? 1 : st.happy, round: st.mouth === 'o',
+      talk: Math.max(level, st.mouth === 'talk2' || st.mouth === 'shout' ? .85 : ['o', 'talk1'].includes(st.mouth) ? .45 : 0),
+    };
+    c.save(); c.translate(x, y); c.scale(radius / 100, radius / 100); c.lineCap = c.lineJoin = 'round';
+    const p = paint(c);
+    if (who === 'classic') jelly(p, a);
+    else if (who === 'glayos') surveyor(p, a);
+    else if (who === 'ultren') sentinel(p, a);
+    else if (who === 'ken') {
+      c.rotate(a.tilt);
+      if (!pen) {
+        p.draw('M-93 89Q-89 51 -29 48L0 59L29 48Q89 51 93 89Q0 100 -93 89Z', wave, mint, a.edge);
+        p.line('M-45 57L-12 91M45 57L12 91M-32 66V82M32 66V82', teal, 5);
+      }
+      p.draw('M-56 -31C-56 -94 56 -94 56 -31L53 13Q43 46 0 56Q-43 46 -53 13Z', skin, dark, a.edge);
+      p.draw('M-58 -3L-68 -37L-56 -64L-66 -73L-31 -77L-17 -92L7 -84L31 -93L38 -80L68 -66L57 -51L63 -17L43 -32L36 -19L17 -40L4 -21L-4 -38L-27 -18L-30 -34Z', wave, mint, a.edge);
+      p.line('M-37 -57Q-12 -76 25 -67', strand, 7); expression(p, a, who);
+    } else portraiture(p, a, who);
+    c.restore();
+  }
+
   const person = (who) => ({
     // Talking: the real voice when it's playing, else a made-up level while it talks.
     level(st) {
@@ -291,9 +716,12 @@
       return 0;
     },
     // The body: cx, cy (cells) the body point, rad its radius in cells. k: { put, L, th }.
-    body(k, cx, cy, rad, st) { flush(k, this.draw(k, Math.round(cx), Math.round(cy), st, rad >= 9 ? 'L' : 'S')); },
+    body(k, cx, cy, rad, st) {
+      if (k.ctx) return portrait(k.ctx, who, cx, cy, rad, st, this.level(st));
+      flush(k, this.draw(k, Math.round(cx), Math.round(cy), st, rad >= 9 ? 'L' : 'S')); },
     // Pointer form: a pixel arrow tip at the hotspot (hx, hy), the head beside it.
     cursor(k, cx, cy, hx, hy, st) {
+      if (k.ctx) return portrait(k.ctx, who, cx + 3, cy + 2, 10, st, this.level(st), true);
       const G = this.draw(k, cx + 2, cy + 2, st, 'X');
       const ARROW = ['4', '44', '444', '4444', '44', '.4'];
       ARROW.forEach((row, j) => { for (let i = 0; i < row.length; i++) if (row[i] !== '.') set(G, hx + i, hy + j, 4, 1); });
@@ -397,5 +825,6 @@
     },
   });
 
+  R.classic = person('classic');
   R.people = { anime: person('anime'), sarah: person('sarah'), adrian: person('adrian'), rita: person('rita'), ultren: person('ultren'), glayos: person('glayos'), ken: person('ken') };
 })();

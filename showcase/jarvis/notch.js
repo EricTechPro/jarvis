@@ -497,6 +497,14 @@
     jst.happy = st.mode === 'done' ? 0.6 : 0;
     jst.mouth = playing ? (jst.voice > 0.35 ? 'talk2' : jst.voice > 0.08 ? 'talk1' : null) : st.mode === 'error' ? 'frown' : null;
     jst.brow = st.mode === 'think' || st.mode === 'tool' ? 'raised' : null;
+    if (R.uiStyle === 'clean') {
+      globe.width = globe.height = Math.round(CELLS * dpr); globe.style.imageRendering = 'auto';
+      const person = st.look === 'classic' ? R.classic : R.people?.[st.look] || R.jarvis;
+      jst.look ??= [0, 0]; jst.reduced = false;
+      person?.body({ ctx: gctx }, globe.width / 2, globe.width / 2, globe.width * 0.47, jst);
+      return;
+    }
+    globe.style.imageRendering = '';
     const k = { put, L, th: () => 0 };
     const person = R.people?.[st.look];
     // The lens shows whoever was picked: a person (head and shoulders), Roamie's blob, else JARVIS's globe.

@@ -26,6 +26,90 @@
     flame: ['..#...', '..##..', '.###.#', '.#####', '######', '##.###', '#...##', '.####.'],
   };
 
+  function gyro(c, x, y, radius, st, pen = false) {
+    const mint='#78ffe2',teal='#28c4b8',ice='#e6fffa',dark='#061618',deep='#0e5c60',tau=TAU;
+    const t=st.reduced?0:st.t, r=pen?10:radius*.89, big=r>24;
+    const energy=st.voice ?? (st.mode==='listen'?st.heard || 0:st.mode==='talk'?.5+.4*Math.sin(t*14):.14);
+    const thinking=st.mode==='think', phase=st.reduced?0:st.spin, turn=phase, entry=1, shock=0, landing=st.happy;
+    const tilt=-.4+.18*Math.sin(.9*t), rad=r*(1+.03*energy), [mx,my]=st.look;
+    const dot=(x,y,n,col)=>{c.beginPath();c.arc(x,y,n,0,tau);c.fillStyle=col;c.fill()};
+    const arc=(radius,start,end,weight,color)=>{c.beginPath();c.arc(0,0,radius,start,end);c.strokeStyle=color;c.lineWidth=weight;c.stroke()};
+    c.save(); c.translate(x,y);
+    if (pen) {
+    c.rotate(pen?-.44:-.44+.17*Math.sin(t*2));
+    for(let i=0;i<2;i++){
+     c.rotate(Math.PI/2);c.beginPath();c.ellipse(0,0,r*.91,r*.49,0,0,tau);
+     c.lineWidth=3.6;c.strokeStyle=dark;c.stroke();c.lineWidth=1.45;c.strokeStyle=i?mint:ice;c.stroke();
+    }
+      dot(0,0,4,dark);dot(0,0,2+energy,ice);c.restore();return;
+    }
+    const beam=(a,b,u,v,width,col,alpha)=>{c.beginPath();c.moveTo(a,b);c.lineTo(u,v);c.strokeStyle=col;c.lineWidth=width;c.globalAlpha=alpha;c.stroke()};
+    const glow=(x,y,width,height,alpha,col=teal)=>{
+     c.save();c.translate(x,y);c.scale(width,height);c.globalAlpha=alpha;
+     const light=c.createRadialGradient(0,0,0,0,0,1);light.addColorStop(0,col);light.addColorStop(1,col+'00');c.fillStyle=light;c.fillRect(-1,-1,2,2);c.restore();
+    };
+    {
+     c.save();
+     const scan=thinking?phase*1.1:phase,boost=shock+landing*.7;
+     const unit=rad/40,ringLight=big?1:1.38;
+     const light=(x,y,k)=>{glow(x,y,k*4,k*4,.75);c.globalAlpha=1;dot(x,y,k,ice)};
+     const nucleus=(size)=>{
+      c.save();c.globalCompositeOperation='lighter';
+      glow(0,0,size*3.1,size*3.1,.66);glow(0,0,size*1.66,size*1.66,.92,mint);
+      glow(0,0,size*4.6,size*.1,.82,mint);glow(0,0,size*.18,size*2.7,.61,mint);
+      c.globalAlpha=1;dot(0,0,size*.94,teal);dot(0,0,size*.6,ice);c.restore();
+     };
+     {
+      // Draw each rear hemisphere first so the rotating hoops can pass behind the core.
+      const lift=1-entry,twist=scan*.46+lift*1.6+.8*boost,axis=tilt+.32*mx;
+      c.rotate(axis);dot(0,0,rad*.98,dark);glow(0,0,rad,rad,.46,deep);
+      const count=big?4:3;
+      function hoop(i,front){
+       const sign=i%2?1:-1,angle=i*2.23+twist*sign*.59+Math.sin(twist+i)*.31;
+       const d=rad*(1.045-i*(big?.123:.175))*(1+lift*(i+1)*.045);
+       const depth=.23+.56*(.5+.5*Math.cos(i*1.75+scan*.81+my*.44));
+       const off=front?0:Math.PI,thickness=(i===1?3.65:2.32)*unit*ringLight;
+       c.save();c.rotate(angle);c.scale(1,depth);
+       const band=(a,b,w,col,opacity,dr=0)=>{c.globalAlpha=opacity;arc(d+dr,a,b,w,col)};
+       const alpha=front?1:.48;
+       c.lineCap='butt';
+       band(off,off+Math.PI,thickness+unit*2.8,dark,.94);
+       band(off,off+Math.PI,thickness+unit*.9,deep,alpha);
+       band(off,off+Math.PI,unit*.74,mint,alpha*.86,thickness*.55);
+       const n=big?36:20;
+       for(let j=0;j<n;j++){
+        let a=off+Math.PI*j/n,k=.5+.5*Math.cos(4*a+sign*scan*2.1+i);
+        if(j%9!==8)band(a,a+Math.PI/n*.85,thickness*(.52+.4*k),k>.78?ice:mint,(.18+.82*k)*alpha);
+        if(big&&j%3===0)band(a,a+.028,unit*1.7,mint,.74*alpha,-thickness*.95);
+       }
+       c.restore();
+       const a=(turn*sign*1.4+i*2.12)%tau;
+       if((Math.sin(a)>0)===front){
+        c.save();c.rotate(angle);light(Math.cos(a)*d,Math.sin(a)*d*depth,unit*(big?1.54:2));c.restore();
+       }
+      }
+      for(let i=0;i<count;i++)hoop(i,false);
+      c.save();c.rotate(-axis);c.translate(mx*rad*.085,my*rad*.085);
+      const heart=rad*(.332+.042*energy);
+      dot(0,0,heart*1.18,dark);glow(0,0,heart*1.25,heart*1.25,.72);
+      const spokes=big?36:18;
+      for(let i=0;i<spokes;i++){
+       const a=i*tau/spokes+scan*.68,dx=Math.cos(a),dy=Math.sin(a);
+       beam(dx*heart*.81,dy*heart*.81,dx*heart,dy*heart,.93*unit,ice,.45+.42*Math.sin(3*a+t));
+      }
+      c.globalAlpha=1;nucleus(heart*(.42+.14*energy));c.restore();
+      for(let i=count-1;i>=0;i--)hoop(i,true);
+      // Gimbal joints sweep a narrow arc as the body settles into position.
+      for(let j=0;j<3;j++){
+       const a=scan*.73+j*tau/3;
+       c.globalAlpha=.75;arc(rad*1.095,a,a+.67,unit*.7,mint);
+       light(Math.cos(a)*rad*1.095,Math.sin(a)*rad*1.095,unit*1.16);
+      }
+      }
+      c.restore();
+    }
+    c.restore();
+  }
   R.jarvis = {
     // Voice level: rises while it talks or hears you, settles to a slow breath otherwise.
     level(st) {
@@ -40,6 +124,10 @@
     // The globe. st: { t, mode, act, actA, open, look:[x,y], speed, sq, wide, dizzy, sleepy }
     // cx, cy are cells; rad the radius in cells. put(x, y, level) writes a cell, the brightest write wins.
     body(k, cx, cy, rad, st) {
+      if (k.ctx) {
+        if (!st.reduced) st.spin = (st.spin ?? 0) + (st.dt ?? 0.016) * (st.mode === 'think' ? 3.5 : 1.04);
+        return gyro(k.ctx, cx, cy, rad, st);
+      }
       const { put, L, th } = k, t = st.t;
       const dots = rad < 9 ? DOTS.small : DOTS.default;
       const v = this.level(st);
@@ -91,6 +179,7 @@
     // hotspot (hx, hy), where the arrow's tip would be. It holds still at rest (the native follower shows a still
     // picture of it while it follows); it turns while it thinks or talks.
     cursor(k, cx, cy, hx, hy, st) {
+      if (k.ctx) return gyro(k.ctx, cx + 3, cy + 3, 10, st, true);
       const { put, L } = k, t = st.t, v = this.level(st), A = st.act;
       const busy = st.mode === 'think' || st.mode === 'talk' || st.mode === 'listen' || !!A;
       const spin = busy ? (st.spin = (st.spin ?? 0) + (st.mode === 'think' ? 2.4 : 0.9) * (st.dt ?? 0.016)) : (st.spin ?? 0);
