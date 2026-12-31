@@ -285,7 +285,7 @@ const speech = createSpeaker({
 // removed on the Model page, the voice follows.
 async function syncGeminiVoiceKey() {
   if (ttsKeys.gemini === 'own') return;
-  if (tts().id === 'gemini') await useTts('gemini');
+  if (tts().id === 'gemini') { voiceTrouble.reset(); await useTts('gemini'); } // what was wrong may have been the old key
   else ttsKeys.gemini = (await voiceKey('gemini').catch(() => [null, false]))[1];
 }
 // Point the speaker at a service, with its voice and model. Its key is set after (a change of service clears it).
