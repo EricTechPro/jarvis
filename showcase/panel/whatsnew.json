@@ -12,9 +12,9 @@
         { "kind": "new", "title": "More voices", "text": "Speak with ElevenLabs, or offline through Python on this computer." },
         { "kind": "new", "title": "Bubbles you can read", "text": "Set the text size of reply bubbles, and how long bubbles and results stay up." },
         { "kind": "new", "title": "Live mode on Windows", "text": "Talk with Gemini Live on Windows too, and pick its model on the Speaking page." },
-        { "kind": "improved", "title": "Safer with your files", "text": "Clearing or moving away a whole folder is blocked or asks, even with prompts skipped." },
+        { "kind": "improved", "title": "Safer with your files", "text": "Moving or clearing out your home, Desktop, Documents or Downloads is blocked or asks." },
         { "kind": "improved", "title": "See all of what you allow", "text": "The question shows who and what a step is for, and scrolls when it's long." },
-        { "kind": "fixed", "title": "The setup form closes itself", "text": "A connection's setup form no longer stays up when you change page." }
+        { "kind": "fixed", "title": "The setup form closes itself", "text": "It closes when you change page, and keeps what you typed while you get a key elsewhere." }
       ]
     },
     {
