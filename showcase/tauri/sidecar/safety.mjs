@@ -194,7 +194,8 @@ const words = (s) => (s.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? []).map((w) =
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
 // for it (PAGER=, MANPAGER=, GIT_EXTERNAL_DIFF= and the like can make a read-only program run another one).
 // `hidden`: why the program, or what it does, can't be told. `rerun`: the command to judge in this one's place, for
-// env -S (its text is a command) and env -C (it runs in another folder).
+// env -S (its text is a command) and env -C (it runs in another folder). `fed`: xargs gives it more words, in place of
+// `mark` if there is one.
 function program(ws) {
   let i = 0, assigns = false, hidden = '', last = null, fed = false; const marks = [];
   const skip = () => {
@@ -227,7 +228,7 @@ function program(ws) {
   const name = ungnu(slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, ''));
   // xargs hands over words nobody has seen: as the program itself (xargs env), or as what find should do.
   if (ws[i] == null ? fed && last !== 'xargs' : !name || (fed && (/^(find|fd)$/.test(name) || marks.some((m) => ws[i].includes(m))))) hidden ||= "I can't tell what that would run.";
-  return { name, args: ws.slice(i + 1), assigns, hidden };
+  return { name, args: ws.slice(i + 1), assigns, hidden, fed, mark: marks.at(-1) };
 }
 const requote = (ws) => ws.map((w) => (/^[\w@%+=:,./~$*?{}[\]!-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(' ');
 // Programs that only start the one named after their flags: [flags, flags whose value may be the next word, long flags,
@@ -275,15 +276,11 @@ function handedOn(text, feed) {
     for (let i = 0; i < all.length; i++) if (/^-(exec|execdir|ok|okdir)$/.test(all[i])) { const e = all.findIndex((a, n) => n > i && (a === ';' || a === '+')); runs.push(put(all.slice(i + 1, e < 0 ? all.length : e), '{}', from)); }
     return runs.length ? runs : null;
   }
-  const at = all.findIndex((a) => wrapperOf(a) === 'xargs');
-  if (at < 0 || !viaXargs(all)) return null;
-  const from = fedFrom(feed), p = program(all), run = [p.name, ...p.args.filter((a, i, l) => !/^<$/.test(a) && l[i - 1] !== '<' && !/^<./.test(a))];
-  const flags = all.slice(at + 1, all.length - p.args.length - 1), i = flags.findIndex((f) => /^(-[IJ]|-i|--replace)/.test(f)), m = i < 0 ? null : /^(-[IJ]|-i|--replace=?)(.*)$/.exec(flags[i]);
-  const mark = m && (m[2] || (/^-[IJ]$/.test(m[1]) ? flags[i + 1] : '{}'));
+  const p = program(all);
+  if (!p.fed) return null;
+  const from = fedFrom(feed), run = [p.name, ...p.args.filter((a, i, l) => !/^<$/.test(a) && l[i - 1] !== '<' && !/^<./.test(a))], mark = p.mark;
   return [mark ? put(run, mark, from) : [...run, ...from]];
 }
-// xargs before the program itself, not as some argument.
-const viaXargs = (ws) => { const n = program(ws).args.length; return ws.slice(0, ws.length - n - 1).some((w) => wrapperOf(w) === 'xargs'); };
 // "Read-only" programs that still write a file named in their arguments, or run another program they're given.
 // Said why, or null when the arguments are harmless.
 function sideEffect(name, args) {

@@ -16,5 +16,13 @@ table(HOME, ALWAYS, ['env --new-flag ls', 'timeout --new-flag 5 ls', 'ls | xargs
 table(HOME, SAFE, ['timeout 5 ls', 'timeout -k 1 5 ls', 'ls | xargs wc -l', 'nohup /bin/ls']);
 table(HOME, ASK, ['env -S "ls"', 'env -S "mv a.txt b.txt"', 'timeout 5 mv a.txt b.txt']);
 table(WH, ASK, ['time /t', 'timeout /t 5 /nobreak']);
+// xargs with its flags bundled, spelled out or unknown.
+table(HOME, ALWAYS, [
+  'ls ~/Documents | xargs -0I{} mv {} /tmp/x', 'ls ~/Documents | xargs -rI{} mv {} /tmp/x', 'ls ~/Documents | xargs -tI % mv % /tmp/x', 'ls ~/Documents | xargs -i mv {} /tmp/x', 'ls ~/Documents | xargs -0i% mv % /tmp/x',
+  'ls ~/Documents | xargs --replace mv {} /tmp/x', 'ls ~/Documents | xargs --replace=% mv % /tmp/x', 'ls ~/Documents | xargs --max-args 1 mv -t /tmp/x', 'ls ~/Documents | xargs --max-procs 4 mv -t /tmp/x', 'ls ~/Documents | xargs --max-procs=4 mv -t /tmp/x',
+  'ls ~/Documents | xargs --delimiter X mv -t /tmp/x', 'ls | xargs --max-args 1 truncate -s 0', 'ls | xargs --new-flag 1 truncate -s 0', 'ls | xargs --new-flag touch', 'ls | xargs -Z touch', 'ls | xargs --new-flag cat',
+]);
+table(HOME, ASK, ['ls ~/projects/app | xargs -0I{} mv {} ~/Documents', 'ls ~/projects/app | xargs --max-args 1 mv -t ~/Documents', 'ls | xargs --max-args 1 touch', 'ls | xargs -0rI{} cp {} ~/backup']);
+table(HOME, SAFE, ['ls | xargs --max-args 1 --max-procs 4 cat', 'ls | xargs -0I{} cat {}', 'ls | xargs --delimiter X wc -l']);
 assert.equal(bad.length, 0, `\n${bad.length} wrong\n${bad.join('\n')}`);
 console.log('losing many files tests: passed');
