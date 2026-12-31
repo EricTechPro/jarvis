@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { downloadModel, downloadProblem, isReady, totalBytes } from '../voicemodel.mjs';
+import { downloadModel, downloadProblem, isReady, totalBytes, helperModel } from '../voicemodel.mjs';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-model-test-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -96,6 +96,25 @@ assert.equal(downloadProblem(offline), 'Download failed. Check your internet.');
 assert.match(downloadProblem({ code: 'disk' }), /^Not enough disk space/);
 assert.match(downloadProblem({ code: 'checksum' }), /damaged/);
 assert.match(fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), /voiceModel\.error = downloadProblem\(e\);/);
+
+// A voice helper that started before the model was there (Live needs none) reads no speech until it starts again: it's
+// restarted once the model is ready, but never in the middle of a call.
+const helper = helperModel();
+assert.equal(helper.restart({ enabled: true, ready: false }), false, 'started without the model');
+assert.equal(helper.restart({ enabled: true, ready: false }), false, 'still downloading');
+assert.equal(helper.restart({ enabled: true, ready: true, inCall: true }), false, 'a call is open: later');
+assert.equal(helper.waiting, true);
+assert.equal(helper.restart({ enabled: true, ready: true, inCall: false }), true, 'the call is over');
+assert.equal(helper.restart({ enabled: true, ready: true }), false, 'once');
+assert.equal(helper.waiting, false);
+helper.restart({ enabled: true, ready: false });
+assert.equal(helper.restart({ enabled: false, ready: false }), false, 'switched off: the helper is stopped');
+assert.equal(helper.restart({ enabled: true, ready: true }), false, 'and starts with the model next time');
+{
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /if \(helperStart\.restart\(\{ enabled, ready: voiceReady\(\), inCall: liveCall\.open \}\)\) send\(\{ type: 'voice_config', enabled: false \}\);/);
+  assert.match(side, /onClosed: \(why\) => \{ if \(why !== 'quit' && helperStart\.waiting\) voiceConfig\(\); \}/);
+}
 
 server.close();
 console.log('voice model download tests: passed');
