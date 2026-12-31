@@ -39,7 +39,7 @@ import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } fro
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
 import { EMOTES, EchoFilter, ReplyStream, ThoughtFilter } from './reply.mjs';
-import { downloadModel, downloadProblem, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
+import { downloadModel, downloadProblem, helperModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
 import { SLOW_TOOLS, copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
@@ -1453,6 +1453,7 @@ const liveCall = createLiveCall({
   inkStarted: (id, seg) => ink.started(id, seg),
   // A hung-up call gets the memory pass a Classic conversation gets when it ends (logged as memory, why live_<how>).
   onEnd: (messages, why) => memoryPass({ id: 'live', messages }, `live_${why}`),
+  onClosed: (why) => { if (why !== 'quit' && helperStart.waiting) voiceConfig(); }, // the restart that waited for the call to end
 });
 liveCallOpen = () => liveCall.open;
 // news: the agent ids this system turn passes on.
@@ -2384,8 +2385,12 @@ let langInfo = null; // what the voice helper settled on for it: { id, engine, o
 // Live mode runs the helper even with Classic talking off: a call needs its chord and its mic, not the
 // speech model (in Live the helper has no takes; its wake word opens a call, live_wake).
 const liveTalk = () => voiceModeOf(config) === 'live';
+const helperStart = helperModel();
 const voiceConfig = () => {
-  send({ type: 'voice_config', enabled: VOICE_OK && !OLD_CPU && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: liveTalk(), ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
+  const enabled = VOICE_OK && !OLD_CPU && (liveTalk() || (!!config.voice && voiceReady()));
+  // Started for Live before the speech model was downloaded: off and on again, so it loads it.
+  if (helperStart.restart({ enabled, ready: voiceReady(), inCall: liveCall.open })) send({ type: 'voice_config', enabled: false });
+  send({ type: 'voice_config', enabled, mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: liveTalk(), ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
   send({ type: 'pill', on: notchMode() === 'off' });
 };

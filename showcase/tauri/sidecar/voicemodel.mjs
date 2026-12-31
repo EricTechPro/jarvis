@@ -26,6 +26,23 @@ export function modelDir(model = MODEL) {
   return path.join(root, 'models', model.id);
 }
 
+/**
+ * The voice helper loads the model only as it starts, and Live starts it without one. restart(): the helper runs without
+ * the model and it's there now, so it must be stopped and started again (not during a call: waiting stays true).
+ */
+export function helperModel() {
+  let bare = false; // running, started before the model was there
+  return {
+    restart({ enabled, ready, inCall = false }) {
+      if (!enabled || !ready) { bare = enabled; return false; }
+      if (!bare || inCall) return false;
+      bare = false;
+      return true;
+    },
+    get waiting() { return bare; },
+  };
+}
+
 const READY = 'ready.json';
 
 /** Downloaded and verified: the marker is written only after every file's checksum matched. */
