@@ -142,6 +142,8 @@
   // Ask About an Area and circling while talking: macOS and Windows (the sidecar says which this computer has).
   const canSnap = () => state?.snap ?? isMac();
   const canCircle = () => state?.circle ?? isMac();
+  // Voice is on and this processor can run it (#110). A speech model still to download counts.
+  const voiceRuns = () => !!state?.voice && !state.voiceModel?.unsupported;
   const MODE = new URLSearchParams(location.search).get('mode');
   const at = (name) => STEPS[cur]?.name === name;
 
@@ -244,7 +246,7 @@
     render() {
       const list = $('perm-rows');
       const rows = this.rows();
-      $('perm-lead').textContent = isMac() ? 'Only used when you ask me something.' : rows.length ? `One download so I can hear you. Your voice never leaves ${thisPC()}.` : 'Nothing to allow here. Just one choice below.';
+      $('perm-lead').textContent = isMac() ? 'Only used when you ask me something.' : rows.length && voiceRuns() ? `One download so I can hear you. Your voice never leaves ${thisPC()}.` : 'Nothing to allow here. Just one choice below.';
       const firstPending = rows.find((r) => this.status(r.id) !== 'granted');
       list.replaceChildren(...rows.map((r) => {
         const st = this.status(r.id);
@@ -266,7 +268,7 @@
         else if (!isMac()) side = el('span', { className: 'waiting', textContent: 'Checking…' });
         else side = el('button', { className: 'px btn primary', type: 'button', textContent: 'Allow', onclick: () => this.allow(r) });
         const li = el('li', { className: `px row${st === 'granted' ? ' granted' : r === firstPending ? ' focus' : ''}`, id: `perm-${r.id}` },
-          el('div', {}, el('h2', { textContent: r.title }), el('p', { textContent: r.desc, title: r.desc, className: r.bad || (r.id === 'voice' && state.voiceModel.status === 'error') ? 'bad' : '' })), side);
+          el('div', {}, el('h2', { textContent: r.title }), el('p', { textContent: r.desc, title: r.desc, className: r.bad || (r.id === 'voice' && state.voiceModel.status === 'error') ? `bad${state.voiceModel?.unsupported ? ' wrap' : ''}` : '' })), side);
         return li;
       }));
       // Not an OS permission, but the agent's other half: settle it here too.
@@ -312,7 +314,7 @@
       setTimeout(() => {
         if (!at('perms')) return;
         const left = perms.rows().filter((r) => perms.status(r.id) !== 'granted').length;
-        if (!isMac()) quip(left === 0 ? 'Already sorted!' : perms.status('mic') === 'denied' ? 'Unblock the mic' : 'Grab my voice!');
+        if (!isMac()) quip(left === 0 ? 'Already sorted!' : !voiceRuns() ? 'You can type to me' : perms.status('mic') === 'denied' ? 'Unblock the mic' : 'Grab my voice!');
         else quip(left === 0 ? 'Already sorted!' : left === 1 ? 'Just one to allow' : 'Tap Allow on each one');
       }, 900);
       const tick = async () => {
@@ -624,7 +626,7 @@
       $('fish-save').disabled = replies.saving;
       $('fish-save').textContent = replies.saving ? 'Checking…' : 'Save';
       // Talking hands-free (needs voice): open the mic for an answer, and wake on "Hey Jarvis" where there's a wake word.
-      $('talk-rows').hidden = !state?.voice;
+      $('talk-rows').hidden = !voiceRuns();
       $('wake-row').hidden = !(state?.wakeOk ?? isMac());
       $('autolisten-switch').setAttribute('aria-checked', String(!!state?.autoListen));
       $('wake-switch').setAttribute('aria-checked', String(!!state?.wakeWord));
@@ -778,7 +780,8 @@
       }));
       keys.tryLabel();
       $('snap-line').hidden = !canSnap() || !k.snap;
-      $('draw-tip').hidden = !canCircle();
+      $('talk-hint').hidden = !voiceRuns();
+      $('draw-tip').hidden = !canCircle() || !voiceRuns();
       for (const w of ['summon', 'snap']) if (keys.recording !== w && k[w]) fillCaps($(`${w}-caps`), accelCaps(k[w]));
       nav();
     },
@@ -822,7 +825,7 @@
       poseFn = null;
       keys.render();
     },
-    enter() { keys.render(); aim($('chords')); setTimeout(() => at('keys') && quip(state?.voice ? 'Try talking to me!' : 'Your shortcuts'), 700); },
+    enter() { keys.render(); aim($('chords')); setTimeout(() => at('keys') && quip(voiceRuns() ? 'Try talking to me!' : 'Your shortcuts'), 700); },
     leave() { if (keys.recording) keys.stop(); poseFn = null; voice.listening = false; },
   };
   // Drawing, shown not told: a cursor holding the talk keys circles Jarvis and the loop snaps shut, like the
@@ -831,7 +834,7 @@
   const penDemo = {
     t: 0, eye: null, keysFor: '',
     LOOP: 6, START: 0.4, DRAW: 1.7,
-    on: () => at('keys') && canCircle() && !!state?.voice && !keys.recording && !voice.listening && !sidekick.hidden,
+    on: () => at('keys') && canCircle() && voiceRuns() && !keys.recording && !voice.listening && !sidekick.hidden,
     // A hand-drawn loop: starts top left, goes clockwise, a little wobbly, and overlaps its start before it closes.
     points(r) {
       const pts = [], a0 = -2.3, span = Math.PI * 2 + 0.35, n = 80;
@@ -992,7 +995,7 @@
       const recap = $('recap');
       recap.replaceChildren();
       const b = bind();
-      if (state?.voice && k) recap.append(el('dt', {}, capsEl(b ? ['Your talk key'] : capsFor(k.talk))), el('dd', { textContent: b ? 'Press to talk to me, again to send' : canCircle() ? 'Hold to talk to me. Circle something to mark it' : 'Hold to talk to me' }));
+      if (voiceRuns() && k) recap.append(el('dt', {}, capsEl(b ? ['Your talk key'] : capsFor(k.talk))), el('dd', { textContent: b ? 'Press to talk to me, again to send' : canCircle() ? 'Hold to talk to me. Circle something to mark it' : 'Hold to talk to me' }));
       if (k?.write && !b) recap.append(el('dt', {}, capsEl(capsFor(k.write))), el('dd', { textContent: 'Tap, then type to me' }));
       if (k) recap.append(el('dt', {}, capsEl(b ? ['Your show key'] : accelCaps(k.summon))), el('dd', { textContent: 'Show or hide me' }));
       if (k?.snap && canSnap()) recap.append(el('dt', {}, capsEl(accelCaps(k.snap))), el('dd', { textContent: 'Ask about an area of the screen' }));
