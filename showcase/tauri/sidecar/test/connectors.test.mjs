@@ -170,8 +170,8 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.deepEqual(remembered, ['google', 'fresh-client.apps.googleusercontent.com'], 'a new client id is remembered for all Google apps');
 
   // Reauthorizing starts a clean sign-in but keeps the OAuth app: neither the client id nor the secret is asked
-  // for again. Removing the connection above deleted the old secret, so this also proves reconnect restores it.
-  await driveMcp.setClientSecret('googledrive', 'kept-secret');
+  // for again.
+  await fresh.reconnect('googledrive', { clientSecret: 'kept-secret' });
   const reauthed = await fresh.reconnect('googledrive', {});
   assert.deepEqual(probed.at(-1).oauth, { clientId: 'fresh-client.apps.googleusercontent.com' }, 'the saved client id is reused');
   assert.equal(await driveMcp.clientSecret('googledrive'), 'kept-secret', 'the client secret is kept across reauthorization');
@@ -213,6 +213,46 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   await assert.rejects(down.connect('memory', {}), /Couldn't reach Memory[\s\S]*Nothing was saved/);
   assert.equal(deadMcp.has('memory'), false, 'nothing saved when the probe fails');
   console.log('connectors safety ok');
+}
+
+// ---------- a new setup replaces a working connection only once it works ----------
+{
+  // Only 'Bearer good…' is let in; anything else is refused. `flaky`: passes the test, then doesn't connect.
+  const ok = (c) => /^Bearer good/.test(c.headers?.Authorization ?? '');
+  const using = [];
+  const strict = { ...manager, disconnect: async (n) => { using.push(`-${n}`); },
+    probe: async (c) => { using.push(`?${c.name}`); return ok(c) ? { ok: true, toolCount: 1 } : { ok: false, error: '403 forbidden' }; },
+    connectAllDetailed: async (cfgs) => cfgs.map((c) => { using.push(c.headers.Authorization); return ok(c) && !/flaky/.test(c.headers.Authorization) ? { ok: true, tools: [{ name: `mcp__${c.name}__ping` }] } : { ok: false, tools: [], error: 'gone away' }; }) };
+  const m = createMcp({ file: path.join(TMP, 'replace.json'), secrets, paths: {}, manager: strict });
+  const c = createConnectors({ mcp: m });
+  const state = () => m.status().find((s) => s.name === 'github').state;
+  await c.connect('github', { Authorization: 'good-1' });
+  using.length = 0;
+  await assert.rejects(c.reconnect('github', { Authorization: 'bad' }), /Couldn't reach GitHub: 403 forbidden\. Your GitHub connection is unchanged\./);
+  assert.deepEqual(using, ['?github#new'], 'the working one was never disconnected, and the test ran under another name');
+  assert.equal(state(), 'connected');
+  await assert.rejects(c.reconnect('github', { Authorization: 'good-flaky' }), /gone away\. Your GitHub connection is unchanged/);
+  assert.equal(using.at(-1), 'Bearer good-1', 'the old key is back');
+  assert.equal(state(), 'connected');
+  await c.reconnect('github', { Authorization: 'good-2' });
+  assert.equal(using.at(-1), 'Bearer good-2');
+  assert.ok(![...kept.values()].includes('Bearer good-1'), 'the old key is gone');
+  await assert.rejects(c.reconnect('github', {}), /needs Personal access token/);
+  assert.equal(state(), 'connected');
+  await m.remove('github');
+
+  // A connection of theirs that only shares an app's name isn't shown as that app, repaired or replaced.
+  await m.add({ name: 'github', url: 'https://git.example.com/mcp', secretHeaders: { Authorization: 'Bearer good-own' } });
+  await m.add({ name: 'gmail', url: 'https://mail.example.com/mcp', secretHeaders: { 'x-key': 'k' } });
+  const g = createConnectors({ mcp: m, clientIdFor: () => 'shared' });
+  assert.equal(g.status().find((e) => e.id === 'github').installed, false);
+  await g.repair();
+  assert.equal(m.entry('gmail').url, 'https://mail.example.com/mcp');
+  await assert.rejects(g.reconnect('github', { Authorization: 'good-3' }), /isn't the library's GitHub/);
+  await assert.rejects(g.connect('github', { Authorization: 'good-3' }), /already connected/);
+  assert.equal(m.entry('github').url, 'https://git.example.com/mcp');
+  await m.remove('github'); await m.remove('gmail');
+  console.log('connectors replace ok');
 }
 
 // ---------- the alternative browser-less authorization: a temporary bearer token ----------

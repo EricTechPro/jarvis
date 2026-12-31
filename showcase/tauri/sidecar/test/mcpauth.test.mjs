@@ -90,7 +90,8 @@ const storeOf = (kept) => ({
   const make = () => createMcp({ secrets, log, loadManager, paths: {} });
   // The "browser": they sign in, and it comes back with a code.
   const pages = [];
-  const browser = (u) => { const at = new URL(u); pages.push(at); real(`${at.searchParams.get('redirect_uri')}?code=c1&state=${at.searchParams.get('state')}`); };
+  let say = 'code=c1';
+  const browser = (u) => { const at = new URL(u); pages.push(at); real(`${at.searchParams.get('redirect_uri')}?${say}&state=${at.searchParams.get('state')}`); };
 
   const mcp = make(), lib = createConnectors({ mcp, openUrl: browser, log });
   const r = await lib.connect('gmail', { clientId: signIn.clientId, clientSecret: signIn.clientSecret });
@@ -99,6 +100,25 @@ const storeOf = (kept) => ({
   assert.equal(pages[0].searchParams.get('client_id'), signIn.clientId, 'as their own registered app');
   const T = Object.fromEntries(createMcpTools({ mcp, ask: async () => null, isYes, userName: 'Ken', checkCall: checkMcpCall }).map((t) => [t.name, t]));
   assert.match(JSON.stringify(await T.use_connection.execute({ server: 'gmail', tool: 'search_notes', args: '{"q":"x"}' })), /found/, 'and a call works, not only the list of tools');
+
+  // Setting it up again keeps the working sign-in until the new one is done: not if they say no in the browser, or
+  // paste another client's secret.
+  const works = async () => { assert.equal(mcp.status()[0].state, 'connected'); assert.match(JSON.stringify(await (await mcp.tool('gmail', 'search_notes')).execute({ q: 'x' })), /found/); };
+  let remembered = null;
+  const again = createConnectors({ mcp, openUrl: browser, log, rememberClientId: (_p, id) => { remembered = id; } });
+  say = 'error=access_denied';
+  await assert.rejects(again.reconnect('gmail'), /didn't work: .*access_denied.*Your Gmail connection is unchanged/);
+  await works();
+  await assert.rejects(mcp.login('gmail', browser, { force: true }), /access_denied/);
+  await works();
+  say = 'code=c1';
+  await assert.rejects(again.reconnect('gmail', { clientId: 'other-app', clientSecret: 'cs-of-another' }), /Your Gmail connection is unchanged/);
+  await works();
+  assert.equal(mcp.entry('gmail').oauth.clientId, signIn.clientId);
+  assert.equal(remembered, null, "a client that didn't work isn't remembered for the other Google apps");
+  signIn.token = 'at-very-secret-2'; // the old one is no longer accepted
+  await again.reconnect('gmail');
+  await works();
 
   // After a restart it's still signed in.
   await flushWrites();

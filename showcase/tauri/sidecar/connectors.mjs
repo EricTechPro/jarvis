@@ -15,7 +15,7 @@ const K = (field, label, kind, into = field, extra = {}) => ({ field, label, kin
 // (Google Workspace, Slack, Figma, …) work when a client id is supplied: its redirect URI is fixed at
 // http://localhost:41999/oauth/callback, so that exact URI must be registered with the provider.
 export const OAUTH_REDIRECT = 'http://localhost:41999/oauth/callback';
-const isGoogleUrl = (url) => { try { return /googleapis\.com$/.test(new URL(url).hostname); } catch { return false; } };
+const isGoogleUrl = (url) => { try { return /(^|\.)googleapis\.com$/.test(new URL(url).hostname); } catch { return false; } };
 // Google's OAuth clients page. The existing Web-application client works: add the redirect below, tick
 // "Use this client for an AI-powered agent", and paste both its id and secret into the card.
 const GOOGLE_SETUP = 'https://console.cloud.google.com/apis/credentials';
@@ -211,10 +211,14 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
   // Google Workspace servers all accept the same agentic Desktop-app client ID. Remembering it once means the
   // user pastes it on one card and every other Google card (and existing connections) just work.
   const providerOf = (e) => (isGoogleUrl(e?.url) ? 'google' : null);
+  // A saved connection of the same name is only the library's when it's the same service: one they added themselves with
+  // another address or command is left alone.
+  const hostOf = (u) => { try { return new URL(u).host; } catch { return ''; } };
+  const isApp = (e, x) => !!x && (e.url ? !!x.url && (hostOf(x.url) === hostOf(e.url) || (isGoogleUrl(e.url) && isGoogleUrl(x.url))) : !x.url && x.command === e.command);
   const status = () => {
     const saved = new Map(mcp.status().map((s) => [s.name, s]));
     return CATALOG.map((e) => {
-      const s = saved.get(e.id);
+      const s = isApp(e, mcp.entry?.(e.id)) ? saved.get(e.id) : null;
       // A connection saved before its provider needed an OAuth client id can list tools but every call fails.
       // Show it as needing that id, so the panel offers Reconnect instead of silently failing on each tool.
       const entry = s ? mcp.entry?.(e.id) : null;
@@ -228,9 +232,13 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
     });
   };
   const connect = async (id, values = {}, opts = {}) => {
+    if (mcp.has(String(id ?? ''))) throw new Error(`${get(id)?.name ?? id} is already connected. Use its row below to change it.`);
+    return setUp(id, values, opts);
+  };
+  // replacing: a saved connection of this app is swapped for the new setup, and only once that works.
+  const setUp = async (id, values, opts, replacing = false) => {
     const e = get(String(id ?? '').slice(0, 40));
     if (!e) throw new Error(`I don't know an app called ${String(id ?? '')}.`);
-    if (mcp.has(e.id)) throw new Error(`${e.name} is already connected. Use its row below to change it.`);
     const provider = providerOf(e);
     let cfg;
     if (opts.method === 'token' && provider === 'google') {
@@ -247,16 +255,24 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
         if (stored) given.clientId = stored;
       }
       cfg = configFor(e, given);
-      if (provider && cfg.oauthSecret) await mcp.setProviderSecret?.(provider, cfg.oauthSecret);
-      if (provider && given.clientId && given.clientId !== clientIdFor(provider)) {
-        rememberClientId(provider, given.clientId);
-        log('oauth_client_saved', { provider });
+      if (provider && !cfg.oauthSecret) {
+        // The remembered secret belongs to the remembered client: another client without one has none.
+        if (given.clientId === clientIdFor(provider)) cfg.oauthSecret = await mcp.providerSecret?.(provider) ?? undefined;
+        else if (clientIdFor(provider)) cfg.oauth.noSecret = true;
       }
     }
+    // Once it works, the client is remembered for the provider's other apps.
+    const remember = async () => {
+      const clientId = cfg.oauth?.clientId;
+      if (!provider || !clientId) return;
+      if (cfg.oauthSecret || clientId !== clientIdFor(provider)) await mcp.setProviderSecret?.(provider, cfg.oauthSecret);
+      if (clientId !== clientIdFor(provider)) { rememberClientId(provider, clientId); log('oauth_client_saved', { provider }); }
+    };
+    const kept = replacing ? ` Your ${e.name} connection is unchanged.` : '';
     const v = checkServer({ name: cfg.name, url: cfg.url, command: cfg.command, args: cfg.args });
     if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
     if (!cfg.url && !allowActions()) throw new Error(`${e.name} runs as a command on this computer. Turn on “Allow File Edits & Commands” on the General page, or connect a remote service instead.`);
-    const probe = await mcp.probe({ name: cfg.name, command: cfg.command, args: cfg.args, url: cfg.url, oauth: cfg.oauth, env: cfg.secretEnv, headers: cfg.secretHeaders, secretArgs: cfg.secretArgs });
+    const probe = await mcp.probe({ name: cfg.name, command: cfg.command, args: cfg.args, url: cfg.url, transport: cfg.transport, oauth: cfg.oauth, env: cfg.secretEnv, headers: cfg.secretHeaders, secretArgs: cfg.secretArgs });
     if (!probe.ok && !probe.requiresAuth) {
       // An OAuth server whose SDK flow fails during the probe (Figma answers the fallback with an SSE 405) is
       // not unreachable: let it reach the browser step, which reports the real reason (client registration,
@@ -268,11 +284,19 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
         const hint = dcr ? (wants
           ? ` ${e.name} doesn't allow automatic app registration: create an OAuth app for it (see the Docs link and the field hint), then paste its client ID here.`
           : (e.keys?.length ? ` ${e.name} needs its own token for sign-in; the Docs link says how to create one.` : ` ${e.name} needs an OAuth app registered with the service; see its Docs link.`)) : ' Check its docs and try again.';
-        throw new Error(`Couldn't reach ${e.name}: ${probe.error ?? 'no answer'}. Nothing was saved.${hint}`);
+        throw new Error(`Couldn't reach ${e.name}: ${probe.error ?? 'no answer'}. ${replacing ? kept.trim() : 'Nothing was saved.'}${hint}`);
       }
       log('connector_probe_auth', { id: e.id, error: String(probe.error ?? '').slice(0, 140) });
     }
-    let r = await mcp.add({ ...cfg, auth: opts.method === 'token' ? 'token' : e.auth });
+    const spec = { ...cfg, auth: opts.method === 'token' ? 'token' : e.auth };
+    if (replacing) {
+      const r = await mcp.replace(spec, { onUrl: e.auth === 'oauth' && opts.method !== 'token' ? (u) => openUrl(u) : null })
+        .catch((err) => { throw new Error(`The new ${e.name} setup didn't work: ${String(err.message).replace(/\.$/, '')}.${kept}`); });
+      await remember();
+      log('connector_reconnect', { id: e.id, tools: r.tools?.length ?? 0 });
+      return { ...r, entry: publicEntry(e, { installed: true, state: 'connected', toolCount: r.tools?.length ?? 0 }) };
+    }
+    let r = await mcp.add(spec);
     // A remote OAuth server can list tools without a token. Open the browser unless we're sure a valid token
     // is stored; force it so a stale gg record can't silently skip the flow and leave a broken "connected" app.
     const browser = e.auth === 'oauth' && opts.method !== 'token';
@@ -283,6 +307,7 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
       });
     }
     if (!r?.ok) throw new Error(`${e.name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
+    await remember();
     log('connector_connect', { id: e.id, tools: r.tools?.length ?? 0 });
     return { ...r, entry: publicEntry(e, { installed: true, state: 'connected', toolCount: r.tools?.length ?? 0 }) };
   };
@@ -294,26 +319,25 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
       const id = clientIdFor(provider);
       if (!id) continue;
       const saved = mcp.entry?.(e.id);
-      if (saved?.headers?.Authorization) continue; // token-auth connection: leave it alone
-      if (saved?.oauth?.clientId === id && saved.url === e.url && saved.auth === e.auth) continue;
-      await mcp.patch?.(e.id, { ...(e.url ? { url: e.url } : {}), oauth: { clientId: id }, auth: e.auth });
+      if (!isApp(e, saved) || saved.headers?.Authorization) continue; // their own, or token-auth: leave it alone
+      const mine = saved.oauth?.clientId; // one set up with another client keeps it: its sign-in belongs to that
+      if (mine && saved.url === e.url && saved.auth === e.auth) continue;
+      await mcp.patch?.(e.id, { ...(e.url ? { url: e.url } : {}), oauth: mine ? saved.oauth : { clientId: id }, auth: e.auth });
       log('connector_repair', { id: e.id });
     }
   };
-  /** Replace a saved connection that stopped working, then connect afresh. A reauthorization always starts a
-   *  real sign-in: the old token is removed, while the public client id and the client secret are kept, so the
-   *  user does not have to paste the same OAuth app again. */
+  /** Set a saved connection up again: a new key, another OAuth client, or a fresh sign-in. The saved one is only replaced
+   *  once the new setup works. The public client id and its secret are reused, so the same OAuth app isn't asked for again. */
   const reconnect = async (id, values = {}, opts = {}) => {
-    const name = String(id ?? '');
-    const prev = mcp.entry?.(name) ?? null;
-    const next = { ...values };
-    if (prev?.oauth?.clientId && !next.clientId) next.clientId = prev.oauth.clientId;
-    if (!next.clientSecret && mcp.clientSecret) {
-      const stored = await mcp.clientSecret(name).catch(() => null);
+    const name = String(id ?? ''), e = get(name), prev = mcp.entry?.(name) ?? null, next = { ...values };
+    if (!prev) return connect(id, next, opts);
+    if (e && !isApp(e, prev)) throw new Error(`Your ${name} connection isn't the library's ${e.name}, so I left it alone. Remove it first to connect ${e.name}.`);
+    if (prev.oauth?.clientId && !next.clientId) next.clientId = prev.oauth.clientId;
+    if (!next.clientSecret && next.clientId === prev.oauth?.clientId) {
+      const stored = await mcp.clientSecret?.(name);
       if (stored) next.clientSecret = stored;
     }
-    if (mcp.has(name)) await mcp.remove(name);
-    return connect(id, next, opts);
+    return setUp(id, next, opts, true);
   };
   return { list: (o) => list(o).map((e) => publicEntry(e)), get: (id) => publicEntry(get(id) ?? {}), categories, status, connect, reconnect, repair,
     // The already-remembered client id for an app's provider, so chat does not ask for it again.

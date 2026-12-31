@@ -2701,33 +2701,6 @@ async function onMenu(id, via) {
     else if (k.readonly) panelNote(`“${k.name}” is from your second brain folder; change it there.`, true);
     else { await deleteSkill(slug); panelNote(`Removed the skill “${k.name}”.`); menu(); }
   }
-  // Correct the client ID and secret together: they must come from the same OAuth client in Google Cloud.
-  else if (/^mcp:clientid:[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
-    const name = id.slice('mcp:clientid:'.length);
-    if (!mcp.has(name)) return;
-    const val = await ask({ prompt: `Paste the OAuth client ID for ${name} (from the same Google Cloud client as the secret)`, placeholder: '…apps.googleusercontent.com' });
-    if (val == null || !String(val).trim()) return;
-    const id2 = String(val).trim().slice(0, 500);
-    await mcp.patch(name, { oauth: { ...(mcp.entry(name)?.oauth ?? {}), clientId: id2 } });
-    config.oauthClients = { ...(config.oauthClients ?? {}), google: id2 }; saveConfig();
-    // The saved connection changed even if the sign-in below is refused: rebuild the agent either way.
-    connectionsChanged();
-    panelNote(`Saved the new ${name} client ID. Sign in again…`);
-    await mcp.login(name, (u) => openAuthUrl(name, u), { force: true });
-    panel(); menu();
-  }
-  // A confidential OAuth client (Google Web application) needs its secret for the token exchange.
-  else if (/^mcp:secret:[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
-    const name = id.slice('mcp:secret:'.length);
-    if (!mcp.has(name)) return;
-    const val = await ask({ prompt: `Paste the OAuth client secret for ${name} (kept in your key store)`, placeholder: 'Client secret', mask: true });
-    if (val == null || !String(val).trim()) return;
-    await mcp.setClientSecret(name, String(val).trim());
-    connectionsChanged();
-    panelNote(`Saved the ${name} client secret. Opening sign-in…`);
-    await mcp.login(name, (u) => openAuthUrl(name, u), { force: true });
-    panel(); menu();
-  }
   // Check every connection and every tool and report a clear verdict; never calls a tool.
   else if (id === 'mcp:verify') {
     const rows = await mcp.verify().catch(() => []);

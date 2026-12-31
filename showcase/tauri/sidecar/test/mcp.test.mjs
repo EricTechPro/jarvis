@@ -27,7 +27,7 @@ const fake = {
       return { name: c.name, ok: true, toolCount: tools.length, tools };
     });
   },
-  async probe(c) { calls.push(['probe', c.name]); return c.name === 'broken' ? { ok: false, toolCount: 0, error: 'spawn ENOENT' } : { ok: true, toolCount: 2 }; },
+  async probe(c) { calls.push(['probe', c.name]); return c.name.startsWith('broken') ? { ok: false, toolCount: 0, error: 'spawn ENOENT' } : { ok: true, toolCount: 2 }; },
   async login(c, onUrl) { loginConfig = c; onUrl('https://linear.app/oauth?x=1'); signedIn = true; return { ok: true, toolCount: 1 }; },
   async disconnect(name) { calls.push(['disconnect', name]); },
 };
@@ -91,13 +91,26 @@ const p1 = mcp.login('gdocs', () => {}, { force: true }), p2 = mcp.login('gdocs'
 assert.equal(p1, p2, 'concurrent sign-in clicks share one flow');
 await p1;
 
-// Reauthorizing throws away the old grant but keeps the registered client, so the browser flow does not need
-// the app registered again. Removing the connection deletes the grant and its client secret too.
+// Signing in again replaces the old grant only once the new one is there, and keeps the registered client. Removing the
+// connection deletes the grant and its client secret too.
 {
-  await signins.patch('gdocs', { tokens: { access_token: 'old-token', refresh_token: 'old-refresh' } });
-  await mcp.clearToken('gdocs');
-  assert.ok(!(await signins.get('gdocs')).tokens, 'the old grant is gone');
-  assert.equal((await signins.get('gdocs')).clientInformation.client_id, 'web-id', 'the registered client survives for the next sign-in');
+  const old = { access_token: 'old-token', refresh_token: 'old-refresh' };
+  await signins.patch('gdocs', { tokens: old });
+  const { login } = fake;
+  fake.login = async () => ({ ok: false, error: 'Login timed out waiting for the browser callback.' });
+  await assert.rejects(mcp.login('gdocs', () => {}, { force: true }), /timed out/);
+  assert.deepEqual((await signins.get('gdocs')).tokens, old, 'a sign-in left in the browser keeps the one that works');
+  fake.login = async (c) => { await signins.patch(c.name, { tokens: { access_token: 'new-token' } }); return { ok: true }; };
+  await mcp.login('gdocs', () => {}, { force: true });
+  assert.deepEqual((await signins.get('gdocs')).tokens, { access_token: 'new-token' }, 'the old grant is gone');
+  assert.equal((await signins.get('gdocs')).clientInformation.client_id, 'web-id', 'the registered client stays');
+  // Removed while the browser was open: it doesn't come back.
+  await mcp.add({ name: 'gone', url: 'https://mcp.example.com/mcp', auth: 'oauth' });
+  fake.login = async (c) => { await mcp.remove('gone'); await signins.patch(c.name, { tokens: { access_token: 'late' } }); return { ok: true }; };
+  assert.equal(await mcp.login('gone', () => {}), null);
+  assert.ok(!mcp.has('gone'));
+  assert.deepEqual(await signins.get('gone'), {});
+  fake.login = login;
   await mcp.remove('googledrive');
   assert.deepEqual(await signins.get('googledrive'), {}, 'removing a connection forgets its OAuth record');
   assert.equal(await mcp.clientSecret('googledrive'), null, 'and its client secret');

@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { redactKeys } from './diagnostics.mjs';
-import { createSignins, keepSignins } from './mcpauth.mjs';
+import { createSignins, keepSignins, trialName } from './mcpauth.mjs';
 import { BLOCK, MCP_NAME, checkMcpServer, describeMcpCall, splitSecrets } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
 
@@ -56,6 +56,7 @@ const NO_REGISTER = 'It only lets registered apps sign in: set it up in the app 
 const NEEDS_LOGIN = 'Requires login.';
 const authTrouble = (error) => (/does not support dynamic client registration/i.test(error) ? 'register' : /\bunauthorized\b|\b401\b|invalid_(?:token|grant|client)/i.test(error) ? 'login' : null);
 const plain = (error) => (error && authTrouble(String(error)) === 'register' ? NO_REGISTER : error);
+const isGoogle = (url) => { try { return /(^|\.)googleapis\.com$/.test(new URL(url).hostname); } catch { return false; } };
 const CALL_FAILED = /^MCP tool error: /; // gg's words for a call that never got an answer; a tool's own failure has none
 
 // manager: gg's MCPClientManager (a fake in tests). signins: mcpauth.mjs. onChange: a connection stopped working during a call. secrets: { get, set, delete } from secrets.mjs.
@@ -79,8 +80,6 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (v) tokenCache.add(name); else tokenCache.delete(name);
     return v;
   }
-  /** Forgets the sign-in but keeps the registered app, so signing in again doesn't need it set up afresh. */
-  const clearToken = (name) => signins.patch(name, { tokens: undefined, state: undefined, codeVerifier: undefined });
   // An error as it may be shown and logged: without the connection's own keys, or anything that looks like one.
   const scrub = (error, values = []) => (error == null ? null : redactKeys(values.reduce((t, v) => (String(v ?? '').length > 3 ? t.replaceAll(String(v), '•••') : t), String(error))));
 
@@ -139,56 +138,91 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
 
   /** Checks a new server works (and lists its tools) without keeping it: { ok, toolCount, error, requiresAuth }. */
-  async function probe({ name, command, args, url, oauth = null, env = {}, headers = {}, secretArgs = {} }) {
+  async function probe({ name, command, args, url, oauth = null, env = {}, headers = {}, secretArgs = {}, transport }) {
     const real = { command, args: args?.map((a) => fill(a, secretArgs)), url: url && fill(url, secretArgs, encodeURIComponent) };
     const v = checkMcpServer({ name, ...real });
     if (v.level === BLOCK) throw new Error(v.reason);
     const m = await getManager();
-    const r = await m.probe(toConfig(name, { ...real, oauth, env, headers }));
+    // Under a name of its own: gg closes the server it probed by name, and that could be the saved one in use.
+    const r = await m.probe(toConfig(trialName(name), { ...real, oauth, env, headers, type: transport }));
     return { ok: !!r.ok, toolCount: r.toolCount ?? 0, error: scrub(plain(r.error), [...Object.values(env), ...Object.values(headers), ...Object.values(secretArgs)]), requiresAuth: !!r.requiresAuth };
   }
 
   /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret;
    *  secretArgs: the values for the {{NAME}}s in args or url. A password or key written straight into args or url (a list
    *  copied from another app) is taken out and kept the same way. */
-  async function add({ name, command, args = [], url, oauth = null, oauthSecret = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, secretArgs = {}, transport }) {
+  async function add(spec) {
+    const { name } = spec, { entry, values } = prepare(spec);
+    for (const [k, val] of Object.entries(values)) await secrets.set(secretName(name, k), val);
+    await saveEntry(name, entry);
+    await ready();
+    return connect(name, entry);
+  }
+  const saveEntry = async (name, entry) => { const j = read(); j.mcpServers[name] = entry; await write(j); };
+
+  // What add() keeps: the entry for the file, and its secret values by the key they're stored under.
+  function prepare({ name, command, args = [], url, oauth = null, oauthSecret = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, secretArgs = {}, transport }) {
     const clean = splitSecrets({ args, url }), inArgs = { ...secretArgs, ...clean.secrets };
     const v = checkMcpServer({ name, command, args: clean.args.map((a) => fill(a, inArgs)), url: clean.url && fill(clean.url, inArgs, encodeURIComponent) });
     if (v.level === BLOCK) throw new Error(v.reason);
     const entry = { ...(url ? { url: clean.url, ...(transport ? { type: transport } : {}) } : { command, args: clean.args }), enabled: true };
     if (Object.keys(inArgs).length) entry.secretArgs = Object.keys(inArgs);
     // A pre-registered OAuth client id (public, not a secret) lets servers that refuse dynamic registration work.
-    if (oauth?.clientId) entry.oauth = { clientId: String(oauth.clientId).slice(0, 500) };
+    if (oauth?.clientId) entry.oauth = { clientId: String(oauth.clientId).slice(0, 500), ...(oauth.noSecret ? { noSecret: true } : {}) };
     // Remember how this connection authenticates: a remote OAuth server can list tools without a token, and that
     // must not be reported as "connected".
     if (auth) entry.auth = auth;
     // A confidential OAuth client's secret is kept in the OS key store, never in mcp.json or the prompt state.
-    if (oauthSecret) await secrets.set(secretName(name, 'oauth:clientSecret'), String(oauthSecret).slice(0, 2000));
-
+    const values = {};
+    if (oauthSecret) values['oauth:clientSecret'] = String(oauthSecret).slice(0, 2000);
     const e = { ...env }, h = { ...headers };
-    for (const [k, val] of Object.entries(secretEnv)) { await secrets.set(secretName(name, `env:${k}`), String(val)); e[k] = SECRET_MARK; }
-    for (const [k, val] of Object.entries(secretHeaders)) { await secrets.set(secretName(name, `headers:${k}`), String(val)); h[k] = SECRET_MARK; }
-    for (const [k, val] of Object.entries(inArgs)) await secrets.set(secretName(name, `arg:${k}`), String(val));
+    for (const [k, val] of Object.entries(secretEnv)) { values[`env:${k}`] = String(val); e[k] = SECRET_MARK; }
+    for (const [k, val] of Object.entries(secretHeaders)) { values[`headers:${k}`] = String(val); h[k] = SECRET_MARK; }
+    for (const [k, val] of Object.entries(inArgs)) values[`arg:${k}`] = String(val);
     if (Object.keys(e).length) entry.env = e;
     if (Object.keys(h).length) entry.headers = h;
-    const j = read();
-    j.mcpServers[name] = entry;
-    await write(j);
-    await ready();
-    return connect(name, entry);
+    return { entry, values };
+  }
+  // The keys an entry's secrets are stored under.
+  const secretKeys = (e) => [...['env', 'headers'].flatMap((f) => Object.entries(e[f] ?? {}).filter(([, v]) => isSecretMark(v)).map(([k]) => `${f}:${k}`)), ...(e.secretArgs ?? []).map((k) => `arg:${k}`), 'oauth:clientSecret'];
+
+  /** Swaps a saved connection for a new setup of it, once that works; until then, and if it doesn't, the saved one stays
+   *  as it is and keeps working. onUrl: the new setup needs a browser sign-in, which opens there. Call probe() first. */
+  function replace(spec, { onUrl = null } = {}) {
+    const { name } = spec;
+    if (logins.has(name)) return Promise.reject(new Error(`${name} is already waiting for a sign-in: finish it in your browser first.`));
+    const p = doReplace(spec, onUrl).finally(() => logins.delete(name));
+    logins.set(name, p);
+    return p;
+  }
+  async function doReplace(spec, onUrl) {
+    const { name } = spec, { entry, values } = prepare(spec), old = read().mcpServers[name];
+    if (!old) throw new Error(`No connection called ${name}.`);
+    let record = {};
+    if (onUrl) ({ record } = await signIn(name, { ...toConfig(name, entry), headers: { ...spec.headers, ...spec.secretHeaders } }, values['oauth:clientSecret'], onUrl, { force: true }));
+    if (!read().mcpServers[name]) throw new Error(`${name} was removed meanwhile, so nothing was changed.`);
+    // The new one works. What the old one had stays at hand until the new one is connected.
+    const before = { record: await signins.get(name), values: {} };
+    for (const k of secretKeys(old)) { const v = await secrets.get(secretName(name, k)); if (v) before.values[k] = v; }
+    const put = async (e, vals, others, rec) => {
+      for (const [k, v] of Object.entries(vals)) await secrets.set(secretName(name, k), v);
+      await saveEntry(name, e);
+      await signins.put(name, rec);
+      for (const k of others) if (!(k in vals)) await secrets.delete(secretName(name, k)).catch(() => {});
+      await ready();
+      return connect(name, e);
+    };
+    let r, error;
+    try { r = await put(entry, values, secretKeys(old), record); error = r?.ok && !r.requiresAuth ? null : r?.error ?? 'it needs a sign-in'; } catch (e) { error = scrub(e?.message ?? e, Object.values(values)); }
+    if (!error) return r;
+    await put(old, before.values, Object.keys(values), before.record);
+    throw new Error(error);
   }
 
-  /** Set the client secret of an already-saved connection (kept in the OS key store). */
-  async function setClientSecret(name, value) {
-    if (!read().mcpServers[name]) throw new Error(`No connection called ${name}.`);
-    const v = String(value ?? '').slice(0, 2000);
-    await secrets.set(secretName(name, 'oauth:clientSecret'), v);
-    const e = read().mcpServers[name];
-    if (e?.url) { try { if (new URL(e.url).hostname.endsWith('googleapis.com')) await secrets.set(providerSecretName('google'), v); } catch {} }
-  }
   /** One client secret can serve every Google Workspace connection. */
   async function setProviderSecret(provider, value) {
     if (!provider) return;
+    if (!value) return void await secrets.delete(providerSecretName(provider)).catch(() => {}); // its client has none
     await secrets.set(providerSecretName(provider), String(value ?? '').slice(0, 2000));
   }
 
@@ -207,12 +241,10 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (mgr) await mgr.disconnect(name).catch(() => {});
     live.delete(name);
     tokenCache.delete(name);
-    for (const field of ['env', 'headers']) for (const [k, v] of Object.entries(e[field] ?? {})) if (isSecretMark(v)) await secrets.delete(secretName(name, `${field}:${k}`)).catch(() => {});
-    for (const k of e.secretArgs ?? []) await secrets.delete(secretName(name, `arg:${k}`)).catch(() => {});
-    // Its sign-in and client secret go too, so adding it again starts from a clean sign-in. Only what Jarvis kept:
+    for (const k of secretKeys(e)) await secrets.delete(secretName(name, k)).catch(() => {});
+    // Its sign-in goes too, so adding it again starts from a clean sign-in. Only what Jarvis kept:
     // GG Coder may have a connection of the same name, and the sign-in in GG Coder's own file isn't ours to delete.
     await signins.clear(name).catch((err) => log('mcp_signin', { name, error: `not deleted: ${String(err?.message ?? err).slice(0, 100)}` }));
-    await secrets.delete(secretName(name, 'oauth:clientSecret')).catch(() => {});
     delete j.mcpServers[name];
     await write(j);
     return true;
@@ -230,7 +262,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
 
   /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again.
-   *  force: drop saved tokens first, so an old/stale record can't make gg skip the browser and silently reuse it. */
+   *  force: a fresh sign-in, so an old/stale token can't make gg skip the browser and silently reuse it. The saved
+   *  sign-in is only replaced once the new one is done. */
   function login(name, onUrl, opts = {}) {
     if (logins.has(name)) return logins.get(name);
     const p = doLogin(name, onUrl, opts).finally(() => logins.delete(name));
@@ -242,30 +275,41 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!e) throw new Error(`No connection called ${name}.`);
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
     force ||= !!e.authFailed; // its token was refused in a call: only a fresh sign-in helps
-    if (force) await clearToken(name);
-    const { cfg, values } = await resolved(name, e);
-    // A Web-application OAuth client is confidential: give the sign-in its secret so the token exchange
-    // uses client_secret_basic/post instead of PKCE alone (Google answers "invalid client secret missing").
-    const google = (() => { try { return new URL(e.url).hostname.endsWith('googleapis.com'); } catch { return false; } })();
+    const { cfg } = await resolved(name, e);
     const clientSecret = (await secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null))
-      || (google ? await secrets.get(providerSecretName('google')).catch(() => null) : null);
-    if (clientSecret && cfg.oauth?.clientId) {
-      // Google could not determine the client ID when the SDK chose Basic auth; post puts id + secret in the body.
-      await signins.patch(name, { clientInformation: { ...(await signins.get(name)).clientInformation, client_id: cfg.oauth.clientId, client_secret: clientSecret, token_endpoint_auth_method: 'client_secret_post' } });
-    }
-    // Google and similar servers happily list tools with no token, so gg's login can finish without ever
-    // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
-    // SDK through its normal authorization redirect. Once tokens are saved, the SDK overrides this header.
-    const loginCfg = force ? { ...cfg, headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : cfg;
-    let asked = false;
-    const r = await (await getManager()).login(loginCfg, (u) => { asked = true; return onUrl(u); });
-    if (!r.ok) throw new Error(scrub(plain(r.error), [...values, clientSecret]) || 'Sign-in didn\'t finish.');
+      || (isGoogle(e.url) && !e.oauth?.noSecret ? await secrets.get(providerSecretName('google')).catch(() => null) : null);
+    const { asked, record } = await signIn(name, cfg, clientSecret, onUrl, { force, saved: await signins.get(name) });
     // It let us in without a sign-in, as before the call it refused: nothing has changed.
     if (e.authFailed && !asked) throw new Error(`${name} didn't ask for a sign-in, so its tools still won't work.`);
     // The user may have removed the connection while the browser was open: don't resurrect it.
-    if (!read().mcpServers[name]) { await signins.clear(name).catch(() => {}); return null; }
+    if (!read().mcpServers[name]) return null;
+    await signins.put(name, record);
     await setAuthFailed(name, null);
     return connect(name, read().mcpServers[name]);
+  }
+
+  // The sign-in itself, under a name of its own and only in memory: what it gives is kept by the caller once it worked, so
+  // one that fails or is abandoned in the browser costs nothing. → { record, asked: the browser was opened }
+  async function signIn(name, cfg, clientSecret, onUrl, { force = false, saved = {} } = {}) {
+    const as = trialName(name);
+    await signins.put(as, { clientInformation: saved.clientInformation, ...(force ? {} : { tokens: saved.tokens }) });
+    try {
+      // A Web-application OAuth client is confidential: give the sign-in its secret so the token exchange
+      // uses client_secret_basic/post instead of PKCE alone (Google answers "invalid client secret missing").
+      if (clientSecret && cfg.oauth?.clientId) {
+        // Google could not determine the client ID when the SDK chose Basic auth; post puts id + secret in the body.
+        await signins.patch(as, { clientInformation: { ...saved.clientInformation, client_id: cfg.oauth.clientId, client_secret: clientSecret, token_endpoint_auth_method: 'client_secret_post' } });
+      }
+      // Google and similar servers happily list tools with no token, so gg's login can finish without ever
+      // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
+      // SDK through its normal authorization redirect. Once tokens are saved, the SDK overrides this header.
+      const loginCfg = { ...cfg, name: as, ...(force ? { headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : {}) };
+      let asked = false;
+      const r = await (await getManager()).login(loginCfg, (u) => { asked = true; return onUrl(u); });
+      if (!r.ok) throw new Error(scrub(plain(r.error), [...Object.values(cfg.headers ?? {}), clientSecret]) || 'Sign-in didn\'t finish.');
+      const { clientInformation, tokens } = await signins.get(as);
+      return { asked, record: { clientInformation, tokens } };
+    } finally { await signins.clear(as); }
   }
 
   /** Every saved server and how it's doing, for the panel and the live state. */
@@ -363,9 +407,9 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return out;
   }
 
-  return { ready, probe, add, patch, remove, setEnabled, login, status, liveText, tools, tool, verify, importable, has: (name) => !!read().mcpServers[name],
+  return { ready, probe, add, replace, patch, remove, setEnabled, login, status, liveText, tools, tool, verify, importable, has: (name) => !!read().mcpServers[name],
     entry: (name) => read().mcpServers[name] ?? null,
-    setClientSecret, setProviderSecret, hasToken, clearToken,
+    setProviderSecret, hasToken,
     clientSecret: async (name) => secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null),
     providerSecret: async (provider) => (provider ? secrets.get(providerSecretName(provider)).catch(() => null) : null),
     accessToken: async (name) => (await signins.get(name)).tokens?.access_token ?? null,

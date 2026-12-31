@@ -960,7 +960,7 @@
     const list = state.connections ?? [];
     const { box, nav } = paged('connections', list, (x) => {
       const bad = x.state === 'error' || x.state === 'needs-key' || x.state === 'needs-login';
-      const entry = (state.connectorCatalog ?? []).find((e) => e.id === x.name);
+      const entry = (state.connectorCatalog ?? []).find((e) => e.id === x.name && e.installed);
       const open = ui.conn.setupFor === x.name;
       return el('li', { className: `acct${bad ? ' bad' : ''}` },
         el('div', { className: 'acct-head' },
