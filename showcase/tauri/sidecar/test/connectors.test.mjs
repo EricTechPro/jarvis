@@ -57,6 +57,14 @@ const { DIR, flushWrites } = await import('../store.mjs');
   // GitHub's sign-in server has no dynamic client registration: the card asks for a PAT as a bearer header.
   assert.equal(get('github').auth, 'key');
   assert.deepEqual(configFor('github', { Authorization: 'ghp_secret' }).secretHeaders, { Authorization: 'Bearer ghp_secret' });
+  // What runs on this computer is an exact version, never "whatever is newest", and nothing from the archived servers.
+  for (const e of CATALOG.filter((x) => x.command)) {
+    const pkg = e.args.find((a) => !a.startsWith('-'));
+    assert.match(pkg, e.command === 'npx' ? /^(@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+$/ : e.command === 'uvx' ? /^[\w.-]+==\d+(\.\d+)+$/ : /^$/, `${e.id}: an exact version`);
+    assert.ok(!/servers-archived/.test(e.docs), `${e.id}: maintained`);
+  }
+  assert.ok(!get('githublocal') && !get('postgres'), 'the archived GitHub and PostgreSQL servers are gone');
+
   assert.throws(() => configFor('github', {}), /needs Personal access token/);
   const gh = configFor('github', { Authorization: 'ghp_secret' });
   assert.equal(gh.url, 'https://api.githubcopilot.com/mcp/');
@@ -70,7 +78,7 @@ const { DIR, flushWrites } = await import('../store.mjs');
   assert.equal(withBearer.secretHeaders.Authorization, 'Bearer c7-secret', 'no double Bearer');
 
   const fsCfg = configFor('filesystem', { PATH: ' C:\\Users\\me\\Docs ' });
-  assert.deepEqual(fsCfg.args, ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\Users\\me\\Docs']);
+  assert.deepEqual(fsCfg.args, ['-y', '@modelcontextprotocol/server-filesystem@2.6.0', 'C:\\Users\\me\\Docs']);
   const env = configFor('bravesearch', { BRAVE_API_KEY: 'brave-secret' });
   assert.deepEqual(env.secretEnv, { BRAVE_API_KEY: 'brave-secret' });
   assert.throws(() => configFor('filesystem', {}), /needs Folder it may access/);
@@ -222,7 +230,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   const using = [];
   const strict = { ...manager, disconnect: async (n) => { using.push(`-${n}`); },
     probe: async (c) => { using.push(`?${c.name}`); return ok(c) ? { ok: true, toolCount: 1 } : { ok: false, error: '403 forbidden' }; },
-    connectAllDetailed: async (cfgs) => cfgs.map((c) => { using.push(c.headers.Authorization); return ok(c) && !/flaky/.test(c.headers.Authorization) ? { ok: true, tools: [{ name: `mcp__${c.name}__ping` }] } : { ok: false, tools: [], error: 'gone away' }; }) };
+    connectAllDetailed: async (cfgs) => cfgs.map((c) => { using.push(c.headers?.Authorization); return ok(c) && !/flaky/.test(c.headers.Authorization) ? { ok: true, tools: [{ name: `mcp__${c.name}__ping` }] } : { ok: false, tools: [], error: 'gone away' }; }) };
   const m = createMcp({ file: path.join(TMP, 'replace.json'), secrets, paths: {}, manager: strict });
   const c = createConnectors({ mcp: m });
   const state = () => m.status().find((s) => s.name === 'github').state;
@@ -252,6 +260,12 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   await assert.rejects(g.connect('github', { Authorization: 'good-3' }), /already connected/);
   assert.equal(m.entry('github').url, 'https://git.example.com/mcp');
   await m.remove('github'); await m.remove('gmail');
+  // The same package in another version is the app; another package under its name isn't.
+  for (const [pkg, is] of [['@modelcontextprotocol/server-memory', true], ['@modelcontextprotocol/server-memory@0.1.0', true], ['@acme/memory', false]]) {
+    await m.add({ name: 'memory', command: 'npx', args: ['-y', pkg] }).catch(() => {});
+    assert.equal(g.status().find((e) => e.id === 'memory').installed, is, pkg);
+    await m.remove('memory');
+  }
   console.log('connectors replace ok');
 }
 
@@ -322,7 +336,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.ok(!asked[1].mask, "a folder isn't a secret: they can see what they type");
   assert.ok(mcp.has('filesystem'));
   await flushWrites();
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.filesystem.args, ['-y', '@modelcontextprotocol/server-filesystem', TMP]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.filesystem.args, ['-y', '@modelcontextprotocol/server-filesystem@2.6.0', TMP]);
   console.log('connectors chat tools ok');
 }
 

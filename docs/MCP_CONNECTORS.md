@@ -189,6 +189,10 @@ Nothing in the library bypasses the checks that already existed:
 - Tool calls are screened by `checkMcpCall`; write-style tools ask for permission per call.
 - The panel never receives tokens: the sidecar sends only names, addresses, categories, states and public config.
 
+- Library servers that run on this computer (`npx`, `uvx`) are **pinned to an exact version**, so a new release never runs
+  unseen. That covers the server's own package, not the packages it depends on, which npm and uv still pick when they
+  install it. A connection you add by hand runs whatever you wrote.
+
 ## Add or change a catalog entry
 
 Entries live in `showcase/tauri/sidecar/connectors.mjs` in `CATALOG`. Each one is plain data:
@@ -198,7 +202,7 @@ Entries live in `showcase/tauri/sidecar/connectors.mjs` in `CATALOG`. Each one i
   id: 'github', name: 'GitHub', mark: 'GH', category: 'Engineering',
   blurb: 'Repositories, issues…', auth: 'oauth',  // 'oauth' | 'key' | 'none'
   url: 'https://api.githubcopilot.com/mcp/', transport: 'http',
-  // or: command: 'npx', args: ['-y', '@scope/server', '{{PATH}}'],
+  // or: command: 'npx', args: ['-y', '@scope/server@1.2.3', '{{PATH}}'],  // always an exact version
   keys: [K('clientId', 'OAuth client ID', 'oauth', 'clientId', { required: true })],
   docs: 'https://github.com/github/github-mcp-server', tags: ['code'], popular: true,
   note: 'Shown on the card when there is a manual step.',
@@ -218,6 +222,11 @@ A key is `K(field, label, kind, into, extra)`:
 `npm test` in `showcase/tauri/sidecar`. `test/connectors.test.mjs` checks ids, transports, placeholders, optional
 keys, OAuth client IDs, reconnect, safety, sign-in and chat tools; `test/connectorpanel.test.mjs` drives the real
 panel DOM. A new entry appears in the panel automatically: the sidecar sends the whole catalog in the panel state.
+
+To raise a pinned version: check it exists and isn't deprecated or yanked (`npm view <package>@<version>`, or
+`https://pypi.org/pypi/<package>/<version>/json`), read what changed, and change it in `CATALOG` (`package@1.2.3` for
+`npx`, `package==1.2.3` for `uvx`). It has to be more than two days old. Connections already saved keep their version
+until they're set up again. Servers from `modelcontextprotocol/servers-archived` are unmaintained and don't go in.
 
 Prefer a service's own hosted server over a package you have to run, and link its own docs. Endpoints and auth
 rules change: update the entry from the official docs rather than teaching the model a workaround.
