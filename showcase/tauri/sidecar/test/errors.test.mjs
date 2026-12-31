@@ -1,6 +1,7 @@
 // Errors as people see them: one short line, never the raw error; the raw error only in Copy details, scrubbed. Run: npm test
 import assert from 'node:assert/strict';
 import { AREA_NAMES, GUIDE_LINE, GUIDE_LINKED, MAX_LINE, detailsText, everyLine, explain } from '../errors.mjs';
+import { GOOGLE_FREE, GOOGLE_PREPAID, OPENAI_EMPTY } from './quotatexts.mjs';
 
 // ---- every line, under every name it might carry: short, one line, plain words
 const NAMES = [undefined, 'ChatGPT', 'Claude', 'OpenAI', 'Anthropic', 'Kimi (Moonshot)', 'Xiaomi (MiMo)', 'Hugging Face', 'A Provider With A Very Long Name Indeed', '{"x":1}\n<b>"hi"</b> 500'];
@@ -90,6 +91,12 @@ const CASES = [
   ['reply', new Error('Not logged in'), 'OpenAI', 'My OpenAI login stopped working. Sign in again.'],
   ['reply', new Error('429 Too Many Requests: rate limit reached'), 'OpenAI', "I've hit this model's usage limit. Pick another model."],
   ['reply', new Error('You exceeded your current quota (insufficient_quota)'), 'OpenAI', 'This account is out of credit. Top up or switch model.'],
+  // #60: Google's free allowance used up says "billing" too, but nobody is out of credit.
+  ['reply', new Error(GOOGLE_FREE), 'Gemini', "I've hit this model's usage limit. Pick another model."],
+  ['reply', new Error(GOOGLE_PREPAID), 'Gemini', 'This account is out of credit. Top up or switch model.'],
+  ['reply', new Error('Gemini API error (402): {"error":{"code":402,"status":"RESOURCE_EXHAUSTED"}}'), 'Gemini', 'This account is out of credit. Top up or switch model.'],
+  ['reply', new Error(OPENAI_EMPTY), 'OpenAI', 'This account is out of credit. Top up or switch model.'],
+  ['reply', new Error('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'), 'Anthropic', 'This account is out of credit. Top up or switch model.'],
   ['reply', new Error('529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'), 'Anthropic', 'Anthropic is having trouble right now. Try again soon.'],
   ['reply', new Error('prompt is too long: 250000 tokens > 200000 maximum'), 'Anthropic', 'This chat got too long. Start a new one.'],
   ['reply', new Error('The model `gpt-9` does not exist or you do not have access to it.'), 'OpenAI', "That model isn't available. Pick another one."],
