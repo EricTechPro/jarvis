@@ -1,7 +1,7 @@
 // What the model is told about each system, and which features each one gets. Run: npm test
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { canCircle, canLive, canSnap, micSettingsUrl, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, highlightChord, samePair, seesPointer, writeChord, writeChords } from '../platform.mjs';
+import { canCircle, canLive, canSnap, micSettingsUrl, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, oldCpu, platformLine, highlightChord, samePair, seesPointer, writeChord, writeChords } from '../platform.mjs';
 
 const win = platformLine('win32', { arch: 'x64', release: '10.0.22631' });
 assert.match(win, /^Platform: Windows 11 on x64\./);
@@ -50,6 +50,10 @@ assert.deepEqual(['darwin', 'win32', 'linux', 'freebsd'].map(canLive), [true, tr
 assert.equal(micSettingsUrl('win32'), 'ms-settings:privacy-microphone');
 assert.equal(micSettingsUrl('darwin'), 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone');
 assert.equal(micSettingsUrl('linux'), null);
+
+// A processor the voice helper would crash on: only when the shell says so (#68).
+assert.match(oldCpu({ JARVIS_OLD_CPU: '1' }), /AVX2/);
+for (const v of [undefined, '', '0']) assert.equal(oldCpu({ JARVIS_OLD_CPU: v }), null);
 
 // Ask About an Area needs the helper's area selection: macOS, and Windows with the helper there.
 assert.ok(canSnap('darwin', '') && canSnap('win32', 'C:\\Jarvis\\jarvis-hands.exe'));

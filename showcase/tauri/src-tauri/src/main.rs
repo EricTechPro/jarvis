@@ -373,6 +373,9 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
 
 /// Runs the voice helper in a one-shot permission mode and returns what it printed.
 fn helper_perms(args: &[&str]) -> Value {
+    if voice::old_cpu() {
+        return json!({ "type": "perms", "unsupported": true, "old_cpu": true });
+    }
     let Some(bin) = voice_binary() else { return json!({ "type": "perms", "unsupported": true }) };
     let out = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output();
     out.ok()

@@ -787,7 +787,7 @@
         picks('Voice mode', [['classic', 'Classic'], ...(state.liveOk === false ? [] : [['live', 'Live']])], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
           { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' }),
         // Where Live can't run it isn't offered; one picked on another computer (or before this) says why it's Classic.
-        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveSaved ? "You picked Live, but it only runs on Mac and Windows for now, so I'm using Classic." : 'Live, a hands-free call, only runs on Mac and Windows for now.' }) : null),
+        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveWhy ? state.liveWhy : state.liveSaved ? "You picked Live, but it only runs on Mac and Windows for now, so I'm using Classic." : 'Live, a hands-free call, only runs on Mac and Windows for now.' }) : null),
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
@@ -874,9 +874,9 @@
     return [head, tabPanel('listen-panel', t, t === 'talking'
       ? group(null, 'Speak instead of typing.', null,
         toggle('Voice control', v.download
-          ? (v.download.status === 'downloading' ? `Downloading the voice model… ${v.download.pct}%` : v.download.status === 'error' ? 'The download failed' : `Needs a ${v.download.size} download`)
+          ? (v.download.why ? v.download.why : v.download.status === 'downloading' ? `Downloading the voice model… ${v.download.pct}%` : v.download.status === 'error' ? 'The download failed' : `Needs a ${v.download.size} download`)
           : v.keys ? `Hold ${v.keys} to talk` : 'Press your talk shortcut to talk', v.on, () => act('voice'), 'voice'),
-        v.download && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry the download' : `Download (${v.download.size})`, () => act('voicedl'), { k: 'voicedl' })) : null,
+        v.download && !v.download.why && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry the download' : `Download (${v.download.size})`, () => act('voicedl'), { k: 'voicedl' })) : null,
         micPicker(v),
         v.mac ? toggle('Mute Mac while talking', 'Other sounds go quiet while you talk', v.mute, () => act('mutetalk'), 'mutetalk') : null,
         v.mac && v.on ? speakPicker(v) : null)
