@@ -172,7 +172,7 @@
         const vm = state?.voiceModel;
         if (!state?.voice || !vm) return [];
         return [
-          { id: 'mic', title: 'Microphone', desc: this.sys.input === false ? 'No microphone found yet. Plug one in.' : 'So you can talk to me.', pane: 'privacy-microphone' },
+          ...(vm.unsupported ? [] : [{ id: 'mic', title: 'Microphone', desc: this.sys.input === false ? 'No microphone found yet. Plug one in.' : 'So you can talk to me.', pane: 'privacy-microphone' }]),
           { id: 'voice', title: 'My voice', desc: vm.status === 'error' ? vm.error : vm.status === 'downloading' ? `Downloading ${vm.size}. You can keep going.` : vm.status === 'ready' ? `Speech stays on ${thisPC()}.` : `One-time download, ${vm.size}. Speech stays on this PC.` },
         ];
       }
@@ -194,8 +194,8 @@
       if (id === 'screen' && this.sys.screen === 'granted') return this.shot === 'ok' ? 'granted' : 'unknown';
       return this.sys[id] ?? 'unknown';
     },
-    // A voice download that's under way counts: it carries on after the guide closes.
-    done() { return this.rows().every((r) => this.status(r.id) === 'granted' || (r.id === 'voice' && state.voiceModel.status === 'downloading')); },
+    // A voice download that's under way counts: it carries on after the guide closes. So does voice that can't run here.
+    done() { return this.rows().every((r) => this.status(r.id) === 'granted' || (r.id === 'voice' && (state.voiceModel.status === 'downloading' || state.voiceModel.unsupported))); },
     async allow(r) {
       if (r.id === 'voice') { send({ type: 'ob_voice_model' }); act('hype'); quip('Downloading! Keep going', 3); return; }
       this.waiting = r.id; this.asked[r.id] = true; this.render();
@@ -251,6 +251,7 @@
         let side;
         if (r.id === 'voice' && st === 'granted') side = okMark('Ready');
         else if (r.id === 'voice' && state.voiceModel.status === 'downloading') side = dlMeter(state.voiceModel);
+        else if (r.id === 'voice' && state.voiceModel.unsupported) side = el('span'); // nothing to retry
         else if (r.id === 'voice') side = el('button', { className: `px btn ${state.voiceModel.status === 'error' ? 'ghost' : 'primary'}`, type: 'button', textContent: state.voiceModel.status === 'error' ? 'Retry' : 'Download', onclick: () => this.allow(r) });
         else if (r.id === 'screen' && this.shot === 'checking') side = el('span', { className: 'waiting', textContent: 'Checking…' });
         else if (r.id === 'screen' && this.shot === 'failed') side = el('span', { className: 'pair' },
@@ -798,7 +799,7 @@
     tryLabel() {
       const k = state?.keys, vm = state?.voiceModel; if (!k) return;
       const tl = $('try-label');
-      if (!isMac() && vm && vm.status !== 'ready') tl.replaceChildren(vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
+      if (!isMac() && vm && vm.status !== 'ready') tl.replaceChildren(vm.unsupported ? 'Voice needs a newer processor, so you type to me.' : vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
       // Once talking worked, the next try teaches drawing (circle something while holding the keys).
       else if (canCircle() && keys.heard && !keys.drew) tl.replaceChildren('Now hold ', capsEl(capsFor(k.talk)), ' and circle something as you ask');
       // Wayland: a button stands in for the talk shortcut, which may not be bound yet.
@@ -1450,7 +1451,7 @@
       case 'mode': if (msg.mode === 'chat' && !at('chat')) { const i = STEPS.findIndex((s) => s.name === 'chat'); if (i >= 0) go(i); } break;
       case 'voice_model':
         if (!state) break;
-        state.voiceModel = { status: msg.status, done: msg.done, total: msg.total, error: msg.error, size: msg.size };
+        state.voiceModel = { status: msg.status, done: msg.done, total: msg.total, error: msg.error, size: msg.size, unsupported: msg.unsupported };
         if (at('perms')) perms.progress();
         if (at('keys')) keys.tryLabel();
         break;
