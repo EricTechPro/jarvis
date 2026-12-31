@@ -107,7 +107,7 @@ await p1;
   // Removed while the browser was open: it doesn't come back.
   await mcp.add({ name: 'gone', url: 'https://mcp.example.com/mcp', auth: 'oauth' });
   fake.login = async (c) => { await mcp.remove('gone'); await signins.patch(c.name, { tokens: { access_token: 'late' } }); return { ok: true }; };
-  assert.equal(await mcp.login('gone', () => {}), null);
+  await assert.rejects(mcp.login('gone', () => {}), /removed meanwhile/, 'and nothing says it is connected');
   assert.ok(!mcp.has('gone'));
   assert.deepEqual(await signins.get('gone'), {});
   fake.login = login;

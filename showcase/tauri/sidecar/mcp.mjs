@@ -276,7 +276,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   function replace(spec, { onUrl = null } = {}) {
     const { name } = spec;
     if (logins.has(name)) return Promise.reject(new Error(`${name} is already waiting for a sign-in: finish it in your browser first.`));
-    const p = doReplace(spec, onUrl).finally(() => { logins.delete(name); switched.delete(name); });
+    const w = waits.open(name), p = doReplace(spec, onUrl, w).finally(() => { logins.delete(name); w.done(); switched.delete(name); });
     logins.set(name, p);
     return p;
   }
@@ -285,13 +285,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   const plainOf = (o) => JSON.stringify(Object.entries(o ?? {}).filter(([, v]) => !isSecretMark(v)).sort(([x], [y]) => (x < y ? -1 : 1)));
   const sameServer = (a, b, was, now) => !a.missing.length && !b.missing.length && a.cfg.url === b.cfg.url && a.cfg.command === b.cfg.command
     && JSON.stringify(a.cfg.args ?? []) === JSON.stringify(b.cfg.args ?? []) && ['env', 'headers'].every((f) => plainOf(was[f]) === plainOf(now[f]));
-  async function doReplace(spec, onUrl) {
+  async function doReplace(spec, onUrl, w) {
     const { name } = spec, { entry, values } = prepare(spec), gone = () => new Error(`${name} was removed meanwhile, so nothing was changed.`);
     if (!read().mcpServers[name]) throw new Error(`No connection called ${name}.`);
     const said = {};
     switched.set(name, said);
     let record = {};
-    if (onUrl) ({ record } = await signIn(name, { ...toConfig(name, entry), headers: { ...spec.headers, ...spec.secretHeaders } }, values['oauth:clientSecret'], onUrl, { force: true }));
+    if (onUrl) ({ record } = await signIn(name, { ...toConfig(name, entry), headers: { ...spec.headers, ...spec.secretHeaders } }, values['oauth:clientSecret'], onUrl, w, { force: true }));
     // The new one works. What the old one had stays at hand until the new one is connected. Read only now: the browser
     // may have been open for minutes.
     const old = read().mcpServers[name];
@@ -367,7 +367,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
 
   async function setEnabled(name, on) {
-    if (switched.has(name)) switched.get(name).on = !!on;
+    if (switched.has(name)) switched.get(name).on = !!on; // a new setup goes on, and ends up off
+    else if (!on) waits.stop(name, 'It was switched off.');
     const e = await change((all) => {
       if (!all[name]) return false;
       all[name].enabled = !!on;
@@ -375,7 +376,6 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
       return all[name];
     });
     if (!e) return null;
-    if (!on && !switched.has(name)) waits.stop(name, 'It was switched off.'); // a new setup goes on, and ends up off
     if (!on) { if (mgr) await mgr.disconnect(name).catch(() => {}); live.delete(name); return null; }
     await ready();
     return connect(name, e);
@@ -399,13 +399,14 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
    *  signal: stops it. */
   function login(name, onUrl, { force = false, signal = null } = {}) {
     if (logins.has(name)) { waits.again(name, onUrl); return logins.get(name); }
-    const stop = () => waits.stop(name, 'It was stopped.');
-    const p = doLogin(name, onUrl, { force }).finally(() => { logins.delete(name); signal?.removeEventListener('abort', stop); });
-    logins.set(name, p);
+    const w = waits.open(name), stop = () => waits.stop(name, 'It was stopped.');
+    if (signal?.aborted) stop();
     signal?.addEventListener('abort', stop, { once: true });
+    const p = doLogin(name, onUrl, w, force).finally(() => { logins.delete(name); w.done(); signal?.removeEventListener('abort', stop); });
+    logins.set(name, p);
     return p;
   }
-  async function doLogin(name, onUrl, { force = false } = {}) {
+  async function doLogin(name, onUrl, w, force) {
     const e = read().mcpServers[name];
     if (!e) throw new Error(`No connection called ${name}.`);
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
@@ -416,20 +417,25 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const { cfg } = await resolved(name, e);
     const clientSecret = (await secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null))
       || (isGoogle(e.url) && !e.oauth?.noSecret ? await secrets.get(providerSecretName('google')).catch(() => null) : null);
-    const { asked, record } = await signIn(name, cfg, clientSecret, onUrl, { force, saved });
+    const { asked, record } = await signIn(name, cfg, clientSecret, onUrl, w, { force, saved });
+    if (w.why) throw new Error(w.why); // while what it got was read
     // A fresh sign-in was wanted and it let us in without one, as before the call it refused: nothing has changed.
     if (was && force && !asked) throw new Error(`${name} didn't ask for a sign-in, so the tools that need one still won't work.`);
-    // The user may have removed the connection while the browser was open: don't resurrect it.
-    if (!read().mcpServers[name]) return null;
     await signins.put(name, record);
     await setAuthFailed(name, null);
     if (was && !asked) reused.add(name); else reused.delete(name);
-    return connect(name, read().mcpServers[name]);
+    const r = await connect(name, read().mcpServers[name]), now = read().mcpServers[name];
+    if (now && now.enabled !== false) return r;
+    // Removed or switched off while it was saved or connected: it doesn't come back.
+    await mgr?.disconnect(name).catch(() => {});
+    live.delete(name);
+    if (!now) await signins.clear(name).catch(() => {});
+    throw new Error(w.why ?? 'It was switched off.');
   }
 
   // The sign-in itself, under a name of its own and only in memory: what it gives is kept by the caller once it worked, so
   // one that fails or is abandoned in the browser costs nothing. → { record, asked: the browser was opened }
-  async function signIn(name, cfg, clientSecret, onUrl, { force = false, saved = {} } = {}) {
+  async function signIn(name, cfg, clientSecret, onUrl, w, { force = false, saved = {} } = {}) {
     const as = trialName(name);
     await signins.put(as, { clientInformation: saved.clientInformation, ...(force ? {} : { tokens: saved.tokens }) });
     try {
@@ -443,8 +449,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
       // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
       // SDK through its normal authorization redirect. Once tokens are saved, the SDK overrides this header.
       const loginCfg = { ...cfg, name: as, oauth: { ...cfg.oauth, callbackPort }, ...(force ? { headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : {}) };
-      const m = await getManager(), r = await waits.run(name, (open) => m.login(loginCfg, open), onUrl), { asked } = r;
-      if (r.noPage && !force) return await signIn(name, cfg, clientSecret, onUrl, { force: true, saved }); // the saved one kept the page from opening
+      const m = await getManager(), r = await w.attempt((open) => m.login(loginCfg, open), onUrl), { asked } = r;
+      if (r.noPage && !force) return await signIn(name, cfg, clientSecret, onUrl, w, { force: true, saved }); // the saved one kept the page from opening
       if (!r.ok) throw new Error(scrub(plain(r.error), [...Object.values(cfg.headers ?? {}), clientSecret]) || 'Sign-in didn\'t finish.');
       const { clientInformation, tokens } = await signins.get(as);
       return { asked, record: { clientInformation, tokens } };

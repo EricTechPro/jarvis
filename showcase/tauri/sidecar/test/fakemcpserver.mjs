@@ -13,9 +13,9 @@ export const FAKE_TOOLS = [
  *  skipped (any code will do), /token checks the app and hands out signIn.token, and a call or a wrong token gets a 401.
  *  signIn.down: /token answers 503 for now; signIn.revoked: it takes no refresh token any more.
  *  guard: (tool name, token) → may this call run? (default: none may); all: connecting needs it too. oauth: (form) →
- *  [status, body] of its token address.
+ *  [status, body] of its token address. delay: { ms } before each answer, changed at will.
  *  Starts the server; resolves { url, calls, close }. calls: every JSON-RPC method seen, with its params. */
-export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', signIn = null, guard = () => false, all = false, oauth = () => [400, { error: 'invalid_grant' }] } = {}) {
+export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', signIn = null, guard = () => false, all = false, delay = null, oauth = () => [400, { error: 'invalid_grant' }] } = {}) {
   if (signIn) lazyAuth ??= 'no-register';
   const calls = [];
   const server = http.createServer((req, res) => {
@@ -40,7 +40,8 @@ export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null
     if (token && req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}'); return; }
     let body = '';
     req.on('data', (c) => { body += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
+      if (delay?.ms) await new Promise((r) => setTimeout(r, delay.ms));
       const msgs = [].concat(JSON.parse(body));
       const bearer = req.headers.authorization, good = signIn && bearer === `Bearer ${signIn.token}`;
       if (lazyAuth && !good && ((signIn && bearer) || msgs.some((m) => (all || m.method === 'tools/call') && !guard(m.params?.name, (bearer ?? '').slice(7))))) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
