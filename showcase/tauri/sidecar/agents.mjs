@@ -169,19 +169,23 @@ const REPORT_MAX = 1200;
  *  → { error } or { result: { outcome, report, place, needs_you, files: [{ path, rel, name, what }] } } */
 // The launch is the request's reply: once send_agent runs, the chat's other tools are refused until the next request
 // (it once took a screenshot of the whole screen right after launching a currency lookup).
-export function holdAfterLaunch(tools, requestOf) {
+// → hold(tools): wraps each tool in place. Call it again for tools that come later, so they go by the same launches.
+export function launchHold(requestOf) {
   let launchedIn = null;
-  for (const t of tools) {
-    const run = t.execute;
-    t.execute = async (args, ctx) => {
-      if (t.name !== 'send_agent' && launchedIn != null && launchedIn === requestOf()) return 'Not done: an agent just launched, and the launch is your whole reply to this request. Stop now and write nothing more.';
-      const out = await run(args, ctx);
-      if (t.name === 'send_agent') launchedIn = requestOf();
-      return out;
-    };
-  }
-  return tools;
+  return (tools) => {
+    for (const t of tools) {
+      const run = t.execute;
+      t.execute = async (args, ctx) => {
+        if (t.name !== 'send_agent' && launchedIn != null && launchedIn === requestOf()) return 'Not done: an agent just launched, and the launch is your whole reply to this request. Stop now and write nothing more.';
+        const out = await run(args, ctx);
+        if (t.name === 'send_agent') launchedIn = requestOf();
+        return out;
+      };
+    }
+    return tools;
+  };
 }
+export const holdAfterLaunch = (tools, requestOf) => launchHold(requestOf)(tools);
 
 export function checkFinish(args, { dir, deliverTo = null, returns = 'files' } = {}) {
   const outcome = String(args?.outcome ?? '').replace(/\s+/g, ' ').trim();

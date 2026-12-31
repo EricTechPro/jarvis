@@ -2,6 +2,7 @@
 // Pure functions so every rule is tested (test/safety.test.mjs). When unsure, ask; never guess "safe".
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import os from 'node:os';
 import nodePath from 'node:path';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
@@ -604,8 +605,9 @@ const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[?::1\]?)$/i;
 
 /** A server about to be added: { name, command, args } (runs on this computer) or { name, url } (a remote one).
  *  Never SAFE: adding one always asks, even with Allow prompts skipped. BLOCK for shells, inline code, a command line
- *  smuggled into the arguments, or an address that isn't https (http only on this computer) or carries a password. */
-export function checkMcpServer({ name, command, args = [], url } = {}) {
+ *  smuggled into the arguments, or an address that isn't https (http only on this computer) or carries a password. Also
+ *  for a Filesystem server given a whole home folder or drive. */
+export function checkMcpServer({ name, command, args = [], url, home = os.homedir() } = {}) {
   if (!MCP_NAME.test(String(name ?? ''))) return verdict(BLOCK, 'The name must be 1 to 32 letters, digits, dashes or underscores.');
   if (!!command === !!url) return verdict(BLOCK, 'A connection needs either a command (a server on this computer) or a url (a remote one), not both.');
   if (url) {
@@ -623,19 +625,174 @@ export function checkMcpServer({ name, command, args = [], url } = {}) {
   const prog = slash(command).split('/').pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
   if (MCP_NO_RUN.has(prog)) return verdict(BLOCK, `${prog} can run anything, so it can't start a connection. Use the server's own command (npx, uvx, docker or its program).`);
   if (all.slice(1).some((a) => INLINE_CODE.has(a.toLowerCase()))) return verdict(BLOCK, 'Inline code in the arguments is blocked; use the server\'s own package or program.');
+  const at = all.findIndex((a) => FS_SERVER.test(slash(a)));
+  for (const dir of at < 0 ? [] : all.slice(at + 1).filter((a) => a && !a.startsWith('-'))) {
+    if (isWholeDrive(dir, home)) return verdict(BLOCK, `${dir} is your whole home folder or a whole drive, with your keys and other apps' data in it. Pick a folder inside it.`);
+    const v = checkRead(dir, home, { recursive: true });
+    if (v.level === BLOCK) return verdict(BLOCK, v.reason);
+  }
   return verdict(ASK, `Run ${all.join(' ').slice(0, 300)}`);
 }
+const FS_SERVER = /(?:^|\/)server-filesystem(?:@[^/]*)?$/;
+// The home folder, anything that holds it, or the top of a drive.
+function isWholeDrive(p, home) {
+  const fold = (x) => x.toLowerCase(), h = bothOf(norm(home, home)).map(fold);
+  return bothOf(norm(p, home)).map(fold).some((a) => a === '/' || /^[a-z]:\/?$/.test(a) || /^\/(?:users|home)$/.test(a)
+    || /^\/(?:volumes|mnt)(?:\/[^/]+)?$|^\/(?:run\/)?media(?:\/[^/]+){0,2}$/.test(a) || h.some((x) => x === a || x.startsWith(`${a}/`)));
+}
+
+// Arguments of a connected tool that say where a file or folder is.
+const PATH_ARG = /(?:^|_)(?:paths?|files?|filenames?|filepaths?|dirs?|directory|directories|folders?|source|src|destination|dest|target|root|cwd|uris?)(?:_|$)/;
+/** The paths in a call to a server on this computer, through the rules for read_file (checkRead): the first one that's
+ *  blocked, or null. A path that isn't absolute is looked for in each of the server's own folders (roots). */
+function blockedPath(name, args, { roots = [] } = {}, home) {
+  const recursive = /(?:^|_)(?:tree|search|find|glob|grep|walk)(?:_|$)/.test(snake(name));
+  const check = (text) => {
+    let p = text.trim();
+    if (/^file:\/\//i.test(p)) { p = p.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/(?=[a-z]:)/i, ''); try { p = decodeURIComponent(p); } catch {} }
+    const s = slash(p), whole = isAbs(s) || /^~(?:\/|$)/.test(s);
+    for (const at of whole || !roots.length ? [s] : roots.map((r) => `${slash(r)}/${s}`)) {
+      const v = checkRead(at, home, { recursive: recursive && (whole || roots.length > 0) });
+      if (v.level === BLOCK) return verdict(BLOCK, v.reason);
+    }
+    return null;
+  };
+  const walk = (v, isPath, depth) => {
+    if (typeof v === 'string') return isPath && v.trim() ? check(v) : null;
+    if (v === null || typeof v !== 'object' || depth > 8) return null;
+    for (const [k, x] of Object.entries(v)) { const b = walk(x, Array.isArray(v) ? isPath : PATH_ARG.test(snake(k)), depth + 1); if (b) return b; }
+    return null;
+  };
+  return walk(args, false, 0);
+}
+
+const SECRET_WORD = '(?:key|token|secret|password|passwd|pwd|authorization|auth(?![a-z]))';
+// Short ones, only as a word of their own: --pat but not --path, sig= but not design=.
+const SECRET_SHORT = '(?:pat|pass|passphrase|sig|signature|jwt|sas|creds?|credentials?)(?![a-z])';
+const SECRET_ARG = new RegExp(`^-{0,2}(?:[\\w.-]*${SECRET_WORD}[\\w.-]*|(?:[\\w.-]*[_.-])?${SECRET_SHORT})[=:].+|://[^\\s/@:]*:[^\\s/@]+@|\\b(?:bearer|basic)\\s+\\S{6,}`, 'i');
+const SECRET_FLAG = new RegExp(`^--?(?:[\\w-]*${SECRET_WORD}|(?:[\\w-]*[_-])?${SECRET_SHORT})$`, 'i');
+const SECRET_NAME = new RegExp(`${SECRET_WORD}|(?:^|[^a-z])${SECRET_SHORT}`, 'i');
+const PLACEHOLDER = /\{\{[A-Z0-9_]+\}\}/;
+
+/** Whether a setting (an environment variable, a header) holds a key or password, by its name or how its value looks. */
+export const isSecretSetting = (name, value) => SECRET_NAME.test(String(name)) || SECRET_ARG.test(String(value));
+
+// `-p x` is a password for some programs, and a port, a file or a package (npx -p) for others.
+const PLAIN_P = /^(?:[\d.]+:)*\d+(?:-\d+)?(?:\/(?:tcp|udp))?$|^(?:~|\.{1,2})?[\\/]|^[a-z]:[\\/]|\.(?:json|jsonc|ya?ml|toml|[cm]?[jt]s)$/i;
+const RUNNERS = new Set(['npx', 'npm', 'pnpm', 'pnpx', 'yarn', 'bunx', 'bun']);
+const isPasswordP = (list, i, command) => list[i - 1] === '-p' && !list[i].startsWith('-') && !PLAIN_P.test(list[i])
+  && !(RUNNERS.has(slash(command).split('/').pop().toLowerCase().replace(/\.(exe|cmd)$/, '')) && list.slice(0, i - 1).every((a) => a.startsWith('-')));
+
+// A part of an address's path that is a key: a UUID, or a long string whose letters and digits change too often to be
+// words, dates or an account number; also anything with a digit right after /token/ or /key/.
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function isPathKey(part, before) {
+  let p = part;
+  try { p = decodeURIComponent(part); } catch {}
+  if (UUID.test(p)) return true;
+  if (!/^[\w.~:=+-]+$/.test(p) || !/\d/.test(p)) return false;
+  if (/^(?:api-?)?(?:key|token|secret)s?$/i.test(before) && p.length >= 8) return true;
+  const bare = p.replace(/[^a-z0-9]/gi, '');
+  return bare.length >= 20 && /[a-z]/i.test(bare) && bare.match(/[A-Z]?[a-z]+|[A-Z]+|\d+/g).length >= bare.length / 3.5;
+}
+// An address with the keys in its query and path swapped for what keep(value) gives.
+const splitAddress = (text, keep) => String(text)
+  .replace(/([?&])([^=&#?\s]+)=([^&#\s]+)/g, (all, q, k, v) => (PLACEHOLDER.test(v) || !SECRET_NAME.test(k) ? all : `${q}${k}=${keep(v)}`))
+  .replace(/(:\/\/[^\s/?#]+)(\/[^\s?#]*)/, (_all, host, p) => host + p.split('/').map((part, i, l) => (PLACEHOLDER.test(part) || !isPathKey(part, l[i - 1] ?? '') ? part : keep(part))).join('/'));
+
+/** Takes passwords and keys out of a server's arguments (--token x, TOKEN=x, postgres://user:x@host) and address
+ *  (?api_key=x, /s/<key>/mcp), leaving {{NAME}}s: { args, url, secrets: { NAME: value } }. What's a {{NAME}} already
+ *  stays. In an address they go back in with fillUrl, in arguments as they are. command: tells what -p means. */
+export function splitSecrets({ command = '', args = [], url } = {}) {
+  const secrets = {};
+  const list = (Array.isArray(args) ? args : []).map(String);
+  const taken = new Set([...list, String(url ?? '')].flatMap((t) => t.match(/\{\{[A-Z0-9_]+\}\}/g) ?? []).map((m) => m.slice(2, -2)));
+  // The first name of its kind that isn't in use: name(0), name(1), …
+  const keepAs = (name, value) => { let n = 0; while (taken.has(name(n))) n++; const id = name(n); taken.add(id); secrets[id] = value; return `{{${id}}}`; };
+  const out = list.map((a, i) => {
+    const keep = (v) => keepAs((n) => (n ? `ARG${i}_${n + 1}` : `ARG${i}`), v);
+    if (!PLACEHOLDER.test(a) && (SECRET_ARG.test(a) || (SECRET_FLAG.test(list[i - 1] ?? '') && !a.startsWith('-')) || isPasswordP(list, i, command))) return keep(a);
+    return a.includes('://') ? splitAddress(a, keep) : a;
+  });
+  const address = url && splitAddress(url, (v) => {
+    let plain = v;
+    try { plain = decodeURIComponent(v); } catch {}
+    // One that encoding wouldn't give back as it's written (a bare + or /) is kept, and put back, as it's written.
+    const raw = encodeURIComponent(plain) !== v;
+    return keepAs((n) => `${raw ? 'URLRAW' : 'URL'}${n}`, raw ? v : plain);
+  });
+  return { args: out, url: address, secrets };
+}
+/** How a kept value goes back into an address (see splitSecrets): encoded, unless it was kept as written. */
+export const fillUrl = (value, name) => (/^URLRAW\d+$/.test(name) ? String(value) : encodeURIComponent(value));
 
 // Verbs that act on the world: a tool named like this always asks, whatever the server says about it.
 const MCP_RISKY = /(?:^|_)(send|delete|remove|destroy|erase|wipe|drop|purge|truncate|pay|purchase|buy|charge|transfer|withdraw|refund|publish|post|tweet|reply|forward|invite|share|cancel|revoke|unsubscribe|deploy|kill|terminate)(?:_|$)/;
-const snake = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
+const snake = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
 
-/** A call to a connected server's tool: { name, annotations }. A read-only tool (readOnlyHint, not destructive, not
+/** A call to a connected server's tool: { name, annotations, args, local }. local ({ roots }: the folders it was given)
+ *  is for one that runs on this computer: a path in its args that read_file wouldn't read is BLOCKed. Otherwise a read-only tool (readOnlyHint, not destructive, not
  *  named like an action) is SAFE. Anything else ASKs; `always` (destructive, or named send/delete/pay…) means even
  *  "Skip Allow prompts" doesn't skip it. */
-export function checkMcpCall({ name, annotations } = {}) {
-  const a = annotations ?? {};
+export function checkMcpCall({ name, annotations, args, local = null, home = os.homedir() } = {}) {
+  const a = annotations ?? {}, blocked = local ? blockedPath(name, args, local, home) : null;
+  if (blocked) return { ...blocked, always: true };
   if (a.destructiveHint === true || MCP_RISKY.test(snake(name))) return { ...verdict(ASK, 'It can change, send or delete things.'), always: true };
   if (a.readOnlyHint === true) return verdict(SAFE);
   return { ...verdict(ASK, "The server doesn't say it only reads."), always: false };
+}
+
+// What "Always allow" on a connection covers: making, changing or looking up the everyday things below, by the tool's
+// whole name (an app's own name may come first). A list of what's allowed, not of what isn't: servers name their tools
+// however they like, so any name that isn't known here asks.
+const MCP_ROUTINE = /^(?:(?:notion|linear|jira|confluence|github|gitlab|asana|todoist|clickup|trello|monday)_)?(?:create|add|save|update|edit|get|list|search|find)_(?:issue|sub_?issue|task|subtask|todo|card|checklist|note|page|block|document|doc|label|tag|draft)s?$/;
+// An argument that names people, or that shares, removes or runs something, makes a routine call one to ask about.
+const MCP_ASK_ARG = /(?:^|_)(?:to|cc|bcc|recipients?|attendees?|guests?|invite[ds]?|invitees?|members?|assign|assigned|assignees?|participants?|collaborators?|reviewers?|approvers?|watchers?|followers?|subscribers?|emails?|phones?|address(?:es)?|users?|usernames?|people|persons?|contacts?|customers?|channels?|chats?|mentions?|notify|notifications?|audience|send|share[ds]?|sharing|public|publish(?:ed)?|visibility|permissions?|access|roles?|delete[ds]?|remove[ds]?|trash(?:ed)?|archived?|webhooks?|command|script|sql)(?:_|$)/;
+const given = (v) => v !== null && v !== undefined && v !== false && v !== '' && !(typeof v === 'object' && !Object.keys(v).length);
+function asksByArgs(v, depth = 0) {
+  if (typeof v === 'string') {
+    if (/@\w/.test(v)) return true; // an email address, or someone mentioned
+    if (!/^\s*[[{]/.test(v)) return false;
+    try { return asksByArgs(JSON.parse(v), depth + 1); } catch { return false; } // arguments packed into a string
+  }
+  if (v === null || typeof v !== 'object') return false;
+  if (depth > 8) return true; // too deep to tell
+  return Object.entries(v).some(([k, x]) => (!Array.isArray(v) && MCP_ASK_ARG.test(snake(k)) && given(x)) || asksByArgs(x, depth + 1));
+}
+
+/** "Always allow" on one connection (off unless they turned it on in the panel): whether this call, for which
+ *  checkMcpCall gave verdict v, goes ahead without asking. Only a routine one does (MCP_ROUTINE), when nothing in its
+ *  args makes it more than that: never a blocked call, or one that's always asked. */
+export const connectionAllows = ({ name, args } = {}, v, on) => on === true && v?.level === ASK && v.always === false && MCP_ROUTINE.test(snake(name)) && !asksByArgs(args);
+
+// Who or what a call acts on, then what it says: these come first in the question, so they can't be pushed out of sight.
+const MCP_WHO = /^(?:to|cc|bcc|from|recipients?|attendees?|guests?|invitees?|members?|assignees?|channels?|chats?|rooms?|spaces?|threads?|users?|usernames?|emails?|phones?|address(?:es)?|accounts?|customers?|repo|repository|owner|url|path|file|database|table)(?:_(?:ids?|names?|emails?|address(?:es)?|numbers?|list))?$/;
+const MCP_WHAT = /^(?:subject|title|name|summary|amount|currency|body|html|text|message|content|markdown|description|comment|query|sql|command|script|code)(?:_[a-z]+)?$/;
+const WHO_MAX = 700, VALUE_MAX = 300, ROWS_MAX = 30;
+// One line, with nothing in it that hides or reorders what's read (control, zero-width and text-direction characters).
+const flatText = (v) => String(v).replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' / ').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, ' ').trim();
+const cut = (s, n) => (s.length > n ? `${s.slice(0, n)}… (${s.length - n} more characters)` : s);
+
+/** The Allow question for a connected server's tool: the server and tool, then every argument on its own line, who
+ *  it goes to first and what it says next. Anything shortened or left out says so. */
+export function describeMcpCall({ server, name, args } = {}) {
+  const rows = [];
+  const walk = (v, at, depth) => {
+    const list = Array.isArray(v);
+    if (v === null || typeof v !== 'object' || depth > 5 || (list && v.every((x) => x === null || typeof x !== 'object'))) {
+      const text = list ? v.map(flatText).join(', ') : v !== null && typeof v === 'object' ? flatText(JSON.stringify(v)) : flatText(v);
+      const keys = at.map((k) => snake(k));
+      const rank = keys.some((k) => MCP_WHO.test(k)) ? 0 : keys.some((k) => MCP_WHAT.test(k)) ? 1 : 2;
+      rows.push({ rank, key: cut(flatText(at.join('.')), 60), text: cut(text, rank ? VALUE_MAX : WHO_MAX) || '(empty)' });
+      return;
+    }
+    const entries = Object.entries(v);
+    if (!entries.length) return void rows.push({ rank: 2, key: cut(flatText(at.join('.')), 60), text: '(empty)' });
+    for (const [k, x] of entries) walk(x, [...at, list ? String(Number(k) + 1) : k], depth + 1);
+  };
+  for (const [k, v] of Object.entries(args ?? {})) walk(v, [k], 1);
+  rows.sort((a, b) => a.rank - b.rank); // stable: the server's own order within each kind
+  const more = rows.length - ROWS_MAX;
+  return [`${server}: ${flatText(name)}`, ...rows.slice(0, ROWS_MAX).map((r) => `${r.key}: ${r.text}`),
+    ...(more > 0 ? [`…and ${more} more detail${more === 1 ? '' : 's'} not shown (${cut(rows.slice(ROWS_MAX).map((r) => r.key).join(', '), VALUE_MAX)})`] : [])].join('\n');
 }

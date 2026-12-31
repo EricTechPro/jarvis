@@ -103,6 +103,13 @@
     return { li, col: Math.max(0, Math.min(lines[li]?.s.length ?? 0, caret - (lines[li]?.start ?? 0))) };
   };
   R.caretAt = caretAt;
+  // A yes/no question longer than its bubble: how far it scrolls (in lines), where it is, and how many lines are still
+  // out of sight below, which the bubble says above its buttons.
+  R.wrapText = wrap;
+  R.askView = (total, rows, scroll) => {
+    const max = Math.max(0, total - rows), at = clamp(scroll, 0, max);
+    return { max, at, below: Math.max(0, Math.ceil(max - at - 0.05)) };
+  };
 
   // Where the task tag goes: under the body and centred on it (above it when the bubble is below), 8 px inside the
   // visible screen. A bubble beside the body (a permission prompt at the small size: level with the head, growing
@@ -406,7 +413,13 @@
     // A yes/no question: its buttons sit in a row under it instead of the hint.
     const CHOICE_GAP = 8, CHOICE_TOP = 12;
     const choicesW = (bb) => bb.input.choices.labels.reduce((s, l, i) => s + G.chipW(l) + (i ? CHOICE_GAP : 0), 0);
-    const footH = (bb) => (bb.input?.choices ? CHOICE_TOP + G.CHIP_H + 4 : hintH(bb));
+    // One that doesn't fit says so over the buttons, and keeps that row once it's all been seen, so nothing jumps.
+    const MORE_H = 20, moreText = (n) => (n ? `▼ ${n} more line${n === 1 ? '' : 's'} · scroll to read` : 'end of the request');
+    const isAsk = (bb) => !!bb.input?.choices && !bb.text;
+    const linesOf = (bb) => (isAsk(bb) ? bb.input.lines : bb.lines);
+    const tallRows = () => Math.max(MAX_LINES, Math.floor((H * 0.62) / (CH * T())));
+    const moreH = (bb) => (isAsk(bb) && bb.input.lines.length > tallRows() ? MORE_H : 0);
+    const footH = (bb) => (bb.input?.choices ? moreH(bb) + CHOICE_TOP + G.CHIP_H + 4 : hintH(bb));
 
     const make = (kind) => ({
       kind, text: '', lines: [{ start: 0, s: '' }], shown: 0, at: [], ended: false, age: 0, wait: 0,
@@ -469,16 +482,17 @@
       const t = T();
       if (bb.kind === 'thought' && !bb.text) return { cols: 4, rows: 1, w: DOTS_W + 6, h: CH * t };
       const maxCols = bb.kind === 'thought' ? THINK_COLS : bb.expanded ? Math.min(72, Math.floor((W - 80) / colW(t))) : MAX_COLS;
-      const maxRows = bb.kind === 'thought' ? THINK_LINES : bb.expanded ? Math.max(MAX_LINES, Math.floor((H * 0.62) / (CH * t))) : MAX_LINES;
+      const maxRows = bb.kind === 'thought' ? THINK_LINES : bb.expanded ? tallRows() : MAX_LINES;
       if (bb.input) {
-        const src = bb.text ? bb.lines : wrap(bb.input.placeholder || ' ', MAX_COLS);
+        const src = bb.text ? bb.lines : bb.input.lines ?? wrap(bb.input.placeholder || ' ', MAX_COLS);
+        const most = isAsk(bb) ? tallRows() : MAX_LINES; // what they're allowing is shown whole when the screen has room
         // A live transcript arrives in jumps, so its bubble is full width from the start and only grows down.
         let cols = bb.input.listen ? MAX_COLS : 18;
         for (const l of src) cols = Math.max(cols, Math.min(l.s.length + 1, MAX_COLS));
-        const rows = clamp(src.length, 1, MAX_LINES);
+        const rows = clamp(src.length, 1, most);
         const meter = bb.input.listen ? (METER + 1) * k.P : 0;
         const footW = bb.input.choices ? choicesW(bb) : hintH(bb) ? G.textW(HINT, HINT_F) : 0;
-        return { cols, rows, maxRows: MAX_LINES, w: Math.max(cols * colW(t), footW), h: rows * CH * t + meter + footH(bb) };
+        return { cols, rows, maxRows: most, w: Math.max(cols * colW(t), footW, moreH(bb) ? G.textW(moreText(src.length), HINT_F) : 0), h: rows * CH * t + meter + footH(bb) };
       }
       const shownLines = bb.lines.filter((l) => l.start < Math.max(1, bb.shown) || l === bb.lines[0]);
       let cols = 4;
@@ -528,9 +542,9 @@
       if (bb.follow) bb.scrollTarget = maxScroll;
       // Typing: keep the caret's line in view, wherever it's been moved to.
       if (bb.input && !bb.input.listen && bb.text) { const { li } = caretAt(bb.lines, bb.input.caret ?? bb.text.length); bb.scrollTarget = clamp(bb.scrollTarget ?? 0, li - inner.rows + 1, li); }
-      bb.scrollTarget = clamp(bb.scrollTarget ?? 0, 0, Math.max(0, bb.lines.length - inner.rows));
+      bb.scrollTarget = R.askView(linesOf(bb).length, inner.rows, bb.scrollTarget ?? 0).at;
       spring(bb.scroll, bb.scrollTarget, bb.input ? 300 : 120, bb.input ? 34 : 18, dt);
-      bb.overflow = bb.lines.length > inner.rows;
+      bb.overflow = linesOf(bb).length > inner.rows;
       bb.rows = inner.rows; bb.cols = inner.cols;
       // Placement: above the head, else below, else beside; always fully inside the visible screen.
       // The thinking tag sits where the reply will open, so it turns into the reply without moving.
@@ -661,6 +675,10 @@
       const ch = bb.input?.choices;
       if (ch) {
         ch.rects = [];
+        if (moreH(bb) && bb.pop.x > 0.6) {
+          const n = R.askView(linesOf(bb).length, bb.rows, bb.scroll.x).below;
+          G.typed(ctx, moreText(n), f.x + padX(bb), f.y + f.h - padY(bb) - footH(bb) + 4 + MORE_H / 2, HINT_F, n ? G.HOT : G.DIM);
+        }
         if (bb.pop.x > 0.6 && !bb.closing) {
           let x = f.x + padX(bb);
           const y = f.y + f.h - padY(bb) - G.CHIP_H - 4;
@@ -674,8 +692,8 @@
       }
       // Long text: a thin scrollbar, and a little chevron while there's more below.
       if (bb.overflow && bb.kind === 'speech') {
-        const bx = f.x + f.w - 7, top = f.y + padY(bb), len = Math.max(4, f.h - padY(bb) * 2);
-        const total = bb.lines.length, frac = bb.rows / total, pos = bb.scroll.x / Math.max(1, total - bb.rows);
+        const bx = f.x + f.w - 7, top = f.y + padY(bb), len = Math.max(4, f.h - padY(bb) * 2 - footH(bb));
+        const total = linesOf(bb).length, frac = bb.rows / total, pos = bb.scroll.x / Math.max(1, total - bb.rows);
         const tl = Math.max(6, len * frac), t0 = top + (len - tl) * clamp(pos, 0, 1);
         ctx.fillStyle = G.rgba(G.ACC, 0.15); ctx.fillRect(bx, top, 2, len);
         ctx.fillStyle = G.ACC; ctx.fillRect(bx, t0, 2, tl);
@@ -703,8 +721,8 @@
       tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       tctx.clearRect(0, 0, iw + 2, ih + 2);
       const dim = bb.kind === 'thought' || (ph && !bb.input.choices);
-      const lines = ph ? wrap(bb.input.placeholder || '', MAX_COLS) : bb.lines;
-      const s0 = ph ? 0 : bb.scroll.x, first = Math.max(0, Math.floor(s0)), last = Math.min(lines.length - 1, first + bb.rows);
+      const lines = ph ? bb.input.lines ?? wrap(bb.input.placeholder || '', MAX_COLS) : bb.lines;
+      const s0 = ph && !isAsk(bb) ? 0 : bb.scroll.x, first = Math.max(0, Math.floor(s0)), last = Math.min(lines.length - 1, first + bb.rows);
       const shown = ph ? 1e9 : Math.floor(bb.shown);
       const shownLines = lines.filter((l) => l.start < shown).length;
       const fadeTop = s0 > 0.02, fadeBot = s0 + bb.rows < shownLines - 0.02;
@@ -1020,6 +1038,8 @@
         bb.input = { placeholder: opts.placeholder ?? '', mask: !!opts.mask, focused: true, caretAt: now, onPress: opts.onPress };
         // choices: buttons instead of typing; onChoose(i) when one is clicked. Nothing is highlighted at first.
         if (opts.choices?.length) bb.input.choices = { labels: opts.choices.map(String), sel: -1, hover: -1, down: -1, rects: [], onChoose: opts.onChoose };
+        // Read from its start: who and what it's about comes first.
+        if (bb.input.choices) { bb.input.lines = wrap(bb.input.placeholder || ' ', MAX_COLS); bb.follow = false; }
         bb.wait = 0;
         return {
           // The keyboard's highlighted button (-1: none).
@@ -1036,6 +1056,8 @@
             bb.input.caretAt = now;
             return this;
           },
+          // Up or down by a page, from the keyboard.
+          scroll(dir) { bb.scrollTarget = (bb.scrollTarget ?? 0) + dir * Math.max(1, (bb.rows ?? 1) - 1); return this; },
           focus(on) { bb.input.focused = on; bb.input.caretAt = now; return this; },
           close() { if (b === bb) close(bb); },
           get closed() { return h.closed; },
@@ -1091,7 +1113,7 @@
         const ch = b.input?.choices;
         if (ch) {
           const i = ch.rects.findIndex((r) => x >= r[0] && x <= r[0] + r[2] && y >= r[1] - 2 && y <= r[1] + r[3] + 3);
-          if (i >= 0) { ch.down = i; ch.onChoose?.(i); } else b.input.onPress?.();
+          if (i >= 0) { ch.down = i; ch.onChoose?.(i); } else { b.scrollTarget = (b.scrollTarget ?? 0) + Math.max(1, b.rows - 1); b.input.onPress?.(); } // a click on the question reads on
           return;
         }
         if (b.input) { b.input.onPress?.(); return; }
@@ -1102,7 +1124,7 @@
         if (!b) return;
         b.follow = false; b.dwell = 0;
         b.scrollTarget = (b.scrollTarget ?? 0) + dy / 40;
-        if (b.scrollTarget >= b.lines.length - b.rows) b.follow = b.ended ? false : true;
+        if (!b.input && b.scrollTarget >= b.lines.length - b.rows) b.follow = b.ended ? false : true;
       },
       pose: (dt) => {
         lookAt = null;

@@ -87,6 +87,16 @@ your-notes/
 
 - Every chat starts with your `AGENTS.md`
 
+## Connections
+
+An app library (Composio-style) for MCP servers: browse a curated list of services in **Abilities → Connections →
+Browse app library**, search or filter by category, and connect with a click — a browser sign-in for OAuth, a masked
+key field for tokens, or straight away for open servers. You can also just ask: “connect my Linear”, “what can you
+connect to?”. Keys are asked for in a hidden input and live in your OS key store, with the sign-ins, never in
+`mcp.json`. Same safety checks as before, in chat or panel.
+
+- Guide and how to add a server: [docs/MCP_CONNECTORS.md](docs/MCP_CONNECTORS.md)
+
 ## Shortcuts
 
 ```md

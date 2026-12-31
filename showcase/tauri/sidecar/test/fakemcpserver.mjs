@@ -9,21 +9,35 @@ export const FAKE_TOOLS = [
 
 /** lazyAuth: like Google's Gmail server, anyone may connect and list the tools, but a call needs a sign-in. 'no-register':
  *  its sign-in service doesn't let apps register themselves; 'register': it does. origin: the address it says it has.
+ *  signIn: { clientId, clientSecret }: that same server with a working sign-in for one registered app: its /authorize is
+ *  skipped (any code will do), /token checks the app and hands out signIn.token, and a call or a wrong token gets a 401.
  *  Starts the server; resolves { url, calls, close }. calls: every JSON-RPC method seen, with its params. */
-export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '' } = {}) {
+export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', signIn = null } = {}) {
+  if (signIn) lazyAuth ??= 'no-register';
   const calls = [];
   const server = http.createServer((req, res) => {
     const reply = (status, o, headers = {}) => res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(o));
     if (lazyAuth && req.url.startsWith('/.well-known/oauth-protected-resource')) return reply(200, { resource: `${origin}/mcp`, authorization_servers: [origin] });
     if (lazyAuth && req.url.startsWith('/.well-known/oauth-authorization-server')) return reply(200, { issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, response_types_supported: ['code'], code_challenge_methods_supported: ['S256'], ...(lazyAuth === 'register' ? { registration_endpoint: `${origin}/register` } : {}) });
     if (lazyAuth && req.url === '/register') { req.on('data', (c) => { reply(201, { ...JSON.parse(String(c)), client_id: 'fake-client' }); }); return; }
+    if (signIn && req.url === '/token') {
+      let form = '';
+      req.on('data', (c) => { form += c; });
+      req.on('end', () => {
+        const f = new URLSearchParams(form);
+        if (f.get('client_id') !== signIn.clientId || f.get('client_secret') !== signIn.clientSecret) return reply(401, { error: 'invalid_client' });
+        reply(200, { access_token: signIn.token, refresh_token: signIn.refresh, token_type: 'Bearer', expires_in: 3600 });
+      });
+      return;
+    }
     if (req.method !== 'POST') { res.writeHead(req.method === 'DELETE' ? 200 : 405).end(); return; }
     if (token && req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}'); return; }
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       const msgs = [].concat(JSON.parse(body));
-      if (lazyAuth && msgs.some((m) => m.method === 'tools/call')) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
+      const bearer = req.headers.authorization, good = signIn && bearer === `Bearer ${signIn.token}`;
+      if (lazyAuth && !good && ((signIn && bearer) || msgs.some((m) => m.method === 'tools/call'))) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
       const out = [];
       for (const m of msgs) {
         calls.push({ method: m.method, params: m.params ?? null });

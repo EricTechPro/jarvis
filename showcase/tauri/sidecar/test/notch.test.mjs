@@ -121,4 +121,23 @@ R.notch.close(); flush(); frames();
   R.notch.close(); flush(); frames(); R.notch.text('a new reply'); frames();
   assert.equal(t.scrollTop, 1000, 'a new reply starts at its newest line');
 }
+// A question longer than the capsule opens at its start (what's asked, who it goes to), says there's more, and scrolls
+// by keyboard too; it's shown exactly as asked, with nothing taken out as Markdown.
+R.notch.close(); flush(); frames();
+{
+  const t = capsule.querySelector('.nc-text'), c = capsule.querySelector('.nc-choices');
+  t.scrollHeight = 1000; t.clientHeight = 140;
+  R.notch.text('a reply before it'); frames();
+  const keys = () => c.children.at(-1).textContent;
+  const h = R.notch.prompt('mail: send__all\nto: a@example.com', ['Allow', "Don't allow"], noop); frames();
+  assert.equal(t.scrollTop, 0, 'from its start');
+  assert.match(keys(), /more/, 'and says there is more');
+  assert.equal(t.children[0].textContent, 'mail: send__all');
+  h.scroll(1);
+  assert.ok(t.scrollTop > 0, 'the arrow keys read on');
+  t.scrollTop = 860; t.fire('scroll');
+  assert.equal(keys(), 'Y or N', 'all of it seen');
+  h.close(); R.notch.text(' more'); frames();
+  assert.equal(t.scrollTop, 1000, 'the reply after it follows its newest line again');
+}
 console.log('notch tests: passed');
