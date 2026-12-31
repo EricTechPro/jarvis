@@ -189,14 +189,18 @@ console.log('mcp ok');
     assert.equal(mail(), 'connected', failWith);
   }
   failWith = 'MCP tool error: Unauthorized';
-  await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), /needs you to sign in/);
+  await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), /for want of a sign-in/);
   assert.equal(mail(), 'needs-login');
   await m.login('mail', () => {}); // the fake opens the browser, then it's signed in
   assert.equal(mail(), 'connected');
   // No sign-in to offer: a server on this computer, or one with a saved key. The error is passed on as it is.
   await m.add({ name: 'local', command: 'notes-mcp' });
   await m.add({ name: 'keyed', url: 'https://keyed.example.com/mcp', secretHeaders: { Authorization: 'Bearer x' } });
-  for (const n of ['local', 'keyed']) {
+  await m.add({ name: 'cookie', url: 'https://cookie.example.com/mcp', secretHeaders: { Cookie: 'x' } });
+  await m.add({ name: 'author', url: 'https://author.example.com/mcp', headers: { 'X-Author': 'x' } });
+  await assert.rejects(T.use_connection.execute({ server: 'author', tool: 'ping' }), /for want of a sign-in/, 'X-Author is no key');
+  await m.remove('author');
+  for (const n of ['local', 'keyed', 'cookie']) {
     await assert.rejects(T.use_connection.execute({ server: n, tool: 'ping' }), (e) => e.message === failWith);
     assert.equal(m.status().find((s) => s.name === n).state, 'connected', n);
     await m.remove(n);
