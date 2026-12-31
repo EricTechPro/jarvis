@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/art/jarvis-orb.gif" width="180" alt="JARVIS, a glowing orb of light that ripples as it speaks">
+<img src="docs/art/codex-clipboard-f4825c83-f0cb-45a6-83a1-dc1e4d4ab21e.gif" width="180" alt="Cosmos, a glowing black hole with a violet and blue accretion disk">
 
-<h1>Jarvis</h1>
+<h1>Cosmos</h1>
 
-<p><strong>Talk to your computer like Jarvis.</strong></p>
+<p><strong>Talk to your computer with Cosmos.</strong></p>
 
 <p>It sees your screen, points, draws, clicks and calls tools, all grounded in your second brain.</p>
 
@@ -27,20 +27,20 @@
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/quiquirito57-del/cosmo/cosmos-theme/get.sh | bash
 ```
 
 Windows (PowerShell):
 
 ```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/EricTechPro/jarvis/main/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
+curl.exe -fsSL https://raw.githubusercontent.com/quiquirito57-del/cosmo/cosmos-theme/get.ps1 | powershell -NoProfile -ExecutionPolicy Bypass -Command -
 ```
 
 Build from source instead:
 
 ```bash
-git clone https://github.com/EricTechPro/jarvis.git
-cd jarvis/showcase/tauri
+git clone --branch cosmos-theme https://github.com/quiquirito57-del/cosmo.git
+cd cosmo/showcase/tauri
 (cd sidecar && npm ci && npm test)
 ./build.sh
 ```
@@ -53,12 +53,12 @@ cd jarvis/showcase/tauri
 # how-it-works.md
 
 1. Hold ⌃ + ⌥ and talk
-2. Jarvis reads your notes
+2. Cosmos reads your notes
 3. It answers out loud
 4. It points, draws or clicks
 ```
 
-<p align="center"><img src="docs/art/jarvis-shows-you-how.gif" width="49%" alt="Jarvis rings the button to click"> <img src="docs/art/jarvis-explains.gif" width="49%" alt="Jarvis sketches an answer on screen"></p>
+<p align="center"><img src="docs/art/codex-clipboard-f4825c83-f0cb-45a6-83a1-dc1e4d4ab21e.gif" width="49%" alt="Cosmos, a glowing black hole with a violet and blue accretion disk"> <img src="docs/art/codex-clipboard-f4825c83-f0cb-45a6-83a1-dc1e4d4ab21e.gif" width="49%" alt="Cosmos, a glowing black hole with a violet and blue accretion disk"></p>
 
 ## Second brain
 
@@ -129,7 +129,7 @@ Risky things start off. Defaults:
 
 ## Settings
 
-- Starters to copy into `~/Jarvis/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Starters to copy into `~/Cosmos/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
 
 ---
 
@@ -144,3 +144,8 @@ Risky things start off. Defaults:
 <sub>Art by Ken Kai. Not affiliated with Marvel, Disney or Valve. [Takedown request](https://github.com/EricTechPro/jarvis/issues)</sub>
 
 <p align="center"><sub>Made by Eric Tech</sub></p>
+
+
+## Cosmos edition
+
+Cosmos keeps the original Jarvis features and adds a cosmic violet visual theme. This fork is based on [EricTechPro/jarvis](https://github.com/EricTechPro/jarvis).
