@@ -65,7 +65,7 @@
   try {
     Write-Host 'Jarvis installer'
     Write-Host "-> downloading $url"
-    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
+    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($curl) {
       & $curl.Source -fsSL $url -o $setup
       if ($LASTEXITCODE -ne 0) { throw "download failed: $url (curl exit code $LASTEXITCODE)" }
