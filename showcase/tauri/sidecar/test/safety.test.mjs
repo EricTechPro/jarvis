@@ -583,6 +583,11 @@ console.log('safety loophole tests: passed');
     assert.equal(skips({ name: 'create_issue', args }), false, `${JSON.stringify(args)} asks`);
   }
   for (const args of [{}, { owner: 'acme', repo: 'web', title: 'Broken link', body: 'Go to the page', labels: ['bug'] }, { archived: false, to: [], cc: '', assignee: null }, { tags: '["a"]' }]) assert.equal(skips({ name: 'create_issue', args }), true, `${JSON.stringify(args)} is routine`);
+  // A setting whose value is a risky verb asks: one tool can do many things. What someone wrote isn't a setting.
+  for (const args of [{ operation: 'delete_all' }, { action: 'delete' }, { method: 'DELETE' }, { mode: 'removeAll' }, { op: 'purge-cache' }, { action: 'delete all' }, { options: { action: 'send' } }, { operations: ['create', 'delete'] },
+    { steps: [{ do: 'archive' }] }, { params: '{"operation":"trash"}' }, { type: 'publish' }, { command: 'update' }]) assert.equal(skips({ name: 'update_page', args }), false, `${JSON.stringify(args)} asks`);
+  for (const args of [{ title: 'Delete' }, { text: 'send' }, { body: 'Remember to delete the old logs and send Sam the invoice' }, { content: 'Post' }, { name: 'Share', labels: ['delete', 'post'] }, { note: 'cancel' }, { query: 'refund' },
+    { rich_text: [{ text: { content: 'Remove' } }] }, { operation: 'update' }, { mode: 'append' }, { status: 'in_progress' }, { priority: 'high', type: 'bug' }, { summary: 'Pay' }, { milestone: 'Post launch' }, { operation: 'undeleted' }]) assert.equal(skips({ name: 'update_page', args }), true, `${JSON.stringify(args)} is ordinary`);
   assert.equal(connectionAllows({ name: 'create_issue' }, { level: BLOCK, reason: '', always: false }, true), false, 'blocked stays blocked');
   assert.equal(connectionAllows({ name: 'create_issue' }, undefined, true), false);
   assert.equal(connectionAllows({ name: 'create_issue' }, checkMcpCall({ name: 'create_issue' })), false, 'not given: off');
