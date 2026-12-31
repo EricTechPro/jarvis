@@ -10,9 +10,9 @@ export const FAKE_TOOLS = [
 /** lazyAuth: like Google's Gmail server, anyone may connect and list the tools, but a call needs a sign-in. 'no-register':
  *  its sign-in service doesn't let apps register themselves; 'register': it does. origin: the address it says it has.
  *  guard: (tool name, token) → may this call run? (default: none may); all: connecting needs it too. oauth: (form) →
- *  [status, body] of its token address.
+ *  [status, body] of its token address. delay: { ms } before each answer, changed at will.
  *  Starts the server; resolves { url, calls, close }. calls: every JSON-RPC method seen, with its params. */
-export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', guard = () => false, all = false, oauth = () => [400, { error: 'invalid_grant' }] } = {}) {
+export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', guard = () => false, all = false, delay = null, oauth = () => [400, { error: 'invalid_grant' }] } = {}) {
   const calls = [];
   const server = http.createServer((req, res) => {
     const reply = (status, o, headers = {}) => res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(o));
@@ -24,7 +24,8 @@ export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null
     if (token && req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}'); return; }
     let body = '';
     req.on('data', (c) => { body += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
+      if (delay?.ms) await new Promise((r) => setTimeout(r, delay.ms));
       const msgs = [].concat(JSON.parse(body));
       if (lazyAuth && msgs.some((m) => (all || m.method === 'tools/call') && !guard(m.params?.name, (req.headers.authorization ?? '').slice(7)))) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
       const out = [];
