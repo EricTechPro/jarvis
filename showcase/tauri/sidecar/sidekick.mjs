@@ -45,7 +45,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
-import { createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
+import { createSpeaker, voiceProblems, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
 import { DELEGATE_MODES, SUBAGENTS, activeCrew, crewText, delegateNote, findSubagent } from './subagents.mjs';
@@ -261,7 +261,7 @@ async function voiceKey(id) {
   return shared ? [shared, 'shared'] : [null, false];
 }
 const secrets = createSecrets({ hands: process.env.JARVIS_HANDS || '', dataDir: DATA_DIR });
-let voiceProblemAt = 0;
+const voiceTrouble = voiceProblems();
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
 // and model's are only made once.
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
@@ -269,19 +269,17 @@ const speech = createSpeaker({
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
   emit: (m) => ui(m),
   log: (kind, data) => logLine(kind, data),
-  // Once in a while, not on every reply: the text is there either way.
+  // Not on every reply (the text is there either way), but a new reason is said at once, and the Speaking page shows
+  // what's wrong until the voice is heard again.
   onProblem: (what) => {
     // VoiceStudio: said once a minute at most (it's local, so the reason is something they can fix now).
-    if (what?.provider === 'voicestudio') {
-      if (Date.now() - voiceProblemAt < 60_000) return;
-      voiceProblemAt = Date.now();
-      if (panelOpen) panel();
-      return say(`${what.message} Replies are text until then; I won't switch to a paid voice on my own.`, 'concerned');
-    }
-    if (Date.now() - voiceProblemAt < 10 * 60_000) return;
-    voiceProblemAt = Date.now();
-    say(voiceProblemText(what, tts().name), 'concerned');
+    const local = what?.provider === 'voicestudio';
+    const text = local ? `${what.message} Replies are text until then; I won't switch to a paid voice on my own.` : voiceProblemText(what, tts().name);
+    const tell = voiceTrouble.failed(text, local ? 60_000 : undefined);
+    panel();
+    if (tell) say(text, 'concerned');
   },
+  onSpoke: () => { if (voiceTrouble.worked()) panel(); },
 });
 // The Gemini voice speaks with the AI's Gemini key unless it has one of its own: after that key is added, changed or
 // removed on the Model page, the voice follows.
@@ -292,6 +290,7 @@ async function syncGeminiVoiceKey() {
 }
 // Point the speaker at a service, with its voice and model. Its key is set after (a change of service clears it).
 function aimSpeaker(id) {
+  if (speech.provider !== id) voiceTrouble.reset(); // what was wrong was the other service's
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
   if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
@@ -1948,7 +1947,7 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
   if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
   saveConfig(); agentStale = true;
   menu(); if (onboarding) obState();
-  voiceProblemAt = 0; // a new key's first failure is said straight away
+  voiceTrouble.reset(); // a new key's first failure is said straight away
   if (!tried.ok) return say(`${t.name} key saved, but it won't speak yet: ${voiceWhy(tried.message)}. Replies are text until it does.`, 'concerned');
   note?.(`${t.name} key saved. Voice is on.`);
   speakLine(speech.model.endsWith('-free') ? "Voice is on, on Fish Audio's free model since the account has no credit." : 'Voice is on. This is how I sound.');
@@ -2340,6 +2339,7 @@ function panelState() {
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
+    voiceProblem: VOICE_ON() ? voiceTrouble.current : null, // why replies are text for now (VoiceStudio's row says its own)
     voice: VOICE_OK ? {
       on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.

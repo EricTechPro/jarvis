@@ -81,8 +81,30 @@ export function voiceProblemText(what, name) {
   return why ? `My voice isn't working right now: ${why}. Replies are text for now.` : "My voice isn't working right now, so replies are text for now.";
 }
 
+/**
+ * Keeps track of a voice that isn't working, so replies never go text-only with nothing saying why. failed(text) → say
+ * it now? Each reason is said at once, then not again for quietMs (numbers in it don't count: "retry in 12s"). `current`
+ * is what's wrong now, for the panel, until worked() (a reply was heard) or reset() (a new key or service).
+ */
+export function voiceProblems({ now = () => Date.now(), quietMs = 10 * 60_000 } = {}) {
+  const said = new Map(); // reason → when it was last said
+  let current = null;
+  return {
+    failed(text, quiet = quietMs) {
+      current = text;
+      const reason = text.replace(/\d+(?:\.\d+)?/g, '#'), at = said.get(reason);
+      if (at != null && now() - at < quiet) return false;
+      said.set(reason, now());
+      return true;
+    },
+    worked() { const was = current !== null; current = null; return was; },
+    reset() { current = null; said.clear(); },
+    get current() { return current; },
+  };
+}
+
 // beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
-export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
+export function createSpeaker({ emit, onProblem = () => {}, onSpoke = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
@@ -230,7 +252,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       voice: localVoice,
       onAudio: (pcm, rate) => {
         if (done) return;
-        if (!heard) { heard = true; log('speech_first_audio', { id, provider: 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); } // working again: refresh the panel's status
+        if (!heard) { heard = true; onSpoke(); log('speech_first_audio', { id, provider: 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); } // working again: refresh the panel's status
         emit({ kind: 'speech', id, rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
       },
       onEnd: () => finish(true),
@@ -329,7 +351,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
       const cbs = {
         onAudio: (pcm) => {
           if (done) return;
-          if (!heard) { heard = true; if (m !== model) model = m; log('speech_first_audio', { id, model: m, ms: Date.now() - t0 }); }
+          if (!heard) { heard = true; onSpoke(); if (m !== model) model = m; log('speech_first_audio', { id, model: m, ms: Date.now() - t0 }); }
           emit({ kind: 'speech', id, rate: P.play ?? P.rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
         },
         onEnd: () => finish(true),
