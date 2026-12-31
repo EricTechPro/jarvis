@@ -6,6 +6,7 @@ const base = { name: 'JARVIS', looks: ['JARVIS', 'GlayOS', 'Sarah'], mac: false,
 const mac = aboutJarvis({ ...base, mac: true, snap: true, pointer: true, voice: true, hotkeys: true, wake: true });
 const win = aboutJarvis(base);
 const linux = aboutJarvis({ ...base, linux: true, voice: true, wake: true });
+for (const t of [mac, win, linux]) assert.ok(/Browse App Library/.test(t) && !/only added by asking/.test(t), 'connections can be added from the app library');
 assert.match(mac, /lives in the menu bar at the top of the screen/);
 assert.match(mac, /Show JARVIS, Ask JARVIS…, Ask About an Area…, Stop, Quit Jarvis/);
 assert.match(mac, /Look: JARVIS, GlayOS or Sarah/);
@@ -34,7 +35,7 @@ for (const t of [mac, win, linux]) {
   assert.match(t, /Abilities: three tabs, Skills \(how-tos you learned, each with View[^]*Learn Skills on the General page[^]*Connections \([^]*and Routines \(Morning Briefing/);
   assert.ok(!/, (Routines|Connections) \(/.test(t.slice(t.indexOf('Then the settings pages'))), 'not settings pages any more');
   assert.match(t, /Scheduled Jobs: work a background agent does at set times, made by asking you \(schedule_job\)[^]*Run Now, Pause or Resume, and Remove/);
-  assert.match(t, /Connections \(apps and services you use through their MCP servers[^]*only added by asking you[^]*the button Connect an App/);
+  assert.match(t, /Connections \(apps and services you use through their MCP servers[^]*Browse App Library[^]*from asking you[^]*the button Connect an App/);
 }
 assert.match(mac, /kept in the Keychain\) and Routines/);
 assert.match(win, /kept in the Windows key store\) and Routines/);

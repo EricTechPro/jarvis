@@ -15,7 +15,17 @@ const K = (field, label, kind, into = field, extra = {}) => ({ field, label, kin
 // (Google Workspace, Slack, Figma, …) work when a client id is supplied: its redirect URI is fixed at
 // http://localhost:41999/oauth/callback, so that exact URI must be registered with the provider.
 export const OAUTH_REDIRECT = 'http://localhost:41999/oauth/callback';
-const isGoogleUrl = (url) => { try { return /(^|\.)googleapis\.com$/.test(new URL(url).hostname); } catch { return false; } };
+export const isGoogleUrl = (url) => { try { return /(^|\.)googleapis\.com$/.test(new URL(url).hostname); } catch { return false; } };
+/** What to say when a server turned down a finished sign-in (403): { note } for the panel, { say } for the bubble.
+ *  body: its own words, if it gave any. Only Google's servers get Google's advice. */
+export function refusedCall(name, url, body = '') {
+  const google = isGoogleUrl(url), why = String(body ?? '').replace(/\s+/g, ' ').trim().slice(0, 220);
+  return {
+    note: `${name}: ${google ? 'Google' : 'its server'} refused the call (403)${why ? `: ${why}` : google
+      ? '. Enable the product MCP service and tick “Use this client for an AI-powered agent” on the OAuth client.' : ". Check that your account there may use it, then sign in again."}`,
+    say: `${name} ${google ? 'is blocked by Google' : 'turned down the sign-in'}. ${why || google ? 'The exact reason is in the panel.' : 'There are details in the panel.'}`,
+  };
+}
 // Google's OAuth clients page. The existing Web-application client works: add the redirect below, tick
 // "Use this client for an AI-powered agent", and paste both its id and secret into the card.
 const GOOGLE_SETUP = 'https://console.cloud.google.com/apis/credentials';

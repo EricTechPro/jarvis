@@ -10,6 +10,20 @@ process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.JARVIS
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 
 const { CATALOG, CATEGORIES, OAUTH_REDIRECT, categories, configFor, createConnectors, get, list, publicEntry } = await import('../connectors.mjs');
+
+// A 403 after signing in: only Google's own hosts are called Google, by the whole host name.
+{
+  const { refusedCall } = await import('../connectors.mjs');
+  for (const url of ['https://drivemcp.googleapis.com/mcp/v1', 'https://googleapis.com/mcp']) {
+    assert.match(refusedCall('drive', url).note, /Google refused.*AI-powered agent/); assert.match(refusedCall('drive', url).say, /blocked by Google/);
+    assert.match(refusedCall('drive', url, 'API  not\nenabled').note, /Google refused the call \(403\): API not enabled$/);
+  }
+  for (const url of ['https://mcp.linear.app/mcp', 'https://notgoogleapis.com/mcp', 'https://googleapis.com.evil.example/mcp', 'https://evil.example/googleapis.com', undefined, 'nonsense']) {
+    const r = refusedCall('linear', url), why = refusedCall('linear', url, 'No seat');
+    assert.ok(!/google/i.test(r.note + r.say + why.note + why.say), `${url} isn't Google`);
+    assert.match(why.note, /its server refused the call \(403\): No seat$/);
+  }
+}
 const { createDirectMcpTools, createMcp, createMcpTools, directToolName } = await import('../mcp.mjs');
 const { MCP_NAME, checkMcpCall } = await import('../safety.mjs');
 const { DIR, flushWrites } = await import('../store.mjs');

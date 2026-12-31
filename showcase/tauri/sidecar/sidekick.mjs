@@ -68,7 +68,7 @@ import { detailsText, explain } from './errors.mjs';
 import { aboutJarvis } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createDirectMcpTools, createMcp, createMcpTools } from './mcp.mjs';
-import { createConnectors } from './connectors.mjs';
+import { createConnectors, refusedCall } from './connectors.mjs';
 import { createLiveBrain } from './livebrain.mjs';
 import { guardTools } from './loopguard.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, setExtraSkillsDir, skillIndex } from './skills.mjs';
@@ -2028,7 +2028,7 @@ function openAuthUrl(name, url) {
   } catch (e) { logLine('mcp_auth_open_failed', { name, error: String(e?.message ?? e).slice(0, 200) }); }
 }
 
-/** Ask the MCP server itself why it refused the token: Google's body names the missing Cloud setting. */
+/** Ask the MCP server itself why it refused the token (Google's answer names the missing Cloud setting). */
 async function mcpRefusal(name) {
   const e = mcp.entry(name);
   const token = await mcp.accessToken(name).catch(() => null);
@@ -2959,7 +2959,8 @@ async function onMenu(id, via) {
     panelNote(what === 'allow' ? `${name}: creating, editing and looking up issues, tasks, cards, notes, pages, documents, labels and drafts goes ahead without asking. Anything else, or one that names people, shares or removes something, still asks.` : `${name} asks before every action that changes something.`);
     panel();
   }
-  // Connections, from their page. Adding one is only by asking (add_connection); Remove is asked first in the panel.
+  // Connections, from their page. New ones come from the app library there (panel_conn_connect) or by asking
+  // (add_connection); Remove is asked first in the panel.
   else if (/^mcp:(on|off|login|remove):[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) {
     const [, what, name] = id.split(':');
     if (!mcp.has(name)) return;
@@ -2973,9 +2974,9 @@ async function onMenu(id, via) {
       logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) });
       const msg = String(e?.message ?? e);
       if (what === 'login' && /403|forbidden/i.test(msg)) {
-        const d = await mcpRefusal(name);
-        panelNote(`${name}: Google refused the call (403)${d?.body ? `: ${d.body.replace(/\s+/g, ' ').slice(0, 220)}` : '. Enable the product MCP service and tick “Use this client for an AI-powered agent” on the OAuth client.'}`, true);
-        say(`${name} is blocked by Google. The exact reason is in the panel.`, 'concerned');
+        const d = await mcpRefusal(name), refused = refusedCall(name, mcp.entry(name)?.url, d?.body);
+        panelNote(refused.note, true);
+        say(refused.say, 'concerned');
       } else if (what === 'login' && /client secret|invalid_client/i.test(msg)) {
         panelNote(`${name}: the client ID and client secret don't match. Paste both from the same app in the provider's console, then sign in again.`, true);
         say(`${name}'s sign-in didn't finish: the client ID and secret don't match.`, 'concerned');
