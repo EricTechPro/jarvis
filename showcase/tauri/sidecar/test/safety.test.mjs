@@ -845,6 +845,30 @@ console.log('safety (read-only tree) tests: passed');
     'rm -rf "$DIR"', 'rm -rf $DIR/build', 'rm -rf ~/$X', 'rm -rf $(cat list)', 'rm -rf `cat list`', 'ls | xargs rm -rf', 'ls | xargs -I {} rm -rf {}', 'for d in a b; do rm -rf "$d"; done', "bash -c 'rm -rf \"$X\"'", 'eval "rm -rf $X"', 'cd "$X" && rm -rf build',
     'find ~/projects -name node_modules -exec rm -rf {} +', 'python3 -c "import shutil; shutil.rmtree(p)"', "node -e \"fs.rmSync(p, { recursive: true })\"", 'rm -rf "unterminated', 'bash <(echo rm -rf ~)', "ssh host 'rm -rf ~'", 'cd ~/projects && (cd / && rm -rf Users)', '$X -rf ~/projects/old',
   ]);
+  // Ways to lose many files at once that aren't called delete: mirroring over a folder, emptying what a wildcard
+  // matches, and moving a whole personal folder away.
+  table(WH, ALWAYS, [
+    'robocopy C:\\empty C:\\Users\\ken\\projects /MIR', 'robocopy C:\\a D:\\b /e /purge', 'ROBOCOPY.EXE a b /mir /r:1', 'cmd /c robocopy a b /MIR', 'cmd /c "robocopy "C:\\a b" D:\\c /purge"', 'if exist a robocopy a b /mir',
+    'powershell -c "robocopy a b /MIR"', 'robocopy %USERPROFILE%\\Documents D:\\x /e /move', 'echo hi & robocopy a b /mir',
+    'move C:\\Users\\ken\\Documents D:\\old', 'move /y "%USERPROFILE%\\Desktop" D:\\old', 'move C:\\Users\\ken D:\\old', 'move C:\\Users\\ken\\Documents\\* D:\\old', 'cd C:\\Users\\ken && move Documents D:\\old', 'ren C:\\Users\\ken\\Documents Docs2',
+    'powershell -c "Move-Item $HOME\\Documents D:\\old"', 'powershell -c "mi -Destination D:\\old -Path ~\\Desktop"', 'powershell -c "gci ~\\Documents | Move-Item -Destination D:\\old"', 'powershell -c "Rename-Item ~\\Documents Docs2"',
+    'wsl rsync -a --delete a/ b/',
+  ]);
+  table(WH, ASK, [
+    'robocopy C:\\a D:\\b /e', 'robocopy C:\\a\\mir D:\\purge /e', 'move notes.txt C:\\Users\\ken\\Documents', 'move C:\\Users\\ken\\Documents\\a.txt D:\\old', 'move /y a.txt C:\\Users\\ken\\Desktop', 'ren notes.txt Documents',
+    'powershell -c "Move-Item a.txt ~\\Documents"', 'powershell -c "Move-Item -Path a.txt -Destination ~\\Documents"', 'powershell -c "robocopy a b /e"',
+  ]);
+  table(HOME, ALWAYS, [
+    'rsync -a --delete ~/empty/ ~/projects/', 'rsync -av --delete-after a b', 'rsync --delete-excluded -a a b', 'rsync --del -a a b', "bash -c 'rsync -a --delete a b'", 'nice rsync -a --delete a b', '/usr/bin/rsync -a "--delete" a b', 'ssh host "rsync -a --delete a b"',
+    'truncate -s 0 *', 'truncate -s 0 ~/projects/*.md', 'truncate -s0 *.txt', 'truncate --size=0 *.txt', 'truncate --size 0 notes?.txt', 'truncate -cs 0 *.log', 'cd ~/projects && truncate -s 0 *', 'ls | xargs truncate -s 0', 'find ~/projects -type f -exec truncate -s 0 {} +',
+    'mv ~/Documents /tmp/x', 'mv ~/Desktop ~/old', 'mv -f "$HOME/Documents" ~/old', 'mv ~/Documents/* ~/old/', 'mv ~/{Documents,Desktop} /tmp/x', 'mv -t /tmp/x ~/Documents', 'mv --target-directory=/tmp/x ~/Documents', 'cd ~ && mv Documents old', 'mv ~/* /tmp/x', 'mv "$HOME" /tmp/x',
+    'mv ~/Doc* /tmp/x', "bash -c 'mv ~/Documents /tmp/x'", 'mv ~/Documents/ /tmp/x',
+  ]);
+  table(HOME, BLOCK, ['mv ~ /tmp/x', 'mv /Users /tmp/x']);
+  table(HOME, ASK, [
+    'rsync -a a b', 'rsync -a --exclude=--delete a b', 'rsync -a a delete', 'truncate -s 0 app.log', 'truncate -s +1K *.bin', 'mv notes.txt ~/Documents', 'mv notes.txt ~/Documents/', 'mv -t ~/Documents notes.txt', 'mv ~/Documents/a.txt ~/old', 'mv ~/projects/app ~/projects/app2',
+    'mv ~/projects/*.md ~/Desktop',
+  ]);
   table(HOME, ASK, [
     'rm notes.txt', 'rm "my notes.txt"', 'rm my\\ notes.txt', 'rm ~/Documents/old.pdf', 'rm $FILE', 'rm -r ~/projects/old-app', 'rm -rf node_modules', 'rm -rf ~/Documents/old', 'rm -rf "$HOME/projects/old"', 'cd ~/projects/app && rm -rf dist build',
     'bash -c "rm -rf ~/projects/old"', "bash -lc 'rm notes.txt'", '(rm notes.txt)', '(ls)', 'rm -rf ~/projects/{a,b}', 'rm -rf /Applications/Old.app', 'find ~/Downloads -name "*.tmp" -delete', 'rmdir old', 'eval "$X"', 'python3 -c "print(1)"',

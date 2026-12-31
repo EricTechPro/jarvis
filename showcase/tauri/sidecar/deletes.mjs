@@ -216,6 +216,34 @@ export function winDelete(args) {
   return { tree: sw.has('s'), targets };
 }
 
+// ---------- losing files without a delete ----------
+
+const MOVES = /^(mv|move|ren|rename|move-item|mi|rename-item|rni)$/i, RENAMES = /^(ren|rename|rename-item|rni)$/i;
+/** Why a command that isn't a delete could still lose many files at once, or '': mirroring (robocopy /MIR or /PURGE,
+ *  rsync --delete), truncate on a wildcard, and moving or renaming home, Desktop, Documents and the like. */
+export function massLoss(name, args, home, cwd, cmd) {
+  const gone = (targets) => targets.length > 0 && judgeAll(targets.flatMap((t) => expandBraces(t)), home, cwd, cmd) === 'block';
+  if (name === 'robocopy') {
+    if (args.some((a) => /^\/(mir|purge)$/i.test(a))) return 'This deletes everything in the destination that isn\'t in the source.';
+    return args.some((a) => /^\/mov(e)?$/i.test(a)) && gone(args.filter((a) => !/^\/[a-z]+(:.*)?$/i.test(a)).slice(0, 1)) ? 'This moves a whole folder like your home, Desktop or Documents away.' : '';
+  }
+  if (name === 'rsync') return args.some((a) => /^--del(ete(-[a-z-]+)?)?$/.test(a)) ? 'This deletes everything in the destination that isn\'t in the source.' : '';
+  if (name === 'truncate') {
+    const i = args.findIndex((a) => /^(-[a-z]*s|--size)/.test(a)), at = args[i] ?? '', size = at.replace(/^(-[a-z]*s|--size=?)/, '') || args[i + 1] || '';
+    // Only growing the files (+1K, or >1K: at least that) loses nothing.
+    return i >= 0 && !/^[+>]/.test(size) && args.some((a) => /[*?[]/.test(a)) ? 'This empties every file that matches.' : '';
+  }
+  if (!MOVES.test(name)) return '';
+  const from = []; let into = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (/^(-[a-z]*t|--target-directory)$/.test(a)) { into = true; i++; } else if (/^(-t.|--target-directory=)/.test(a)) into = true;
+    else if (!/^-/.test(a) && !/^\/-?y$/i.test(a)) from.push(a);
+  }
+  if (RENAMES.test(name)) from.splice(1); else if (!into && from.length > 1) from.pop();
+  return gone(from) ? 'This moves a whole folder like your home, Desktop or Documents away.' : '';
+}
+
 // ---------- PowerShell ----------
 
 const PS_DELETE = /^(?:.*[\\/])?(remove-item|ri|rm|rmdir|rd|del|erase)$/i, PS_LIST = /^(get-childitem|gci|ls|dir|get-item|gi)$/i;
@@ -257,6 +285,20 @@ export function psDeletes(script, home, cwd) {
       if (v === 'block' || (v === 'unsure' && (from.deep || fed))) found.push(v);
       continue;
     }
+    // Moving things away, by what's named or what's piped in; -Destination says where to, not what.
+    const verb = name.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
+    if (/^(move-item|mi|mv|move|rename-item|rni|ren)$/.test(verb)) {
+      const what = [], to = args.some((a) => /^-(d(e\w*)?|new\w*)(:|$)/i.test(a));
+      for (let i = 0; i < args.length; i++) {
+        if (/^-(d(e\w*)?|new\w*)$/i.test(args[i])) i++;
+        else if (/^-(path|literalpath|lp|pspath):/i.test(args[i])) what.push(args[i].replace(/^[^:]*:/, ''));
+        else if (!/^-/.test(args[i])) what.push(args[i]);
+      }
+      if (fed && source) what.splice(0, what.length, ...source.targets); else if (!to && what.length > 1) what.pop();
+      if (massLoss('ren', what.slice(0, 1), home, cwd) || what.slice(1).some((t) => massLoss('ren', [t], home, cwd))) found.push('unsure');
+      continue;
+    }
+    if (massLoss(verb, args, home, cwd)) { found.push('unsure'); continue; }
     if (PS_LIST.test(name)) source = { deep, targets: rest.length ? rest : ['.'] };
     else if (!fed) source = null;
   }
@@ -266,4 +308,4 @@ export function psDeletes(script, home, cwd) {
 }
 
 /** Code handed to another program (python -c, node -e, forfiles /c) that looks like it deletes whole folders. */
-export const looksLikeWipe = (s) => /\brm\s+(-\S+\s+)*(-[a-z]*r|--r)|\b(rd|rmdir|del|erase)\b[^&|\n]*\/s\b|\bremove-item\b|\brmtree\b|\brm(dir)?Sync\b|\bfs\.(promises\.)?rm\b|\brimraf\b|\brm_rf?\b|\bremove_tree\b|\bdirectory\]?(::|\.)delete\b/i.test(s);
+export const looksLikeWipe = (s) => /\brm\s+(-\S+\s+)*(-[a-z]*r|--r)|\b(rd|rmdir|del|erase)\b[^&|\n]*\/s\b|\bremove-item\b|\brmtree\b|\brm(dir)?Sync\b|\bfs\.(promises\.)?rm\b|\brimraf\b|\brm_rf?\b|\bremove_tree\b|\bdirectory\]?(::|\.)delete\b|\brsync\b[^;|&\n]*\s--del(ete[\w-]*)?(?![\w-])|\brobocopy\b[^;|&\n]*\s\/(mir|purge)\b/i.test(s);

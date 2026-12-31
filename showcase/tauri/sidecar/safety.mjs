@@ -4,7 +4,7 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { argvPosix, argvWin, cmdInner, expandBraces, isPsDelete, isWinHome, judgeAll, looksLikeWipe, psDeletes, resolveTarget, shInner, splitWin, substitutions, unwrap, winDelete } from './deletes.mjs';
+import { argvPosix, argvWin, cmdInner, expandBraces, isPsDelete, isWinHome, judgeAll, looksLikeWipe, massLoss, psDeletes, resolveTarget, shInner, splitWin, substitutions, unwrap, winDelete } from './deletes.mjs';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
 const slash = (p) => String(p ?? '').replace(/\\/g, '/');
@@ -207,6 +207,7 @@ function program(ws) {
   }
   return { name: slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, ''), args: ws.slice(i + 1), assigns };
 }
+const viaXargs = (ws) => ws.some((w) => wrapperName(w) === 'xargs');
 // "Read-only" programs that still write a file named in their arguments, or run another program they're given.
 // Said why, or null when the arguments are harmless.
 function sideEffect(name, args) {
@@ -398,6 +399,9 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
     const t = args.filter((a) => !a.startsWith('-')).slice(1);
     if (t.some((x) => { const a = norm(x, home); return a === '/' || a === home || path.dirname(a) === '/'; })) return verdict(BLOCK, `changing permissions on all of ${t.join(' ')} could lock you out of your files.`);
   }
+  // Not called a delete, but many files could go at once: always asked, once the key-file check below has passed it.
+  const real = !opts.win && ['mv', 'rsync', 'truncate'].includes(name) ? program(argvPosix(text)).args : args;
+  const loses = massLoss(name, real, home, known, opts.win) || (name === 'truncate' && viaXargs(ws) ? 'This empties every file it is given.' : '');
   if (name === 'mv' && args.filter((a) => !a.startsWith('-')).some((t) => { const a = norm(t, home); return a === home || a === '/' || path.dirname(a) === '/'; })) return verdict(BLOCK, '`mv` of your whole home folder or a system folder would break the Mac.');
   if (name === 'git' && /\bpush\b.*(\s--force\b|\s-f\b|\s\+)/.test(joined)) return verdict(ASK, 'Force-pushing can erase work on the remote.');
   if (name === 'npm' && /\b(publish|unpublish|deprecate|owner|token|adduser|login)\b/.test(joined)) return verdict(ASK);
@@ -416,6 +420,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
       if (v === 'block' && !/\s-(i?name|i?path|i?wholename|i?regex|[acm]time|[acm]min|newer\w*|size|empty|user|perm)\b/.test(' ' + joined)) return verdict(BLOCK, WHOLE_FOLDER);
       if (v === 'unsure' || looksLikeWipe(joined)) return askAlways();
     }
+    if (name === 'find' && /\s-(exec|execdir|ok|okdir)\s+(\S*\/)?truncate\s/.test(' ' + joined)) return askAlways('This empties every file it finds.');
     if (name === 'find' && /\s-(delete|exec|execdir|ok|okdir|fprint\w*)\b/.test(' ' + joined)) return verdict(ASK, '`find` here also changes or runs things.');
   }
   // Any path that looks like a secret, in any command, means no: also where a symlink leads, and every file a
@@ -435,6 +440,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
     }
   }
   if (unsureDelete) return askAlways();
+  if (loses) return askAlways(loses);
   if (unsure || deletes) return verdict(ASK, unsure || deletes);
   // Making folders is like write_file making a new file: fine where writing is, a yes elsewhere, never where it's blocked.
   if (name === 'mkdir') {
