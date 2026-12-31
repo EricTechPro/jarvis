@@ -13,8 +13,9 @@ const table = (home, want, list, opts) => {
 // Behind a wrapper: what it starts counts, and one whose program can't be told asks every time.
 table(HOME, BLOCK, ['nohup /usr/bin/sudo ls', 'env /usr/bin/sudo ls', 'timeout -s 9 5 sudo ls', 'timeout --signal KILL 5 sudo ls', 'genv -u ls sudo ls', 'arch /usr/bin/sudo ls']);
 table(HOME, ALWAYS, ['env --new-flag ls', 'timeout --new-flag 5 ls', 'ls | xargs env', 'env -S "mv ~/Documents /tmp/x"', 'find ~/Documents | env -S "xargs mv -t /tmp/x"', 'env -C ~ mv Documents old']);
-table(HOME, SAFE, ['timeout 5 ls', 'timeout -k 1 5 ls', 'ls | xargs wc -l', 'nohup /bin/ls']);
-table(HOME, ASK, ['env -S "ls"', 'env -S "mv a.txt b.txt"', 'timeout 5 mv a.txt b.txt']);
+table(HOME, SAFE, ['ls | xargs wc -l', 'nohup /bin/ls', 'find ~/projects/app -type f | xargs -0 \
+ grep foo']);
+table(HOME, ASK, ['env -S "ls"', 'env -S "mv a.txt b.txt"', 'timeout 5 mv a.txt b.txt', 'timeout 5 ls', 'timeout -k 1 5 ls']);
 table(WH, ASK, ['time /t', 'timeout /t 5 /nobreak']);
 // xargs with its flags bundled, spelled out or unknown.
 table(HOME, ALWAYS, [
@@ -23,7 +24,8 @@ table(HOME, ALWAYS, [
   'ls ~/Documents | xargs --delimiter X mv -t /tmp/x', 'ls | xargs --max-args 1 truncate -s 0', 'ls | xargs --new-flag 1 truncate -s 0', 'ls | xargs --new-flag touch', 'ls | xargs -Z touch', 'ls | xargs --new-flag cat',
 ]);
 table(HOME, ASK, ['ls ~/projects/app | xargs -0I{} mv {} ~/Documents', 'ls ~/projects/app | xargs --max-args 1 mv -t ~/Documents', 'ls | xargs --max-args 1 touch', 'ls | xargs -0rI{} cp {} ~/backup']);
-table(HOME, SAFE, ['ls | xargs --max-args 1 --max-procs 4 cat', 'ls | xargs -0I{} cat {}', 'ls | xargs --delimiter X wc -l']);
+table(HOME, SAFE, ['ls | xargs -0I{} cat {}', 'ls | xargs --max-args=1 --max-procs=4 cat', 'ls | xargs --delimiter=X wc -l']);
+table(HOME, ASK, ['ls | xargs --max-args 1 cat', 'ls | xargs --delimiter X wc -l']);
 // PowerShell's foreach over a list in parentheses.
 table(WH, ALWAYS, [
   'powershell -c "foreach ($f in (gci ~\\Documents)) { Move-Item $f D:\\old }"', 'powershell -c "foreach($f in (gci ~\\Documents -File)) { Move-Item $f.FullName D:\\old }"', 'powershell -c "foreach ($f in @(gci ~\\Documents)) { Move-Item $f D:\\old }"',

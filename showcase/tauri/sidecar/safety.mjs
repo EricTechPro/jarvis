@@ -190,9 +190,21 @@ export function splitCommand(cmd) {
   return out;
 }
 
-const words = (s) => (s.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
+// A " that only an escaped one closes (after a stray quote) still runs to the last of them.
+const words = (s) => (s.match(/"(?:\\[\s\S]|[^"\\])*"|"[\s\S]*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
 // for it (PAGER=, MANPAGER=, GIT_EXTERNAL_DIFF= and the like can make a read-only program run another one).
+function plainly(ws) {
+  let i = 0, assigns = false;
+  while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { i++; assigns = true; }
+  while (i < ws.length && ['command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'caffeinate', 'env', 'xargs', 'stdbuf'].includes(path.basename(ws[i]))) {
+    i++; while (i < ws.length && ws[i].startsWith('-')) i++;
+    while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { i++; assigns = true; }
+  }
+  return { name: ungnu(slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, '')), args: ws.slice(i + 1), assigns };
+}
+// The same, read closely: each wrapper's flags and their values, quotes undone, a redirect in front. It's judged as well as
+// the plain reading above, never instead of it, so it can only make a command stricter (see checkSimple).
 // `hidden`: why the program, or what it does, can't be told. `rerun`: the command to judge in this one's place, for
 // env -S (its text is a command) and env -C (it runs in another folder). `fed`: xargs gives it more words, in place of
 // `mark` if there is one.
@@ -201,7 +213,9 @@ function program(ws) {
   const skip = () => {
     for (; i < ws.length; i++) {
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) assigns = true;
-      else if (/^(\d*|&)[<>]/.test(ws[i])) { if (/^(\d*|&)[<>]+[&|]?$/.test(ws[i])) i++; } // a redirect may come first
+      else if (/^(\d*|&|\{\w+\})[<>]/.test(ws[i])) { // a redirect may come first
+        if (/^[<>]\(/.test(ws[i]) || (/^[^<>]*[<>]+[&|]?$/.test(ws[i]) && ws[++i] == null)) hidden ||= UNTOLD;
+      }
       else return;
     }
   };
@@ -220,6 +234,9 @@ function program(ws) {
       if (w === 'env' && /^(S|split-string)$/.test(o.key)) return { name: '', args: [], assigns, rerun: `${cd}env ${value.replace(/\\+[_tnrfv]/g, ' ').replace(/\\+\$/g, '$')} ${requote(ws.slice(i))}` };
       if (w === 'env' && /^(C|chdir)$/.test(o.key)) dir = value;
       if (w === 'xargs' && /^([IJi]|replace)$/.test(o.key)) marks.push(value || '{}');
+      // The shell may make another word, or several, of a value like $X or {a,b}. And some values are files it writes,
+      // reads its words from or finds the program in.
+      if ((/[$`{*?[<>]/.test(value) && value !== '{}') || FILE_FLAGS[w]?.test(o.key)) hidden ||= UNTOLD;
     }
     if (dir != null) return { name: '', args: [], assigns, rerun: `cd ${requote([dir])} && env ${requote(ws.slice(i))}` };
     if (w === 'timeout' && /^[\d.]+[smhd]?$/.test(ws[i] ?? '')) i++;
@@ -227,9 +244,11 @@ function program(ws) {
   }
   const name = ungnu(slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, ''));
   // xargs hands over words nobody has seen: as the program itself (xargs env), or as what find should do.
-  if (ws[i] == null ? fed && last !== 'xargs' : !name || (fed && (/^(find|fd)$/.test(name) || marks.some((m) => ws[i].includes(m))))) hidden ||= "I can't tell what that would run.";
+  if (ws[i] == null ? fed && last !== 'xargs' : !name || (fed && (/^(find|fd)$/.test(name) || marks.some((m) => ws[i].includes(m))))) hidden ||= UNTOLD;
   return { name, args: ws.slice(i + 1), assigns, hidden, fed, mark: marks.at(-1) };
 }
+const UNTOLD = "I can't tell what that would run.";
+const FILE_FLAGS = { time: /^o/, xargs: /^a/, env: /^P$/, arch: /^-e$/ };
 const requote = (ws) => ws.map((w) => (/^[\w@%+=:,./~$*?{}[\]!-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(' ');
 // Programs that only start the one named after their flags: [flags, flags whose value may be the next word, long flags,
 // long flags with a value]. A flag that isn't here may take the next word too, so then it's never SAFE.
@@ -391,8 +410,12 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   const builtin = /^(del|erase|rd|rmdir)(?=[^\w.-]|$)/i.exec(text);
   let ws = builtin && (opts.win || /^\S+\//.test(text)) ? argvWin(text.replace(builtin[0], `${builtin[0]} `), true) : opts.win ? argvWin(text) : words(text);
   if (opts.win) ws = ws.map((w) => (/\s/.test(w) ? w : w.replace(/^'|'$/g, ''))); // PowerShell's quotes
-  if (!opts.win && (/^\d*&?[<>]/.test(text) || ws.some(wrapperOf) || ['rm', 'rmdir', 'unlink', 'trash', 'mv'].includes(program(ws).name))) ws = argvPosix(text);
-  const prog = program(ws), args = prog.args;
+  // Behind a wrapper or a redirect it's judged by both readings, and the stricter counts.
+  const wrapped = /[<>]/.test(ws[0] ?? '') || ws.some(wrapperOf);
+  if (wrapped && !opts.reading) return worst(['plain', 'close'].map((reading) => checkSimple(text, pipeIn, home, cwd, { ...opts, reading })));
+  const read = opts.reading === 'close' ? program : plainly;
+  if (!opts.win && ((wrapped && read === program) || ['rm', 'rmdir', 'unlink', 'trash', 'mv'].includes(read(ws).name))) ws = argvPosix(text);
+  const prog = read(ws), args = prog.args;
   if (prog.rerun) return through([again(prog.rerun, { win: false, pipeIn, loop: opts.loop, feed: opts.feed })]);
   if (prog.hidden && !opts.hidden) { const v = checkSimple(text, pipeIn, home, cwd, { ...opts, hidden: true }); return v.level === BLOCK || v.always ? v : askAlways(prog.hidden); }
   // Path checks see relative arguments from the folder a cd moved to.
@@ -572,16 +595,21 @@ const redirectTargets = (text) => [...text.matchAll(/(?:^|[^>])>{1,2}(?!&)\s*("[
 // Taken apart at ; and && rather than by one pattern: that one took forever on a long list of names.
 function unrollLoop(s) {
   const steps = s.split(';').map((x) => x.trim());
+  // No ; before done (it's on a line of its own): it's the first one that nothing but && follows.
+  if (steps.length === 2) {
+    const from = Math.max(...['`', '$', '(', ')', '|'].map((c) => steps[1].lastIndexOf(c))) + 1, end = steps[1].slice(from).search(/done\s*(?:&&\s*\S|$)/) + from;
+    if (end > from) steps.splice(1, 1, steps[1].slice(0, end).trim(), steps[1].slice(end));
+  }
   if (steps.length !== 3) return null;
   const before = steps[0].split('&&'), head = /^for\s+([a-z_]\w*)\s+in\s+([\s\S]+)$/.exec(before.pop().trim());
   if (!head || !before.every((x) => /^(cd|mkdir)\s+\S/.test(x.trim()) && !/[&|`$()]/.test(x))) return null;
   const [, v, list] = head, seq = /^\$\(\s*seq\s+(\d+)\s+(\d+)\s*\)$/.exec(list), count = seq ? Number(seq[2]) - Number(seq[1]) + 1 : 0;
   const vals = !seq ? list.split(/\s+/) : count > 0 && count <= 100 ? Array.from({ length: count }, (_, i) => String(Number(seq[1]) + i)) : [];
   if (!vals.length || vals.length > 100 || (!seq && !vals.every((x) => /^[\w.-]+$/.test(x)))) return null;
-  const body = /^do\s+([\s\S]+)$/.exec(steps[1])?.[1] ?? '', post = /^done\s*(&&[\s\S]*)?$/.exec(steps[2]);
-  if (!post || /[`$()|]/.test(post[1] ?? '') || (post[1] && !post[1].slice(2).trim())) return null;
+  const body = /^do\s+([\s\S]+)$/.exec(steps[1])?.[1] ?? '', post = /^done(\s*&&[\s\S]*)?$/.exec(steps[2]);
+  if (!post || /[`$()|]/.test(post[1] ?? '') || (post[1] && !post[1].trim().slice(2))) return null;
   if (!/^(echo|printf)\b/.test(body) || !/>/.test(body) || /[`$()]/.test(body.replace(new RegExp(`\\$\\{?${v}\\}?`, 'g'), ''))) return null;
-  return before.map((x) => `${x}&& `).join('') + vals.map((x) => body.replace(new RegExp(`\\$\\{?${v}\\}?(?!\\w)`, 'g'), x)).join(' && ') + (post[1] ? ` ${post[1]}` : '');
+  return before.map((x) => `${x}&& `).join('') + vals.map((x) => body.replace(new RegExp(`\\$\\{?${v}\\}?(?!\\w)`, 'g'), x)).join(' && ') + (post[1] ?? '');
 }
 // :(){ :|:& };: and the like, found piece by piece for the same reason.
 function isForkBomb(s) {

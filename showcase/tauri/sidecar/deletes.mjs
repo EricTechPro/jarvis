@@ -45,6 +45,7 @@ export function argvPosix(text) {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (q === "'") { if (c === "'") q = null; else cur += c; continue; }
+    if (c === '\\' && text[i + 1] === '\n') { i++; continue; } // the line goes on
     if (c === '\\') { const n = text[++i] ?? ''; cur += q && !/["\\$`\n]/.test(n) ? c + n : n; any = true; continue; }
     if (q) { if (c === q) q = null; else cur += c; continue; }
     if (c === '"' || c === "'") { q = c; any = true; continue; }
