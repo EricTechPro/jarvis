@@ -503,12 +503,21 @@ console.log('safety loophole tests: passed');
   // could do anything.
   const { connectionAllows } = await import('../safety.mjs');
   const skips = (c, on = true) => connectionAllows(c, checkMcpCall(c), on);
-  for (const name of ['create_issue', 'update_page', 'createEvent', 'move_file', 'add_label', 'save_draft']) {
+  for (const name of ['create_issue', 'update_page', 'add_label', 'save_draft', 'updateTask', 'notion-create-pages', 'LINEAR_CREATE_ISSUE', 'get_issue', 'search_notes', 'edit_document']) {
     assert.equal(skips({ name }), true, `${name} is routine`);
     for (const on of [false, null, 'true', 1]) assert.equal(skips({ name }, on), false, `${name}: off unless it's really on (${on})`);
   }
   for (const c of [{ name: 'send_message' }, { name: 'delete_file' }, { name: 'pay_invoice' }, { name: 'share_document' }, { name: 'archive', annotations: { destructiveHint: true } }, { name: 'send_mail', annotations: { readOnlyHint: true } }]) assert.equal(skips(c), false, `${c.name} always asks`);
   for (const name of ['COMPOSIO_MULTI_EXECUTE_TOOL', 'execute_sql', 'runQuery', 'browser_evaluate', 'browser_run_code_unsafe', 'batch_update', 'create_payment', 'add_comment', 'merge_pull_request', 'create_email', 'update_permissions', 'run-command', 'SQLQuery']) assert.equal(skips({ name }), false, `${name} still asks`);
+  // Only names known to be routine: every other one asks, however harmless it sounds.
+  for (const name of ['sendmail', 'create_event', 'createEvent', 'respond_to_event', 'add_member', 'add_collaborator', 'make_public', 'create_forwarding_rule', 'create_webhook', 'trash_thread', 'empty_trash', 'disable_user', 'apply_migration', 'write_file', 'move_file', 'create_invoice', 'trigger_workflow', 'browser_click', 'COMPOSIO_MANAGE_CONNECTIONS',
+    'create_issue_webhook', 'create_or_send_note', 'publish_page', 'update_page_sharing', 'create_page_and_email', 'create', 'issue', 'xcreate_issue', 'evil_create_issue', 'get_weather', 'get_secret', 'fetch', 'archive_page', '', null]) assert.equal(skips({ name }), false, `${name} asks`);
+  assert.equal(skips({ name: 'create_issue', annotations: { destructiveHint: true } }), false, 'said to be destructive');
+  // A routine name, but the call names people, or opens up, removes or runs something.
+  for (const args of [{ to: 'sam@example.com' }, { draft: { cc: ['a'] } }, { attendees: [{ id: 7 }] }, { assigneeIds: ['u1'] }, { user_id: 'u1' }, { body: 'hi @sam' }, { fields: '{"recipients":["a"]}' }, { public: true }, { visibility: 'public' }, { archived: true }, { in_trash: true }, { permissions: { read: 'all' } }, { state: 'closed', notifyUsers: true }, { a: { b: { c: { d: { e: { f: { g: { h: { i: { to: 'x' } } } } } } } } } }]) {
+    assert.equal(skips({ name: 'create_issue', args }), false, `${JSON.stringify(args)} asks`);
+  }
+  for (const args of [{}, { owner: 'acme', repo: 'web', title: 'Broken link', body: 'Go to the page', labels: ['bug'] }, { archived: false, to: [], cc: '', assignee: null }, { tags: '["a"]' }]) assert.equal(skips({ name: 'create_issue', args }), true, `${JSON.stringify(args)} is routine`);
   assert.equal(connectionAllows({ name: 'create_issue' }, { level: BLOCK, reason: '', always: false }, true), false, 'blocked stays blocked');
   assert.equal(connectionAllows({ name: 'create_issue' }, undefined, true), false);
   assert.equal(connectionAllows({ name: 'create_issue' }, checkMcpCall({ name: 'create_issue' })), false, 'not given: off');

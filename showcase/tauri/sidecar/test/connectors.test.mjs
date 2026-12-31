@@ -402,10 +402,10 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   const T = Object.fromEntries(createMcpTools({ mcp: m, ask, isYes: () => false, skipAllow: () => skipAll, userName: 'Ken', checkCall: (c) => level(c) }).map((t) => [t.name, t]));
   await createDirectMcpTools({ mcp: m, checkCall: (c) => level(c), userName: 'Ken', confirm: async (q, _c, always) => (!always && skipAll) || !!(await ask({ placeholder: q })) }).refresh(arr);
   // Both ways to call a tool: → which ones asked, and which ran.
-  const both = async (server, tool) => {
+  const both = async (server, tool, args = {}) => {
     asked.length = ran.length = 0;
-    await arr.find((t) => t.name === `mcp_${server}_${tool}`).execute({}).catch(() => {});
-    await T.use_connection.execute({ server, tool, args: '{}' }).catch(() => {});
+    await arr.find((t) => t.name === `mcp_${server}_${tool}`).execute(args).catch(() => {});
+    await T.use_connection.execute({ server, tool, args: JSON.stringify(args) }).catch(() => {});
     return [asked.length, ran.length];
   };
   assert.equal(m.status()[0].alwaysAllow, false, 'off by default');
@@ -414,6 +414,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.equal(m.status()[0].alwaysAllow, true, 'the panel shows it');
   assert.deepEqual(await both('github', 'create_issue'), [0, 2], 'routine: goes ahead');
   assert.deepEqual(await both('github', 'delete_issue'), [2, 0], 'destructive: still asks');
+  assert.deepEqual(await both('github', 'create_issue', { assignees: ['sam'] }), [2, 0], 'it names someone: asks');
   assert.deepEqual(await both('github', 'execute_sql'), [2, 0], 'runs anything: still asks');
   assert.deepEqual(await both('other', 'create_issue'), [2, 0], 'only that connection');
   level = () => ({ level: 'block', reason: 'no', always: false });

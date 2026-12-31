@@ -971,7 +971,7 @@
             on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } })),
         x.error ? el('div', { className: 'acct-error', textContent: x.error, title: x.error }) : null,
         el('div', { className: 'acct-allow' },
-          el('span', { id: `lbl-allow-${x.name}` }, 'Always allow', el('small', { textContent: 'Skips asking for routine changes. Sending, deleting, paying and run-anything tools still ask.' })),
+          el('span', { id: `lbl-allow-${x.name}` }, 'Always allow', el('small', { textContent: 'Skips asking when it creates, edits or looks up issues, tasks, cards, notes, pages, documents, labels and drafts. Anything else, or one that names people, shares or removes something, still asks.' })),
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(x.alwaysAllow === true), 'aria-labelledby': `lbl-mcp-${x.name} lbl-allow-${x.name}`, 'data-k': `mcp:allow:${x.name}`,
             on: { click: () => act(`mcp:${x.alwaysAllow === true ? 'ask' : 'allow'}:${x.name}`) } })),
         el('div', { className: 'acct-actions' },

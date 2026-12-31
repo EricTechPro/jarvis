@@ -49,7 +49,7 @@ assert.ok(!$('.catcard'), 'the library starts closed');
 // "Always allow" is a switch on each connection: off at first, on with a click, and off again with another.
 const allow = () => $('[data-k="mcp:allow:linear"]');
 assert.equal(allow().getAttribute('aria-checked'), 'false');
-assert.match(allow().closest('li').textContent, /Sending, deleting, paying and run-anything tools still ask/);
+assert.match(allow().closest('li').textContent, /issues, tasks, cards, notes, pages, documents, labels and drafts\. Anything else, or one that names people, shares or removes something, still asks/);
 await click('[data-k="mcp:allow:linear"]'); await tick(150);
 assert.ok(sent.some((m) => m.id === 'mcp:allow:linear'));
 assert.equal(allow().getAttribute('aria-checked'), 'true');

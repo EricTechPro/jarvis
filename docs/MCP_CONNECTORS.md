@@ -188,10 +188,12 @@ Nothing in the library bypasses the checks that already existed:
   “Sign in” / “Reconnect” row so you can retry from the panel.
 - Tool calls are screened by `checkMcpCall`; write-style tools ask for permission per call, and the question lists every
   argument, who it goes to first.
-- **Always allow** is a switch on each connection's row, off by default. With it on, that connection's routine changes
-  (`create_issue`, `update_page`) don't ask. Tools marked destructive, or named like sending, deleting, sharing or paying,
-  still ask, and so do ones that run whatever they're given (`execute_sql`, `COMPOSIO_MULTI_EXECUTE_TOOL`) or reach people
-  (`add_comment`). This goes by the tool's name and what its server says about it, so a server that names its tools
+- **Always allow** is a switch on each connection's row, off by default. With it on, that connection doesn't ask before
+  creating, editing or looking up everyday things: issues, tasks, cards, notes, pages, documents, labels and drafts
+  (`create_issue`, `update_page`). It is a list of known names (`MCP_ROUTINE` in `safety.mjs`), so every other tool still
+  asks, and so does a listed one whose server marks it destructive, or whose arguments name people (`to`, `attendees`,
+  `assignees`, an email address, an @mention) or share, archive or delete something. Tools their server marks read-only
+  never asked. This goes by the tool's name and what its server says about it, so a server that names its tools
   misleadingly can get past it: turn it on only for one you trust. Only the panel can switch it, never a chat tool, and
   it's off again after removing the connection or pointing it at another server. **Skip Allow prompts** is unchanged.
 - The panel never receives tokens: the sidecar sends only names, addresses, categories, states and public config.

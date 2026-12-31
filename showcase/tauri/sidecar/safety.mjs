@@ -666,14 +666,28 @@ export function checkMcpCall({ name, annotations } = {}) {
   return { ...verdict(ASK, "The server doesn't say it only reads."), always: false };
 }
 
-// Beyond those, tools that "Always allow" on a connection still doesn't cover: ones that run whatever they're given (so
-// their name says nothing about what they'll do), and ones that reach people, spend, or are hard to take back.
-const MCP_BROAD = /(?:^|_)(execute|exec|run|eval|evaluate|invoke|sql|query|batch|bulk|multi|script|shell|bash|terminal|command|commands|code|proxy|request|email|emails|mail|sms|message|messages|comment|comments|call|payment|payments|order|orders|checkout|book|subscribe|merge|approve|submit|release|reset|overwrite|permission|permissions|access|role|roles|token|tokens|secret|secrets|upload)(?:_|$)/;
+// What "Always allow" on a connection covers: making, changing or looking up the everyday things below, by the tool's
+// whole name (an app's own name may come first). A list of what's allowed, not of what isn't: servers name their tools
+// however they like, so any name that isn't known here asks.
+const MCP_ROUTINE = /^(?:(?:notion|linear|jira|confluence|github|gitlab|asana|todoist|clickup|trello|monday)_)?(?:create|add|save|update|edit|get|list|search|find)_(?:issue|sub_?issue|task|subtask|todo|card|checklist|note|page|block|document|doc|label|tag|draft)s?$/;
+// An argument that names people, or that shares, removes or runs something, makes a routine call one to ask about.
+const MCP_ASK_ARG = /(?:^|_)(?:to|cc|bcc|recipients?|attendees?|guests?|invite[ds]?|invitees?|members?|assign|assigned|assignees?|participants?|collaborators?|reviewers?|approvers?|watchers?|followers?|subscribers?|emails?|phones?|address(?:es)?|users?|usernames?|people|persons?|contacts?|customers?|channels?|chats?|mentions?|notify|notifications?|audience|send|share[ds]?|sharing|public|publish(?:ed)?|visibility|permissions?|access|roles?|delete[ds]?|remove[ds]?|trash(?:ed)?|archived?|webhooks?|command|script|sql)(?:_|$)/;
+const given = (v) => v !== null && v !== undefined && v !== false && v !== '' && !(typeof v === 'object' && !Object.keys(v).length);
+function asksByArgs(v, depth = 0) {
+  if (typeof v === 'string') {
+    if (/@\w/.test(v)) return true; // an email address, or someone mentioned
+    if (!/^\s*[[{]/.test(v)) return false;
+    try { return asksByArgs(JSON.parse(v), depth + 1); } catch { return false; } // arguments packed into a string
+  }
+  if (v === null || typeof v !== 'object') return false;
+  if (depth > 8) return true; // too deep to tell
+  return Object.entries(v).some(([k, x]) => (!Array.isArray(v) && MCP_ASK_ARG.test(snake(k)) && given(x)) || asksByArgs(x, depth + 1));
+}
 
 /** "Always allow" on one connection (off unless they turned it on in the panel): whether this call, for which
- *  checkMcpCall gave verdict v, goes ahead without asking. Only a routine change does: never a blocked call, one that's
- *  always asked, or one that runs anything. */
-export const connectionAllows = ({ name } = {}, v, on) => on === true && v?.level === ASK && v.always === false && !MCP_BROAD.test(snake(name));
+ *  checkMcpCall gave verdict v, goes ahead without asking. Only a routine one does (MCP_ROUTINE), when nothing in its
+ *  args makes it more than that: never a blocked call, or one that's always asked. */
+export const connectionAllows = ({ name, args } = {}, v, on) => on === true && v?.level === ASK && v.always === false && MCP_ROUTINE.test(snake(name)) && !asksByArgs(args);
 
 // Who or what a call acts on, then what it says: these come first in the question, so they can't be pushed out of sight.
 const MCP_WHO = /^(?:to|cc|bcc|from|recipients?|attendees?|guests?|invitees?|members?|assignees?|channels?|chats?|rooms?|spaces?|threads?|users?|usernames?|emails?|phones?|address(?:es)?|accounts?|customers?|repo|repository|owner|url|path|file|database|table)(?:_(?:ids?|names?|emails?|address(?:es)?|numbers?|list))?$/;

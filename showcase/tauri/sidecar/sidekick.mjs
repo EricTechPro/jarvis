@@ -2716,7 +2716,7 @@ async function onMenu(id, via) {
     const [, what, name] = id.split(':');
     if (!(await mcp.setAlwaysAllow(name, what === 'allow'))) return;
     logLine('mcp_always_allow', { name, on: what === 'allow' });
-    panelNote(what === 'allow' ? `${name}: routine actions go ahead without asking. Sending, deleting, paying and tools that run anything still ask.` : `${name} asks before every action that changes something.`);
+    panelNote(what === 'allow' ? `${name}: creating, editing and looking up issues, tasks, cards, notes, pages, documents, labels and drafts goes ahead without asking. Anything else, or one that names people, shares or removes something, still asks.` : `${name} asks before every action that changes something.`);
     panel();
   }
   // Connections, from their page. Adding one is only by asking (add_connection); Remove is asked first in the panel.

@@ -523,7 +523,7 @@ export function createDirectMcpTools({ mcp, checkCall, confirm, userName = 'the 
             const live = await mcp.tool(s.name, t.name);
             const v = checkCall({ name: t.name, annotations: live.annotations });
             if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
-            if (v.level !== 'safe' && !connectionAllows({ name: t.name }, v, mcp.alwaysAllows?.(s.name)) && !(await confirm(describeMcpCall({ server: s.name, name: t.name, args }), ctx, v.always))) throw new Error(`${userName} said no, so ${t.name} wasn't run.`);
+            if (v.level !== 'safe' && !connectionAllows({ name: t.name, args }, v, mcp.alwaysAllows?.(s.name)) && !(await confirm(describeMcpCall({ server: s.name, name: t.name, args }), ctx, v.always))) throw new Error(`${userName} said no, so ${t.name} wasn't run.`);
             return live.execute(args ?? {}, ctx);
           },
         });
@@ -705,7 +705,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         const t = await mcp.tool(server, tool);
         const v = checkCall({ name: tool, annotations: t.annotations });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
-        if (v.level !== 'safe' && !connectionAllows({ name: tool }, v, mcp.alwaysAllows?.(server)) && !(await confirm(describeMcpCall({ server, name: tool, args: parsed }), ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
+        if (v.level !== 'safe' && !connectionAllows({ name: tool, args: parsed }, v, mcp.alwaysAllows?.(server)) && !(await confirm(describeMcpCall({ server, name: tool, args: parsed }), ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         return t.execute(parsed, ctx);
       },
     },
