@@ -122,6 +122,13 @@ for (const y of ['y', 'yes', 'Yes please', 'yeah', 'ok', 'go ahead', 'do it']) a
 for (const n of ['no', 'nope', '', 'wait', 'why', 'cancel', 'nah', null]) assert.ok(!isYes(n), `"${n}" is not a yes`);
 for (const n of ['ok, no, cancel that', "Sure, but don't delete it", 'yes, don\u2019t do it', 'ok dont', 'go ahead? no wait', 'yes but not now', 'Yes. Stop.', "ok, I wouldn't"]) assert.ok(!isYes(n), `"${n}" takes it back, so it is not a yes`);
 for (const y of ['Yes, go ahead and run it', 'ok do it now', 'Sure, note it down']) assert.ok(isYes(y), `"${y}" is a yes`);
+// Only a clear, short yes counts: a yes word followed by anything else is asked again.
+for (const n of ['okay hold on', 'yes actually forget it', 'sure later', 'go away', 'yeah nevermind', 'yeah never mind', 'yes leave it', 'ok skip it', 'yes, keep it', 'go back', 'ok hang on', 'sure, whatever', 'okay so what does it do?',
+  'yes and', 'ok undo it', 'yes if it is safe', 'confirm what?', 'allow nothing', 'yes 不要', 'ok nein', 'go on holiday', 'yes, delete everything else too', 'yesterday', 'okay close it', 'Do it later', 'run it by me first'])
+  assert.ok(!isYes(n), `"${n}" is not a clear yes`);
+for (const y of ['Y', 'YES!', 'Yes.', 'yep', 'yup', 'okay', 'OK 👍', 'sure', 'Sure thing', 'go', 'go for it', 'run it', 'allow', 'Allow it', 'confirm', 'yes yes', 'yes, please do', 'ok go', 'okay, go ahead please', 'yeah sure', 'yes of course', 'yes, that\u2019s fine',
+  'yes delete it', 'yes, delete the file', 'go ahead and send it', 'yeah, do it, thanks', 'Yes Jarvis', 'ok run the command', 'yes install it now', 'sure, go for it', 'yes I\u2019m sure', 'yes, all of them', 'do it please', ' yes \n'])
+  assert.ok(isYes(y), `"${y}" is a yes`);
 
 assert.deepEqual(splitCommand('a | b && c; d').map((p) => [p.text, !!p.pipeIn]), [['a', false], ['b', true], ['c', false], ['d', false]]);
 assert.deepEqual(splitCommand('echo "a | b"').map((p) => p.text), ['echo "a | b"'], 'quoted pipes are text');

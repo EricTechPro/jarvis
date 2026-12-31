@@ -618,12 +618,19 @@ export function checkLink(url) {
   return verdict(SAFE);
 }
 
-/** A yes from the user, typed or spoken. One that is taken back in the same breath ("ok, no, cancel that") is not a yes;
- *  neither is an unclear one ("yes, no problem"): asking again is cheaper than doing what wasn't wanted. */
+// A yes is one of these openings, then only words that agree with it: more yes words, a courtesy, or doing the thing
+// asked about ("and delete it"). Verbs that would call it off (leave, forget, skip, keep, undo, close) aren't here.
+const YES_OPEN = "yes|yeah|yep|yup|y|okay|ok|sure thing|sure|go ahead|go for it|go|do it|run it|allow|confirm";
+const YES_DO = 'do|run|allow|confirm|install|delete|remove|erase|move|rename|copy|overwrite|replace|write|save|create|make|note|add|connect|open|click|press|send|post|pay|submit|publish|start';
+const YES_WHAT = "it all|all of it|all of them|all|it|that|this|them|those|these|(?:the|that|this|those|these) (?:command|files?|folders?|button|message|email|app|skill|link)";
+const YES_MORE = `${YES_OPEN}|please do|please|thanks|thank you|now|right now|right away|then|jarvis|of course|absolutely|definitely|certainly|i'm sure|i do|(?:that's|it's|that is|it is) (?:fine|ok|okay|good)|(?:sounds|looks) good|you can|you may|once|all of them|all of it|for me|(?:${YES_DO}) (?:${YES_WHAT})(?: down)?`;
+const YES = new RegExp(`^(?:${YES_OPEN})(?: (?:it|this|that|all))?(?: (?:and )?(?:${YES_MORE}))*$`);
+
+/** A yes from the user, typed or spoken: short and clear, start to end. Anything else after the yes word ("ok, no,
+ *  cancel that", "sure later", "yes leave it") is not a yes: asking again is cheaper than doing what wasn't wanted. */
 export const isYes = (text) => {
-  const t = String(text ?? '').replace(/\u2019/g, "'");
-  return /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(t)
-    && !/\b(no|not|nope|nah|dont|never|cancel|stop|wait|but)\b|n't\b/i.test(t);
+  const t = String(text ?? '').slice(0, 200).replace(/\u2019/g, "'").toLowerCase().replace(/[^\p{L}\p{N}']+/gu, ' ').trim();
+  return t.split(' ').length <= 12 && YES.test(t);
 };
 
 // ---------- drawing on screen ----------
