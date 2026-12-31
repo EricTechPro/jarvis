@@ -54,6 +54,7 @@ import { becauseOf, createLimits, firstFree, isQuota, limitFrom, untilWords } fr
 import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
+import { findPyttsx3 } from './pyttsx3.mjs';
 import { ELEVEN_CHOICES, ELEVEN_MODEL } from './elevenlabs.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
@@ -146,7 +147,7 @@ const DEFAULTS = {
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
-  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini', 'elevenlabs' or 'voicestudio' (the VoiceStudio app on this computer)
+  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini', 'elevenlabs', 'pyttsx3' (offline) or 'voicestudio' (the VoiceStudio app on this computer)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
@@ -257,16 +258,31 @@ const TTS = {
   elevenlabs: { id: 'elevenlabs', name: 'ElevenLabs', secret: 'elevenlabs', site: 'elevenlabs.io', noCues: true },
   // On this computer: no key, never falls back to a paid service when it isn't running.
   voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true, noCues: true },
+  // The computer's own voices, through a Python that has pyttsx3: offered only once one is found to work. Last, so looking for it holds up no other's key.
+  pyttsx3: { id: 'pyttsx3', name: 'The offline voice', noKey: true, noCues: true },
 };
 const tts = () => TTS[config.tts] ?? TTS.fish;
 // Which have a key to speak with: 'own' (saved for the voice), 'shared' (Gemini only: the AI's Gemini key, from the
 // Model page, when no key was saved just for the voice) or false. For the one in use, speech.on says.
-const ttsKeys = { fish: false, gemini: false, elevenlabs: false };
+const ttsKeys = { fish: false, gemini: false, elevenlabs: false, pyttsx3: false };
 const hasVoiceKey = (id) => (id === tts().id ? speech.on : !!ttsKeys[id]);
 // The key the AI uses for Gemini, if it's an API key (the same Google AI Studio key speaks too).
 const brainGeminiKey = () => auth.resolveApiKey('gemini').then((c) => c?.accessToken || null).catch(() => null);
+// The Python the offline voice runs on, or null. Kept once found; looked for again when it wasn't.
+let python = null, pythonLook = null, pythonLooked = -Infinity;
+const offlinePython = async () => python ?? (pythonLook ??= findPyttsx3().then((bin) => { python = bin; pythonLooked = Date.now(); pythonLook = null; return bin; }));
+const OFFLINE_WHY = "The offline voice isn't working on this computer: it needs Python with pyttsx3.";
+// For the Speaking page and the guide, as they open: is there one? Not again within a minute, and nothing waits for it.
+async function lookForOffline(now = false) {
+  if (python || (!now && Date.now() - pythonLooked < 60_000)) return;
+  if (!(await offlinePython())) return;
+  ttsKeys.pyttsx3 = 'own';
+  if (tts().noKey) await useTts(tts().id);
+  panel(); if (onboarding) obState();
+}
 // A service's key and which kind it is. Throws while the secret store can't be read.
 async function voiceKey(id) {
+  if (TTS[id].noKey) { const bin = await offlinePython(); return [bin, bin ? 'own' : false]; }
   // Linux: reading the keyring can pop up an "unlock your keyring" dialog (an auto-login desktop leaves it locked),
   // so it's only read once a key has been saved there (fishKeySaved, geminiKeySaved, elevenlabsKeySaved).
   const own = LINUX && !config[`${id}KeySaved`] ? null : await secrets.get(TTS[id].secret);
@@ -321,7 +337,7 @@ function aimSpeaker(id) {
 // The look's voice with that service: each look has its own with every one.
 function aimVoice(id) {
   if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
-  else speech.setVoice(id === 'gemini' ? geminiVoice() : id === 'elevenlabs' ? elevenVoice() : lookVoice());
+  else speech.setVoice(id === 'gemini' ? geminiVoice() : id === 'elevenlabs' ? elevenVoice() : id === 'pyttsx3' ? null : lookVoice());
 }
 // The same, with its key: the one given, else the saved one.
 async function useTts(id, key) {
@@ -335,7 +351,7 @@ aimSpeaker(tts().id);
 // one failed read left spoken replies off until the app restarted.
 const voiceKeysLoaded = retryLoad(async () => {
   for (const t of Object.values(TTS)) {
-    if (t.local) continue;
+    if (t.local || (t.noKey && t !== tts())) continue; // no Python is started for a voice that isn't in use
     const [k, kind] = await voiceKey(t.id); // throws while the keychain can't be read, and is tried again later
     ttsKeys[t.id] = kind;
     if (k && t === tts() && !speech.on) speech.setKey(k);
@@ -1857,6 +1873,7 @@ function setLook(l) {
 
 async function setReplies(mode) {
   await voiceKeysLoaded;
+  if (mode === 'voice' && !speech.on && tts().noKey && !(await offlineReady())) return;
   if (mode === 'voice' && !speech.on) return voiceKeyLogin({ thenVoice: true });
   if (mode === 'voice' && tts().local && !(await studioReady())) return;
   if (config.replies === mode) return;
@@ -1880,6 +1897,7 @@ function speakLine(text, mood = 'happy') {
 async function setTts(id) {
   if (!TTS[id] || id === tts().id) return;
   await voiceKeysLoaded;
+  if (TTS[id].noKey && !(await offlinePython())) { say(OFFLINE_WHY, 'concerned'); panelNote(OFFLINE_WHY, true); return; }
   config.tts = id; saveConfig();
   agentStale = true; // with no key for it yet, replies are written for bubbles until there is one
   await useTts(id);
@@ -1891,6 +1909,13 @@ async function setTts(id) {
   if (VOICE_ON()) speakLine('This is how I sound.');
 }
 
+// The offline voice looked for now; when it isn't there, that's said.
+async function offlineReady() {
+  await lookForOffline(true);
+  if (python) return true;
+  say(OFFLINE_WHY, 'concerned'); panelNote(OFFLINE_WHY, true);
+  return false;
+}
 // VoiceStudio checked now; when it isn't ready, the reason is said (and shown where it was asked from).
 async function studioReady() {
   const s = await speech.checkLocal();
@@ -1932,12 +1957,12 @@ function setElevenVoice(v) {
   menu(); if (onboarding) obState();
   if (tts().id === 'elevenlabs' && VOICE_ON()) speakLine('This is how I sound.');
 }
-// ElevenLabs for the Speaking page and the guide.
-const elevenState = () => ({ elevenlabsKey: hasVoiceKey('elevenlabs'), elevenVoice: elevenVoice(), elevenVoices: elevenList ?? [], elevenModel: config.elevenModel, elevenModels: ELEVEN_CHOICES });
+// ElevenLabs, and whether the offline voice works here, for the Speaking page and the guide.
+const elevenState = () => ({ pyttsx3Key: hasVoiceKey('pyttsx3'), elevenlabsKey: hasVoiceKey('elevenlabs'), elevenVoice: elevenVoice(), elevenVoices: elevenList ?? [], elevenModel: config.elevenModel, elevenModels: ELEVEN_CHOICES });
 
 async function removeVoiceKey(id = tts().id) {
   const t = TTS[id];
-  if (!t) return;
+  if (!t?.secret) return;
   try { await secrets.delete(t.secret); } catch { return say(`I couldn't remove the key${MAC ? ' from your Keychain' : LINUX ? ' from your keyring' : ''}. Try again in a moment.`, 'concerned'); }
   if (config[`${id}KeySaved`]) { config[`${id}KeySaved`] = false; saveConfig(); }
   ttsKeys[id] = false;
@@ -1954,7 +1979,7 @@ async function removeVoiceKey(id = tts().id) {
 const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : '';
 async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = null, note = null } = {}) {
   const t = TTS[provider];
-  if (!t) return;
+  if (!t?.secret) return;
   const say = note ? (text, mood, p) => { sayOut(text, mood); note(text, mood === 'concerned', p); } : sayOut;
   const key = (given ?? (await ask({ prompt: `Paste your ${t.name} API key`, placeholder: `${t.name} API key`, mask: true })))?.trim();
   if (!key) return note?.(`Paste your ${t.name} key first.`, true);
@@ -2660,6 +2685,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('tts:')) setTts(id.slice(4));
   else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
   else if (id.startsWith('studiovoice:')) setStudioVoice(id.slice(12));
+  else if (id === 'pyttsx3_check') offlineReady();
   else if (id === 'voicestudio_check') { await speech.checkLocal(); menu(); if (onboarding) obState(); }
   else if (id.startsWith('geminimodel:') && GEMINI_CHOICES.some((c) => c.id === id.slice(12))) {
     config.geminiModel = id.slice(12); saveConfig(); if (tts().id === 'gemini') speech.setModel(config.geminiModel); menu();
@@ -2974,7 +3000,7 @@ async function filesStatus(request) {
 
 let keysBefore = null;
 async function onGuide(m) {
-  if (m.type === 'ob_hello') { onboarding = true; await refreshAuth(); await voiceKeysLoaded; obState(); }
+  if (m.type === 'ob_hello') { onboarding = true; await refreshAuth(); await voiceKeysLoaded; obState(); lookForOffline(); }
   else if (m.type === 'ob_closed') { onboarding = false; endIntro(); stopShowcase(); if (tourPending) setTimeout(playTour, 800); }
   else if (m.type === 'ob_showcase') playShowcase();
   else if (m.type === 'ob_showcase_warm') warmShowcase();
@@ -3029,7 +3055,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   let m;
   try { m = JSON.parse(line); } catch { return; }
   if (m.type === 'menu') onMenu(m.id, m.via).catch((e) => console.error('menu', e));
-  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); refreshCodex(); }
+  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); refreshCodex(); lookForOffline(); }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
   else if (m.type === 'panel_closed') { panelOpen = false; logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {

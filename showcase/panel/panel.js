@@ -776,11 +776,11 @@
     ];
   }
   const LIVE_WHY = { 'gemini-3.8-live': 'The one I use unless you pick another.', 'gemini-4-live': "Google's newer Live model, in its fast mode.", 'gemini-live-1': "Google's latest Live model." };
-  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', elevenlabs: 'ElevenLabs', voicestudio: 'VoiceStudio' };
+  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', elevenlabs: 'ElevenLabs', voicestudio: 'VoiceStudio', pyttsx3: 'Offline' };
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
-    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio', hasKey = local || !!state[`${tts}Key`];
+    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio', offline = tts === 'pyttsx3', hasKey = local || !!state[`${tts}Key`];
     // Gemini can speak with the key the AI already has (the Model page), until the voice gets one of its own.
     const shared = tts === 'gemini' && hasKey && !!state.geminiShared;
     return [
@@ -795,15 +795,15 @@
           el('p', { className: 'why wrap', textContent: state.liveModels.some((c) => c.custom && c.id === state.liveModel) ? 'Set in your settings file. Picking another replaces it.' : 'Used from your next call.' })) : null),
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
-          if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
+          if (x === 'voice' && !hasKey && !offline) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
           act(`replies:${x}`);
-        }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs your ${T} key`}.` }),
+        }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey || offline ? '' : `. Needs your ${T} key`}.` }),
         state.voiceProblem && !local ? el('p', { className: 'why wrap late', role: 'status', textContent: state.voiceProblem }) : null,
         el('p', { className: 'sub', textContent: 'Voice provider' }),
-        picks('Voice provider', Object.entries(TTS_NAMES), tts, (x) => {
+        picks('Voice provider', Object.entries(TTS_NAMES).filter(([x]) => x !== 'pyttsx3' || state.pyttsx3Key || tts === x), tts, (x) => {
           if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add your ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
           act(`tts:${x}`);
-        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", elevenlabs: 'The voices in your ElevenLabs account. Billed to it.', voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
+        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", elevenlabs: 'The voices in your ElevenLabs account. Billed to it.', voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.', pyttsx3: "This computer's own voices, through Python's pyttsx3. Plain, but free and offline." }),
         local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
         local ? el('div', { className: 'reveal', 'data-anim': 'studio-speak' },
           el('p', { className: 'sub', textContent: 'How much it speaks' }),
@@ -838,12 +838,15 @@
             Object.fromEntries(state.fishModels.map((c) => [c.id, `${WHY_LONG[c.id] ?? ''} ${price(c)}`.trim()]))),
           el('p', { className: `why${state.fishFree ? ' late' : ''}`, textContent: state.fishFree ? "No credit left, so it's on Fish's free tier" : WHY[state.fishModel] ?? '' }),
         ) : null,
-        local ? null : el('div', { className: 'setting' },
+        offline ? el('div', { className: 'setting' },
+          el('span', {}, 'Offline voice', el('small', { className: hasKey ? '' : 'bad', textContent: hasKey ? 'Ready. Nothing leaves your computer.' : 'Python with pyttsx3 isn\'t working here' })),
+          hasKey ? null : el('span', { className: 'row-btns' }, link('Check again', () => act('pyttsx3_check'), { k: 'pyttsx3_check', aria: 'Check the offline voice again' }))) : null,
+        local || offline ? null : el('div', { className: 'setting' },
           el('span', {}, `${T} key`, el('small', { textContent: shared ? 'Shared with the Model page' : hasKey ? `Saved in ${where()}` : 'Needed for spoken replies' })),
           el('span', { className: 'row-btns' },
             link(ui.key === tts ? 'Cancel' : shared ? 'Use another' : hasKey ? 'Change' : 'Add', () => toggleKey(tts), { k: `addkey:${tts}`, aria: hasKey ? `Change the ${T} key` : `Add a ${T} key` }),
             hasKey && !shared && ui.key !== tts ? armed('Remove', 'Confirm', `${tts}key-remove`, `${tts}key_remove`, `Remove the ${T} key`) : null)),
-        local ? null : keyForm(tts, T, (key) => send({ type: `panel_${tts}key`, key }))),
+        local || offline ? null : keyForm(tts, T, (key) => send({ type: `panel_${tts}key`, key }))),
     ];
   }
   // Which mic I listen on (from #59, by overspend1): automatic (the system's default, or on a Mac the built-in mic while
@@ -1450,6 +1453,8 @@
     // ?eleven: ElevenLabs is the voice provider, its key saved (?eleven=nokey: not yet; ?eleven=nolist: its voices not read yet).
     if (q.has('eleven')) Object.assign(s, { tts: 'elevenlabs', elevenlabsKey: q.get('eleven') !== 'nokey', elevenVoices: q.get('eleven') === 'nolist' ? [] : [{ id: 'v1', name: 'Ann' }, { id: 'v2', name: 'My cloned voice' }], elevenVoice: 'v2',
       elevenModel: 'eleven_flash_v2_5', elevenModels: [{ id: 'eleven_flash_v2_5', name: 'Flash v2.5', perK: 0.04 }, { id: 'eleven_multilingual_v2', name: 'Multilingual v2', perK: 0.08 }] });
+    // ?offline: the offline voice works here and is picked (?offline=gone: picked, but not working; ?offline=found: just offered).
+    if (q.has('offline')) Object.assign(s, { pyttsx3Key: q.get('offline') !== 'gone', ...(q.get('offline') === 'found' ? {} : { tts: 'pyttsx3' }) });
     if (q.has('uptodate')) s.update.result = { ok: true, at: Date.now() + 60e3 };
     // ?v=0.1.36&from=0.1.35: What's new as it looks just after updating from one version to the other.
     if (q.get('v')) s.version = q.get('v');

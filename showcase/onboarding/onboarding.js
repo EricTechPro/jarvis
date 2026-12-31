@@ -551,6 +551,7 @@
     gemini: { name: 'Gemini', link: 'https://aistudio.google.com/apikey', get: 'Get a free key', note: 'Spoken replies are billed to your own Google AI Studio account.', send: 'ob_geminikey' },
     elevenlabs: { name: 'ElevenLabs', link: 'https://elevenlabs.io/app/settings/api-keys', get: 'Get a key', note: 'Spoken replies are billed to your own ElevenLabs account.', send: 'ob_elevenlabskey' },
     voicestudio: { name: 'VoiceStudio', local: true },
+    pyttsx3: { name: 'Offline', noKey: true }, // offered only where it works
   };
   // A row on this step coming or going: grows into its room and fades in, or the reverse, rather than popping.
   function showRow(n, on) {
@@ -587,7 +588,7 @@
       const mode = replies.mode(), on = replies.on(), t = TTS[replies.tts()];
       const CARDS = [
         ['text', 'Text only', 'Answers in my bubbles'],
-        ['voice', 'Voice + text', on ? 'Voice is on' : mode === 'voice' ? (t.local ? 'Needs VoiceStudio open' : `Needs your ${t.name} key`) : 'Said out loud too'],
+        ['voice', 'Voice + text', on ? 'Voice is on' : mode === 'voice' ? (t.local ? 'Needs VoiceStudio open' : t.noKey ? "Isn't working here" : `Needs your ${t.name} key`) : 'Said out loud too'],
       ];
       $('replies').replaceChildren(...CARDS.map(([id, name, sub]) => {
         const checked = mode === id;
@@ -600,14 +601,14 @@
       const saved = replies.hasKey();
       if (!saved || mode !== 'voice') replies.changing = false;
       showRow($('tts-row'), mode === 'voice');
-      look.radios('tts', Object.entries(TTS).map(([id, x]) => [id, x.name]), replies.tts(), replies.provider);
+      look.radios('tts', Object.entries(TTS).filter(([id]) => id !== 'pyttsx3' || state?.pyttsx3Key || replies.tts() === id).map(([id, x]) => [id, x.name]), replies.tts(), replies.provider);
       // VoiceStudio: ready (and its engine), or exactly why not.
       const vs = t.local && state?.tts === replies.tts() ? state?.studio : null;
       showRow($('studio-row'), mode === 'voice' && !!t.local);
       $('studio-status').textContent = !vs || vs.checking ? 'Checking VoiceStudio…' : vs.ok ? `VoiceStudio is ready${vs.engine ? ` · ${vs.engine}` : ''}` : vs.message || "VoiceStudio isn't available.";
       $('studio-status').className = vs && !vs.checking && !vs.ok ? 'bad' : '';
       // The voices, once it can speak: Gemini's ("Kore · Firm"), or the ones saved in VoiceStudio.
-      showRow($('gvoice-row'), mode === 'voice' && t !== TTS.fish && saved && (t !== TTS.elevenlabs || !!state?.elevenVoices?.length));
+      showRow($('gvoice-row'), mode === 'voice' && t !== TTS.fish && !t.noKey && saved && (t !== TTS.elevenlabs || !!state?.elevenVoices?.length));
       const voices = t === TTS.elevenlabs ? (state?.elevenVoices ?? []).map((v) => ({ id: v.id, label: v.name })) : t.local ? [{ id: 'default', label: 'Engine default' }, ...(vs?.voices ?? []).map((v) => ({ id: v.id, label: v.name }))]
         : (state?.geminiVoices ?? []).map((v) => ({ id: v.id, label: `${v.id} · ${v.style}` }));
       const list = JSON.stringify(voices);
@@ -616,8 +617,8 @@
       if (picked) $('gvoice').value = picked;
       $('fish-link').textContent = t.get ?? '';
       $('fish-note').textContent = t.note ?? '';
-      showRow($('fish-form'), mode === 'voice' && !t.local && (!saved || replies.changing));
-      showRow($('fish-change'), saved && mode === 'voice' && !t.local);
+      showRow($('fish-form'), mode === 'voice' && !t.local && !t.noKey && (!saved || replies.changing));
+      showRow($('fish-change'), saved && mode === 'voice' && !t.local && !t.noKey);
       // Gemini can already be speaking with the key added for the AI in the step before.
       $('fish-change').textContent = replies.changing ? 'Keep my current key' : replies.tts() === 'gemini' && state?.geminiShared ? 'Using your Gemini AI key. Use a different one' : 'Change key';
       $('fish-label').textContent = replies.changing ? `New ${t.name} API key` : `${t.name} API key`;
@@ -652,14 +653,14 @@
         send({ type: 'ob_replies', mode: id });
       }
       replies.render();
-      if (id === 'voice' && !replies.hasKey() && !TTS[replies.tts()].local) { $('fish-input').focus(); quip(`Got your ${TTS[replies.tts()].name} key?`, 3); }
+      if (id === 'voice' && !replies.hasKey() && TTS[replies.tts()].send) { $('fish-input').focus(); quip(`Got your ${TTS[replies.tts()].name} key?`, 3); }
     },
     // One with a key saved (or VoiceStudio, which checks itself) speaks straight away; the others ask for a key first.
     provider(p) {
       replies.prov = p; replies.changing = false; $('fish-error').hidden = true; $('fish-input').value = '';
       if (replies.hasKey(p) || TTS[p].local) send({ type: 'ob_tts', provider: p });
       replies.render();
-      if (!replies.hasKey(p) && !TTS[p].local) { $('fish-input').focus(); quip(`Got your ${TTS[p].name} key?`, 3); }
+      if (!replies.hasKey(p) && TTS[p].send) { $('fish-input').focus(); quip(`Got your ${TTS[p].name} key?`, 3); }
     },
     onFish(msg) {
       replies.saving = false;
@@ -1481,7 +1482,7 @@
       bind: q.get('session') === 'wayland' ? Object.fromEntries(['summon', 'talk', 'ask', 'list', 'panel'].map((k) => [k, `'/home/sam/Apps/Jarvis 0.1.33.AppImage' --${k}`])) : null,
       // &voicemode=live: Live picked in an earlier run (the Gemini key field shows straight away).
       voiceMode: q.get('voicemode') === 'live' ? 'live' : 'classic', liveOk: (q.get('platform') || 'darwin') === 'darwin',
-      tts: ['gemini', 'elevenlabs'].includes(q.get('tts')) ? q.get('tts') : 'fish', geminiKey: q.get('gemini') === '1', geminiVoice: 'Kore', liveVoice: 'Kore',
+      pyttsx3Key: q.has('offline'), tts: ['gemini', 'elevenlabs', 'pyttsx3'].includes(q.get('tts')) ? q.get('tts') : 'fish', geminiKey: q.get('gemini') === '1', geminiVoice: 'Kore', liveVoice: 'Kore',
       geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
       keys: q.get('platform') === 'win32' ? { talk: ['control', 'option'], write: ['control', 'shift'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA' } : { talk: ['control', 'option'], write: win ? ['control', 'shift'] : ['option', 'command'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA' }, connected: null,
       voiceModel: win ? { status: q.get('model') || 'missing', done: q.get('model') === 'downloading' ? 281601575 : 0, total: 670479942, error: q.get('model') === 'error' ? 'Download failed. Check your internet.' : null, size: '670 MB' } : null,

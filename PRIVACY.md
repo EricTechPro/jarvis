@@ -21,7 +21,7 @@ key) receives:
   and the facts and commitments Jarvis has saved in memory
 - screenshots or window text, when Jarvis looks at your screen to answer
 
-**Fish Audio**, **Google** (Gemini) or **ElevenLabs**, whichever you pick as the voice, receives the text of each reply to speak it, only if spoken replies are on. It uses your own key for that service (for Gemini, the Gemini key you added for the AI is used unless you save a separate one for the voice). ElevenLabs is also asked for the list of voices in your account.
+**Fish Audio**, **Google** (Gemini) or **ElevenLabs**, whichever you pick as the voice, receives the text of each reply to speak it, only if spoken replies are on. It uses your own key for that service (for Gemini, the Gemini key you added for the AI is used unless you save a separate one for the voice). ElevenLabs is also asked for the list of voices in your account. VoiceStudio and the offline voice (pyttsx3) speak on your computer, so nothing is sent.
 
 **GitHub** is used to download a skill when you ask Jarvis to install one
 (the link you gave, or the page it found for it).

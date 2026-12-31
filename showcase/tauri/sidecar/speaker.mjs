@@ -20,6 +20,7 @@ import { StudioVoice, studioStatus } from './voicestudio.mjs';
 import { cueFeel } from './speech.mjs';
 import { GEMINI_DEFAULT_VOICE, GEMINI_MODEL, GEMINI_MODELS, GEMINI_PITCH, GEMINI_RATE, GeminiVoice, geminiAccount } from './gemini.mjs';
 import { ELEVEN_MODEL, ELEVEN_MODELS, ELEVEN_RATE, ElevenVoice, elevenAccount } from './elevenlabs.mjs';
+import { PYTTSX3_RATE, Pyttsx3Voice } from './pyttsx3.mjs';
 
 // The services that can speak. models: priciest first, the pick and the ones after it are tried in turn; pick:
 // the one used until the user picks (else the first); freeModel: the one for an account with no credit; rate:
@@ -30,6 +31,8 @@ export const PROVIDERS = {
   gemini: { id: 'gemini', name: 'Gemini', Voice: GeminiVoice, account: geminiAccount, models: GEMINI_MODELS, pick: GEMINI_MODEL, freeModel: null, rate: GEMINI_RATE, play: Math.round(GEMINI_RATE * GEMINI_PITCH), defaultVoice: GEMINI_DEFAULT_VOICE, warmDelay: 15_000 },
   // defaultVoice null: the voices are the account's own (account() lists them).
   elevenlabs: { id: 'elevenlabs', name: 'ElevenLabs', Voice: ElevenVoice, account: elevenAccount, models: ELEVEN_MODELS, pick: ELEVEN_MODEL, freeModel: null, rate: ELEVEN_RATE, defaultVoice: null, warmDelay: 15_000 },
+  // Offline: its key is the Python that was found to work, so there's no account to ask; beats: false (each would start a Python).
+  pyttsx3: { id: 'pyttsx3', name: 'the offline voice', Voice: Pyttsx3Voice, account: async () => ({ ok: true, credit: null }), models: ['system'], freeModel: null, rate: PYTTSX3_RATE, defaultVoice: 'system', beats: false },
 };
 
 // Silence trimmed from both ends (a little kept), so a beat starts the moment it plays.
@@ -134,6 +137,7 @@ export function createSpeaker({ emit, isLive = () => false, onProblem = () => {}
   // credit, or too many requests): the next account check starts it again.
   function warm() {
     if (warming) return warming;
+    if (P.beats === false) return;
     const k = key, vo = voice, mo = model, p = P;
     const same = () => key === k && voice === vo && model === mo && P === p;
     const name = `${p.id}.${vo}.${mo}`.replace(/[^\w.-]/g, '_');
@@ -356,10 +360,10 @@ export function createSpeaker({ emit, isLive = () => false, onProblem = () => {}
     const connect = (m) => {
       tries++;
       const cbs = {
-        onAudio: (pcm) => {
+        onAudio: (pcm, rate = P.play ?? P.rate) => {
           if (done) return;
           if (!heard) { heard = true; onSpoke(); if (m !== model) model = m; log('speech_first_audio', { id, model: m, ms: Date.now() - t0 }); }
-          emit({ kind: 'speech', id, rate: P.play ?? P.rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
+          emit({ kind: 'speech', id, rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
         },
         onEnd: () => finish(true),
         onError: async (err) => {
