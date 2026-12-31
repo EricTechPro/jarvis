@@ -8,6 +8,14 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
+// get.ps1 can't run here: PowerShell 5.1 reads a file with no BOM as the PC's own code page, and GitHub's JSON is UTF-8.
+{
+  const ps1 = readFileSync(fileURLToPath(new URL('../../../../get.ps1', import.meta.url)), 'utf8');
+  const reads = ps1.split('\n').filter((l) => /Get-Content\b.*-Raw/.test(l));
+  assert.ok(reads.length, 'it reads the release as one text');
+  for (const l of reads) assert.match(l, /-Encoding UTF8\b/, l.trim());
+}
+
 if (process.platform === 'win32') { console.log('get.sh: skipped on Windows'); process.exit(0); }
 
 const NAME = 'Jarvis-linux-x64.AppImage';
