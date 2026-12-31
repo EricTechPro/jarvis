@@ -1339,6 +1339,29 @@ mod tests {
     }
 
     #[test]
+    fn a_mic_that_wont_open_is_tried_again_and_reported_only_once_its_a_talk() {
+        let (mut v, _jobs, wav) = voice();
+        std::fs::remove_file(&wav).expect("no microphone to open");
+        v.tick_keys(1.0, keys::Held { mods: v.chord, altgr: false });
+        assert_eq!(v.phase, Phase::Armed, "it may still be a shortcut: nothing is said yet");
+        assert!(v.source.is_none());
+        v.show_listening("hold", 2.0);
+        assert_eq!(v.phase, Phase::Idle, "a talk: the failure is reported and the take ends");
+        // It opens on the second try: the take goes on.
+        let (mut v, _jobs, wav) = voice();
+        let away = wav.with_extension("away");
+        std::fs::rename(&wav, &away).expect("mic away");
+        v.tick_keys(1.0, keys::Held { mods: v.chord, altgr: false });
+        assert!(v.source.is_none());
+        std::fs::rename(&away, &wav).expect("mic back");
+        v.phase = Phase::Holding;
+        v.show_listening("hold", 2.0);
+        assert_eq!(v.phase, Phase::Holding);
+        assert!(v.source.is_some(), "the microphone is on");
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
     fn a_mic_error_tells_the_app_why() {
         let v = mic_error(&MicError::new("busy", "device in use"));
         assert_eq!(v["code"], "no_input", "the code older app builds already handle");
