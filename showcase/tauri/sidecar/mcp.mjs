@@ -10,6 +10,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { BLOCK, MCP_NAME, checkMcpServer } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
+import { createSignIns, leaveOutRefused } from './mcpsignin.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
 // The mark saved before the rename: still read as one, so kept keys keep working.
@@ -56,9 +57,10 @@ function callTrouble(e, error) {
 }
 
 // manager: gg's MCPClientManager (a fake in tests). onChange: a call was refused for want of a
-// sign-in, or worked again. signedIn(name): is a sign-in saved for it? secrets: { get, set, delete } from secrets.mjs.
-export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signedIn = hasSignIn } = {}) {
+// sign-in, or worked again. signins: { hasTokens, clear }, the saved ones, by name. callbackPort: where a sign-in waits for the browser. secrets: { get, set, delete } from secrets.mjs.
+export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signins = ggSignins, callbackPort = 41999, noPageMs } = {}) {
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey, refused }
+  const logins = new Map(), waits = createSignIns({ port: callbackPort, noPageMs }); // name → its sign-in under way
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager());
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
@@ -87,8 +89,11 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (kind) e.authFailed = kind; else delete e.authFailed;
     await write(j);
   }
-  async function setRefused(name, l, kind) {
-    if (live.get(name) !== l || (l.refused ?? null) === kind) return; // removed, switched off or connected again meanwhile
+  // maybe: the client said only "Unauthorized", which a refresh that failed for a moment gives too.
+  async function setRefused(name, l, kind, maybe = false) {
+    if (live.get(name) !== l) return; // removed, switched off or connected again meanwhile
+    l.maybe = maybe;
+    if ((l.refused ?? null) === kind) return;
     l.refused = kind;
     onChange();
     await setAuthFailed(name, kind === 'register' ? kind : null).catch(() => {}); // the call's own answer matters more
@@ -139,12 +144,17 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return connect(name, entry);
   }
 
+  // GG Coder keeps its sign-ins in the same file, by name: one it has a connection for isn't Jarvis' to delete.
+  const ggUses = (name) => { try { return !!JSON.parse(readFileSync(paths.gg, 'utf8')).mcpServers?.[name]; } catch { return false; } };
   async function remove(name) {
     const j = read(), e = j.mcpServers[name];
     if (!e) return false;
+    waits.stop(name, 'It was removed.');
     if (mgr) await mgr.disconnect(name).catch(() => {});
     live.delete(name);
     for (const field of ['env', 'headers']) for (const [k, v] of Object.entries(e[field] ?? {})) if (isSecretMark(v)) await secrets.delete(secretName(name, `${field}:${k}`)).catch(() => {});
+    // Its sign-in goes too, so adding it again starts from a clean one.
+    if (e.url && !ggUses(name)) await signins.clear(name).catch((err) => log('mcp_signin', { name, error: `not deleted: ${String(err?.message ?? err).slice(0, 100)}` }));
     delete j.mcpServers[name];
     await write(j);
     return true;
@@ -156,25 +166,37 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     e.enabled = !!on;
     delete e.authFailed;
     await write(j);
+    if (!on) waits.stop(name, 'It was switched off.');
     if (!on) { if (mgr) await mgr.disconnect(name).catch(() => {}); live.delete(name); return null; }
     await ready();
     return connect(name, e);
   }
 
-  /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again. */
-  async function login(name, onUrl) {
+  /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again. Asked again while it waits,
+   *  the same page opens once more. signal: stops it. */
+  function login(name, onUrl, { signal = null } = {}) {
+    if (logins.has(name)) { waits.again(name, onUrl); return logins.get(name); }
+    const stop = () => waits.stop(name, 'It was stopped.');
+    const p = doLogin(name, onUrl).finally(() => { logins.delete(name); signal?.removeEventListener('abort', stop); });
+    logins.set(name, p);
+    signal?.addEventListener('abort', stop, { once: true });
+    return p;
+  }
+  async function doLogin(name, onUrl) {
     const e = read().mcpServers[name];
     if (!e) throw new Error(`No connection called ${name}.`);
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
-    const { cfg } = await resolved(name, e);
-    let asked = false;
-    const was = live.get(name)?.refused;
-    const r = await (await getManager()).login(cfg, (u) => { asked = true; return onUrl(u); });
+    const { cfg } = await resolved(name, e), m = await getManager();
+    const was = live.get(name)?.refused, signIn = (without) => waits.run(name, (open) => m.login({ ...cfg, oauth: { ...cfg.oauth, callbackPort } }, open), onUrl, { without });
+    let r = await signIn(was === 'login' && !live.get(name)?.maybe); // turned down for good: not tried again
+    if (r.noPage) r = await signIn(true); // the saved one is what kept the page from opening
     if (!r.ok) throw new Error(plain(r.error) || 'Sign-in didn\'t finish.');
+    if (!read().mcpServers[name]) { await signins.clear(name).catch(() => {}); return null; } // removed meanwhile
+    const asked = r.asked;
     const l = await connect(name, read().mcpServers[name] ?? e);
     // No page opened: a saved sign-in still works (what failed was temporary), or the server lets anyone connect and
     // still refuses the calls, so nothing has changed.
-    if (was && !asked && !(await signedIn(name).catch(() => false))) {
+    if (was && !asked && !(await signins.hasTokens(name).catch(() => false))) {
       if (l?.ok) await setRefused(name, l, was);
       throw new Error(`${name} didn't ask for a sign-in, so the tools that need one still won't work.`);
     }
@@ -225,7 +247,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const text = String(err?.message ?? err), kind = callTrouble(read().mcpServers[server], text);
     if (!kind) throw err;
     log('mcp_auth', { name: server, kind, error: text.slice(0, 160) });
-    await setRefused(server, l, kind);
+    await setRefused(server, l, kind, /: Unauthorized$/i.test(text));
     throw new Error(kind === 'register' ? `${server} refused that: ${NO_REGISTER}` : `${server} refused that for want of a sign-in. It can be a passing problem: try once more, then have them open the Abilities page's Connections tab and press Sign in.`);
   }
 
@@ -242,15 +264,14 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   return { ready, probe, add, remove, setEnabled, login, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name], dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
 
-// Whether gg has a sign-in saved for a server.
-async function hasSignIn(name) {
-  const { McpOAuthStore } = await import('@kenkaiiii/ggcoder/mcp');
-  return new McpOAuthStore().hasTokens(name);
-}
+// The sign-ins gg's client saves (~/.gg/mcp-auth.json, which GG Coder uses too).
+const ggStore = async () => new (await import('@kenkaiiii/ggcoder/mcp')).McpOAuthStore();
+const ggSignins = { hasTokens: async (name) => (await ggStore()).hasTokens(name), clear: async (name) => (await ggStore()).clear(name) };
 
 // gg's client, loaded only when a connection is first needed.
 async function defaultManager() {
-  const { MCPClientManager } = await import('@kenkaiiii/ggcoder/mcp');
+  const { MCPClientManager, McpOAuthProvider } = await import('@kenkaiiii/ggcoder/mcp');
+  leaveOutRefused(McpOAuthProvider);
   return new MCPClientManager();
 }
 
@@ -306,7 +327,7 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         if (!p.ok && !p.requiresAuth) throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved. Check the server's docs (the command, the address, which keys it needs) and try again, or tell ${userName} what went wrong.`);
         let r = await mcp.add({ name, command, args, url, secretEnv, secretHeaders });
         if (r?.requiresAuth) {
-          r = await mcp.login(name, (u) => openUrl(u)).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can sign in on the Abilities page's Connections tab.`); });
+          r = await mcp.login(name, (u) => openUrl(u), { signal: ctx?.signal }).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can sign in on the Abilities page's Connections tab.`); });
         }
         if (!r?.ok) throw new Error(`${name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
         return `Connected ${name}: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}. Use connection_tools to see them. It shows on the Abilities page's Connections tab.`;
