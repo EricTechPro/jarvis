@@ -440,5 +440,58 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.ok(!Object.values(T).some((t) => /always.?allow/i.test(JSON.stringify([t.name, Object.keys(t.parameters.shape)]))), 'no chat tool turns it on');
   console.log('always allow ok');
 }
+// ---------- switched off while a new setup is under way, and "the same server" by its real address ----------
+{
+  let during = null, fail = false;
+  const slow = { ...manager,
+    login: async (cfg, onUrl) => { await onUrl('https://example.com/signin'); return { ok: true }; },
+    connectAllDetailed: async (cfgs) => { const f = fail; if (during) await during(); return cfgs.map((c) => (f && !/#new/.test(c.name) && c.url.includes('new') ? { ok: false, tools: [], error: 'gone away' } : { ok: true, tools: [] })); } };
+  const m = createMcp({ file: path.join(TMP, 'toggle.json'), secrets, paths: {}, manager: slow, hasToken: async () => true });
+  const url = 'https://mcp.example.com/mcp', spec = { name: 'app', url, auth: 'oauth' };
+  await m.add(spec);
+  await m.setAlwaysAllow('app', true);
+  await m.replace(spec, { onUrl: () => m.setAlwaysAllow('app', false) });
+  assert.equal(m.alwaysAllows('app'), false, 'switched off during the sign-in: stays off');
+  await m.replace(spec, { onUrl: () => m.setAlwaysAllow('app', true) });
+  assert.equal(m.alwaysAllows('app'), true, 'and on stays on');
+  await m.replace(spec, { onUrl: () => { m.setAlwaysAllow('app', false); } });
+  assert.equal(m.alwaysAllows('app'), false, 'even while that change is still being written');
+  await m.setAlwaysAllow('app', true);
+  const off = await m.replace(spec, { onUrl: () => m.setEnabled('app', false) });
+  assert.equal(m.entry('app').enabled, false, 'disabled during the sign-in: stays off');
+  assert.equal(m.status()[0].state, 'off');
+  assert.ok(off.off && Array.isArray(off.tools), 'and that is not a failure');
+  await m.replace(spec);
+  assert.equal(m.entry('app').enabled, true, 'setting up one that was already off turns it on');
+  // Rolled back: what was switched off meanwhile isn't switched on again with the old entry.
+  fail = true;
+  during = async () => { during = null; await m.setAlwaysAllow('app', false); };
+  await assert.rejects(m.replace({ ...spec, url: `${url}?v=new` }), /gone away/);
+  assert.equal(m.entry('app').url, url);
+  await m.setAlwaysAllow('app', true);
+  await assert.rejects(m.replace({ ...spec, url: `${url}?v=new` }), /gone away/);
+  assert.equal(m.alwaysAllows('app'), true, 'untouched: as it was');
+  during = async () => { during = null; await m.setEnabled('app', false); };
+  await m.replace({ ...spec, url: `${url}?v=new` }).catch(() => {});
+  assert.equal(m.entry('app').enabled, false, 'disabled while connecting: stays off');
+  during = async () => { during = null; await m.remove('app'); };
+  await m.setEnabled('app', true).catch(() => {}); await m.remove('app'); await m.add(spec);
+  during = async () => { during = null; await m.remove('app'); };
+  await assert.rejects(m.replace({ ...spec, url: `${url}?v=new` }), /removed meanwhile/);
+  assert.equal(m.has('app'), false, 'removed while connecting: not brought back');
+  fail = false;
+  // Its address looks the same with the key left out, but it isn't the same one.
+  const keyed = (k) => ({ name: 'keyed', url: `${url}?api_key=${k}` });
+  await m.add(keyed('fake-one')); await m.setAlwaysAllow('keyed', true);
+  await m.replace(keyed('fake-one'));
+  assert.equal(m.alwaysAllows('keyed'), true, 'the same address');
+  await m.replace(keyed('fake-two'));
+  assert.equal(m.alwaysAllows('keyed'), false, 'another key in the address: asks again');
+  const db = (k) => ({ name: 'db', command: 'npx', args: ['-y', '@acme/db', `postgres://u:${k}@db.example.com/x`] });
+  await m.add(db('fake-one')); await m.setAlwaysAllow('db', true);
+  await m.replace(db('fake-two'));
+  assert.equal(m.alwaysAllows('db'), false, 'the same in arguments');
+  console.log('switches during a setup ok');
+}
 console.log('connectors ok');
 process.exit(0);

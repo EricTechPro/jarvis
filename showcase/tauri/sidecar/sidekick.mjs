@@ -3098,7 +3098,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       // Even a failed browser sign-in may have saved the connection (and its tools): rebuild the agent anyway.
       connectionsChanged();
       go.call(connectors, m.id.slice(0, 40), values, opts)
-        .then((r) => { connectionsChanged(); say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. Its tools are ready to use now.`); menu(); })
+        .then((r) => { connectionsChanged(); if (r.off) { panelNote(`${r.entry.name} is set up, and stays off as you switched it off.`); menu(); return; } say(`Connected ${r.entry.name}${r.tools?.length ? `: ${r.tools.length} tools` : ''}.`, 'happy'); panelNote(`${r.entry.name} is connected. Its tools are ready to use now.`); menu(); })
         .catch((e) => { connectionsChanged(); logLine('connector_panel', { id: m.id, error: String(e?.message ?? e).slice(0, 200) }); panelNote(e.message ?? String(e), true); menu(); });
     }
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));

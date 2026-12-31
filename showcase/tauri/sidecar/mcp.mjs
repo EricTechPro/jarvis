@@ -67,6 +67,15 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   const getManager = async () => (mgr ??= await loadManager(signins));
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
   const write = (j) => writeJson(file, j, { backup: true });
+  // Every change of the file, one after another, each made to what the last one left: two at once can't undo each other.
+  // fn changes the list in place; false: nothing to save.
+  let turn = Promise.resolve();
+  const change = (fn) => {
+    const p = turn.then(async () => { const j = read(), r = fn(j.mcpServers); if (r !== false) await write(j); return r; });
+    turn = p.catch(() => {});
+    return p;
+  };
+  const switched = new Map(); // name → { on, allow }: what they switched while a new setup of it is under way (doReplace)
   const secretName = (server, key) => `mcp-${createHash('sha256').update(`${server}\0${key}`).digest('hex').slice(0, 16)}`;
   // The OS key store only accepts [a-z0-9-], so provider-wide keys are hashed like per-server keys.
   const providerSecretName = (provider) => secretName(`provider-${String(provider).slice(0, 40)}`, 'oauth-client-secret');
@@ -84,18 +93,20 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   const scrub = (error, values = []) => (error == null ? null : redactKeys(values.reduce((t, v) => (String(v ?? '').length > 3 ? t.replaceAll(String(v), '•••') : t), String(error))));
 
   // The entry with its kept secrets filled in; `missing` names the ones the store doesn't have.
-  async function resolved(name, entry) {
+  // given: values not in the store yet, by the key they'd be stored under.
+  async function resolved(name, entry, given = null) {
     const cfg = toConfig(name, entry), missing = [], values = [];
+    const kept = async (key) => given?.[key] ?? secrets.get(secretName(name, key)).catch(() => null);
     for (const field of ['env', 'headers']) {
       for (const [k, v] of Object.entries(cfg[field] ?? {})) {
         if (!isSecretMark(v)) continue;
-        const s = await secrets.get(secretName(name, `${field}:${k}`)).catch(() => null);
+        const s = await kept(`${field}:${k}`);
         if (s) { cfg[field][k] = s; values.push(s, s.replace(/^bearer\s+/i, '')); } else missing.push(k);
       }
     }
     const inArgs = {};
     for (const k of entry.secretArgs ?? []) {
-      const s = await secrets.get(secretName(name, `arg:${k}`)).catch(() => null);
+      const s = await kept(`arg:${k}`);
       if (s) { inArgs[k] = s; values.push(s); } else missing.push(k);
     }
     if (cfg.args) cfg.args = cfg.args.map((a) => fill(a, inArgs));
@@ -107,10 +118,11 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   // until a sign-in, or switching it off and on, tries afresh.
   const refused = (kind) => ({ ok: false, tools: [], error: kind === 'register' ? NO_REGISTER : NEEDS_LOGIN, requiresAuth: kind === 'login' });
   async function setAuthFailed(name, kind) {
-    const j = read(), e = j.mcpServers[name];
-    if (!e || (e.authFailed ?? null) === kind) return;
-    if (kind) e.authFailed = kind; else delete e.authFailed;
-    await write(j);
+    await change((all) => {
+      const e = all[name];
+      if (!e || (e.authFailed ?? null) === kind) return false;
+      if (kind) e.authFailed = kind; else delete e.authFailed;
+    });
   }
   async function connect(name, entry) {
     if (!entry) { live.delete(name); return null; }
@@ -158,7 +170,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     await ready();
     return connect(name, entry);
   }
-  const saveEntry = async (name, entry) => { const j = read(); j.mcpServers[name] = entry; await write(j); };
+  const saveEntry = (name, entry) => change((all) => { all[name] = entry; });
 
   // What add() keeps: the entry for the file, and its secret values by the key they're stored under.
   function prepare({ name, command, args = [], url, oauth = null, oauthSecret = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, secretArgs = {}, transport }) {
@@ -191,33 +203,59 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   function replace(spec, { onUrl = null } = {}) {
     const { name } = spec;
     if (logins.has(name)) return Promise.reject(new Error(`${name} is already waiting for a sign-in: finish it in your browser first.`));
-    const p = doReplace(spec, onUrl).finally(() => logins.delete(name));
+    const p = doReplace(spec, onUrl).finally(() => { logins.delete(name); switched.delete(name); });
     logins.set(name, p);
     return p;
   }
+  // Whether two entries are one server, by the address or command really used: with only the {{NAME}}s compared, another
+  // key or host behind one would pass for the same. a, b: from resolved(); a secret that's missing is never the same.
+  const plainOf = (o) => JSON.stringify(Object.entries(o ?? {}).filter(([, v]) => !isSecretMark(v)).sort(([x], [y]) => (x < y ? -1 : 1)));
+  const sameServer = (a, b, was, now) => !a.missing.length && !b.missing.length && a.cfg.url === b.cfg.url && a.cfg.command === b.cfg.command
+    && JSON.stringify(a.cfg.args ?? []) === JSON.stringify(b.cfg.args ?? []) && ['env', 'headers'].every((f) => plainOf(was[f]) === plainOf(now[f]));
   async function doReplace(spec, onUrl) {
-    const { name } = spec, { entry, values } = prepare(spec), old = read().mcpServers[name];
-    if (!old) throw new Error(`No connection called ${name}.`);
-    // "Always allow" was given to that server: it stays for the same one, and is asked for again for another.
-    if (old.alwaysAllow === true && old.url === entry.url && old.command === entry.command && String(old.args) === String(entry.args)) entry.alwaysAllow = true;
+    const { name } = spec, { entry, values } = prepare(spec), gone = () => new Error(`${name} was removed meanwhile, so nothing was changed.`);
+    if (!read().mcpServers[name]) throw new Error(`No connection called ${name}.`);
+    const said = {};
+    switched.set(name, said);
     let record = {};
     if (onUrl) ({ record } = await signIn(name, { ...toConfig(name, entry), headers: { ...spec.headers, ...spec.secretHeaders } }, values['oauth:clientSecret'], onUrl, { force: true }));
-    if (!read().mcpServers[name]) throw new Error(`${name} was removed meanwhile, so nothing was changed.`);
-    // The new one works. What the old one had stays at hand until the new one is connected.
+    // The new one works. What the old one had stays at hand until the new one is connected. Read only now: the browser
+    // may have been open for minutes.
+    const old = read().mcpServers[name];
+    if (!old) throw gone();
     const before = { record: await signins.get(name), values: {} };
     for (const k of secretKeys(old)) { const v = await secrets.get(secretName(name, k)); if (v) before.values[k] = v; }
-    const put = async (e, vals, others, rec) => {
+    // "Always allow" was given to that server: it stays for the same one, and is asked for again for another.
+    const same = sameServer(await resolved(name, old), await resolved(name, entry, values), old, entry);
+    // What they switched meanwhile wins over both the new entry and the old one put back.
+    const put = async (e, allow, vals, others, rec) => {
       for (const [k, v] of Object.entries(vals)) await secrets.set(secretName(name, k), v);
-      await saveEntry(name, e);
+      let kept = false;
+      await change((all) => {
+        if (!all[name]) return false;
+        kept = true;
+        const { alwaysAllow: _was, ...rest } = e;
+        all[name] = { ...rest, enabled: said.on ?? e.enabled !== false, ...(allow() ? { alwaysAllow: true } : {}) };
+      });
+      if (!kept) { for (const k of new Set([...Object.keys(vals), ...others])) await secrets.delete(secretName(name, k)).catch(() => {}); throw gone(); }
       await signins.put(name, rec);
       for (const k of others) if (!(k in vals)) await secrets.delete(secretName(name, k)).catch(() => {});
       await ready();
-      return connect(name, e);
+      const r = await connect(name, read().mcpServers[name]), now = read().mcpServers[name];
+      if (now && now.enabled !== false) return r;
+      // Removed or switched off while it connected.
+      await mgr?.disconnect(name).catch(() => {});
+      live.delete(name);
+      if (now) return { ok: true, off: true, tools: [] };
+      await signins.clear(name).catch(() => {});
+      for (const k of Object.keys(vals)) await secrets.delete(secretName(name, k)).catch(() => {});
+      throw gone();
     };
     let r, error;
-    try { r = await put(entry, values, secretKeys(old), record); error = r?.ok && !r.requiresAuth ? null : r?.error ?? 'it needs a sign-in'; } catch (e) { error = scrub(e?.message ?? e, Object.values(values)); }
+    try { r = await put(entry, () => same && (said.allow ?? old.alwaysAllow === true), values, secretKeys(old), record); error = r?.ok && !r.requiresAuth ? null : r?.error ?? 'it needs a sign-in'; } catch (e) { error = scrub(e?.message ?? e, Object.values(values)); }
     if (!error) return r;
-    await put(old, before.values, Object.keys(values), before.record);
+    if (!read().mcpServers[name]) throw gone();
+    await put(old, () => said.allow !== false && (old.alwaysAllow === true || (same && said.allow === true)), before.values, Object.keys(values), before.record);
     throw new Error(error);
   }
 
@@ -230,17 +268,17 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   /** Change saved non-secret fields (e.g. add an OAuth client id) without dropping the connection. */
   async function patch(name, fields = {}) {
-    const j = read();
-    if (!j.mcpServers[name]) return false;
-    const old = j.mcpServers[name];
-    j.mcpServers[name] = { ...old, ...fields };
-    if (j.mcpServers[name].url !== old.url) delete j.mcpServers[name].alwaysAllow;
-    await write(j);
-    return true;
+    return change((all) => {
+      const old = all[name];
+      if (!old) return false;
+      all[name] = { ...old, ...fields };
+      if (all[name].url !== old.url) delete all[name].alwaysAllow;
+      return true;
+    });
   }
 
   async function remove(name) {
-    const j = read(), e = j.mcpServers[name];
+    const e = read().mcpServers[name];
     if (!e) return false;
     if (mgr) await mgr.disconnect(name).catch(() => {});
     live.delete(name);
@@ -249,17 +287,19 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     // Its sign-in goes too, so adding it again starts from a clean sign-in. Only what Jarvis kept:
     // GG Coder may have a connection of the same name, and the sign-in in GG Coder's own file isn't ours to delete.
     await signins.clear(name).catch((err) => log('mcp_signin', { name, error: `not deleted: ${String(err?.message ?? err).slice(0, 100)}` }));
-    delete j.mcpServers[name];
-    await write(j);
+    await change((all) => { delete all[name]; });
     return true;
   }
 
   async function setEnabled(name, on) {
-    const j = read(), e = j.mcpServers[name];
+    if (switched.has(name)) switched.get(name).on = !!on;
+    const e = await change((all) => {
+      if (!all[name]) return false;
+      all[name].enabled = !!on;
+      delete all[name].authFailed;
+      return all[name];
+    });
     if (!e) return null;
-    e.enabled = !!on;
-    delete e.authFailed;
-    await write(j);
     if (!on) { if (mgr) await mgr.disconnect(name).catch(() => {}); live.delete(name); return null; }
     await ready();
     return connect(name, e);
@@ -268,11 +308,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   /** "Always allow" for one connection: its routine calls don't ask (safety.mjs connectionAllows). Set from the panel only;
    *  no chat tool does it. */
   async function setAlwaysAllow(name, on) {
-    const j = read(), e = j.mcpServers[name];
-    if (!e) return false;
-    if (on === true) e.alwaysAllow = true; else delete e.alwaysAllow;
-    await write(j);
-    return true;
+    if (switched.has(name)) switched.get(name).allow = on === true;
+    return change((all) => {
+      const e = all[name];
+      if (!e) return false;
+      if (on === true) e.alwaysAllow = true; else delete e.alwaysAllow;
+      return true;
+    });
   }
 
   /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again.

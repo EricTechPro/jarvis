@@ -293,7 +293,7 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
         .catch((err) => { throw new Error(`The new ${e.name} setup didn't work: ${String(err.message).replace(/\.$/, '')}.${kept}`); });
       await remember();
       log('connector_reconnect', { id: e.id, tools: r.tools?.length ?? 0 });
-      return { ...r, entry: publicEntry(e, { installed: true, state: 'connected', toolCount: r.tools?.length ?? 0 }) };
+      return { ...r, entry: publicEntry(e, { installed: true, state: r.off ? 'off' : 'connected', toolCount: r.tools?.length ?? 0 }) };
     }
     let r = await mcp.add(spec);
     // A remote OAuth server can list tools without a token. Open the browser unless we're sure a valid token
