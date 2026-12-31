@@ -3,6 +3,7 @@
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import nodePath from 'node:path';
+import { argvPosix, argvWin, cmdInner, expandBraces, isPsDelete, isWinHome, judgeAll, looksLikeWipe, psDeletes, resolveTarget, shInner, splitWin, substitutions, unwrap, winDelete } from './deletes.mjs';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
 const slash = (p) => String(p ?? '').replace(/\\/g, '/');
@@ -10,6 +11,8 @@ const isAbs = (p) => p.startsWith('/') || /^[a-z]:\//i.test(p);
 
 export const SAFE = 'safe', ASK = 'ask', BLOCK = 'block';
 const verdict = (level, reason = '') => ({ level, reason });
+// `always`: asked every time, even with "Skip Allow prompts" on. For a recursive delete whose target can't be told.
+const askAlways = (reason = "I can't tell exactly what that would delete, so I always ask first.") => ({ ...verdict(ASK, reason), always: true });
 
 // Secrets: keys, tokens, passwords, browser cookies and the keychain. Never read, never sent anywhere.
 const SECRET = [
@@ -180,13 +183,18 @@ export function splitCommand(cmd) {
 }
 
 const words = (s) => (s.match(/"(?:\\.|[^"])*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
+// Flags of those wrappers that take the next word as their value (nice -n 10 rm …), so it isn't taken for the program.
+const WRAPPERS = { command: '', builtin: '', exec: 'a', nohup: '', time: 'fo', nice: 'n', caffeinate: 'tw', env: 'uCS', xargs: 'IJRnPLsEda', stdbuf: 'oei', timeout: 'sk', gtimeout: 'sk', busybox: '', toybox: '', wsl: 'du' };
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
 // for it (PAGER=, MANPAGER=, GIT_EXTERNAL_DIFF= and the like can make a read-only program run another one).
+const wrapperName = (w) => slash(w).split('/').pop().replace(/\.exe$/i, '');
 function program(ws) {
   let i = 0, assigns = false;
   while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { i++; assigns = true; }
-  while (i < ws.length && ['command', 'builtin', 'exec', 'nohup', 'time', 'nice', 'caffeinate', 'env', 'xargs', 'stdbuf'].includes(path.basename(ws[i]))) {
-    i++; while (i < ws.length && ws[i].startsWith('-')) i++;
+  while (i < ws.length && Object.hasOwn(WRAPPERS, wrapperName(ws[i])) && !/^\//.test(ws[i + 1] ?? '')) {
+    const w = wrapperName(ws[i++]);
+    while (i < ws.length && ws[i].startsWith('-')) { const f = ws[i++]; if (f.length === 2 && WRAPPERS[w].includes(f[1]) && f[1] !== '-') i++; }
+    if (/timeout$/.test(w) && /^[\d.]+[smhd]?$/.test(ws[i] ?? '')) i++;
     while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { i++; assigns = true; }
   }
   return { name: slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, ''), args: ws.slice(i + 1), assigns };
@@ -282,16 +290,23 @@ function treeTargets(name, args, pathArgs, joined, cwd, home) {
   return [];
 }
 
-// A folder nothing may clear out with cmd's del or rd: a drive, the home folder or one above it, another user's, Desktop,
-// Documents or Downloads, also written as everything in it (C:\Users\ken\*, *.*). Windows ignores letter case.
-function wholeFolder(p, home) {
-  const a = norm(p.replace(/^%userprofile%/i, '~').replace(/(^|[\\/])\*(\.\*)?$/, '$1'), home).toLowerCase(), h = home.toLowerCase();
-  return a === h || h.startsWith(a + '/') || /^[a-z]:$/.test(a) || path.dirname(a) === path.dirname(h) || /\/(desktop|documents|downloads)$/.test(a);
-}
+const WHOLE_FOLDER = 'that would delete a whole folder like your home, Desktop or Documents.';
+const worst = (vs) => vs.find((v) => v.level === BLOCK) ?? vs.find((v) => v.always) ?? vs.find((v) => v.level === ASK) ?? vs[0];
+// A command run through another one (sh -c, cmd /c, eval, $(…)): never less than a yes.
+const through = (vs) => { const v = worst(vs); return !v || v.level === SAFE ? verdict(ASK) : v; };
+const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'csh', 'tcsh']);
 
+// opts.cwdKnown false: a cd went somewhere that can't be told, and cwd is only a stand-in. opts.win: cmd's syntax.
 function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
-  // cmd takes switches stuck to the name too: del/s/q, rd/s.
-  const ws = words(text.replace(/^\s*(del|erase|rd|rmdir)(?=\/[a-z?])/i, '$1 '));
+  const inner = unwrap(text, opts.win);
+  if (inner.length !== 1 || inner[0] !== text) return through(inner.filter(Boolean).map((t) => checkSimple(t, pipeIn, home, cwd, opts)));
+  const known = opts.cwdKnown === false ? null : cwd, again = (c, more = {}) => classifyCommand(c, home, { cwd: known ?? home, own: opts.own, readOnly: opts.readOnly, cwdKnown: known != null, depth: (opts.depth ?? 0) + 1, ...more });
+  // cmd takes switches and paths stuck to the name too: del/s/q, rd/s, rd\\old.
+  if (opts.win) text = text.replace(/^(\S*\bcmd(?:\.exe)?"?)(?=\/[a-z])/i, '$1 ');
+  const builtin = /^(del|erase|rd|rmdir)(?=[^\w.-]|$)/i.exec(text);
+  let ws = builtin && (opts.win || /^\S+\//.test(text)) ? argvWin(text.replace(builtin[0], `${builtin[0]} `), true) : opts.win ? argvWin(text) : words(text);
+  if (opts.win) ws = ws.map((w) => (/\s/.test(w) ? w : w.replace(/^'|'$/g, ''))); // PowerShell's quotes
+  if (!opts.win && ['rm', 'rmdir', 'unlink', 'trash'].includes(program(ws).name)) ws = argvPosix(text);
   const prog = program(ws), args = prog.args;
   // Path checks see relative arguments from the folder a cd moved to.
   const at = (a) => (cwd !== home && !a.startsWith('-') && !/^[~/$]/.test(a) && !/^[a-z]:[\\/]/i.test(a) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(a) ? path.join(cwd, slash(a)) : a);
@@ -299,6 +314,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   const name = prog.name.replace(/^(mkfs|newfs|fsck)[._].*$/, '$1').toLowerCase();
   const joined = args.join(' ');
   if (!name) return verdict(SAFE);
+  if (name === 'cmd') { const run = cmdInner(text.slice(Math.max(0, text.search(/\bcmd\b/i)))); if (run.length) return through(run.map((c) => again(c, { win: true }))); }
   if (BLOCKED_PROGRAMS[name]) return verdict(BLOCK, `\`${name}\` ${BLOCKED_PROGRAMS[name]}.`);
   // A command that may change things never names a path in a read-only folder (rm, mv, touch, sed -i, find -delete…).
   // Only the looking ones pass (cat, ls, grep), and cp, ditto, rsync and ln may still read from there: their last
@@ -320,32 +336,54 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (name === 'systemctl' && /\b(enable|disable|reenable|preset|start|stop|restart|reload|try-restart|kill|mask|unmask|link|edit|revert|set-default|isolate|daemon-reload|reboot|poweroff|halt|suspend|hibernate|set-environment|import-environment)\b/.test(joined)) return verdict(BLOCK, '`systemctl` here installs, starts or stops background services.');
   if (['gdbus', 'dbus-send', 'busctl', 'qdbus', 'qdbus6'].includes(name) && /org\.freedesktop\.(secrets|impl\.portal\.Secret)|org\.kde\.kwalletd|org\.gnome\.keyring|org\.freedesktop\.systemd1/i.test(joined)) return verdict(BLOCK, `\`${name}\` here would reach your saved passwords or background services.`);
   if ((name === 'powershell' || name === 'pwsh') && /(-e(nc(odedcommand)?)?\s|iex\b|invoke-expression|downloadstring|downloadfile|invoke-webrequest|\biwr\b|start-bitstransfer|set-executionpolicy|remove-item\b.*-recurse)/i.test(joined)) return verdict(BLOCK, 'that PowerShell command downloads and runs code, or deletes whole folders.');
+  // PowerShell's own deletes, in full or by alias, and through .NET. In cmd a bare Remove-Item does nothing, but it's
+  // judged the same.
+  let unsureDelete = false;
+  if (name === 'powershell' || name === 'pwsh' || isPsDelete(name)) {
+    if (/(^|\s)[-/]e(c|n\w*)?\s/i.test(joined)) return verdict(BLOCK, 'that PowerShell command is encoded, so it can\'t be checked.');
+    const script = isPsDelete(name) ? text : args.length ? text.slice(text.toLowerCase().indexOf(name) + name.length).replace(/^(\.exe)?"?\s*/i, '').replace(/^(?:-(?!c)\w+\s+(?:(?:bypass|unrestricted|remotesigned|hidden|normal|minimized|text|\d[\d.]*)\s+)?)*/i, '').replace(/^-c\w*\s+/i, '') : '';
+    const body = /^(["'])[\s\S]*\1$/.test(script) ? script.slice(1, -1) : script;
+    const ps = psDeletes(body, home, known), runs = ps.inner.map((c) => again(c, { win: true }));
+    const bad = runs.find((v) => v.level === BLOCK);
+    if (bad) return bad;
+    if (ps.level === 'block') return verdict(BLOCK, WHOLE_FOLDER);
+    unsureDelete = ps.level === 'unsure' || runs.some((v) => v.always);
+    if (unsureDelete) return askAlways();
+  }
   // cmd's switches start with a slash (/s, /q, /f) and are not paths.
   const cmdDel = name === 'del' || name === 'erase';
   // Set for a delete that may be asked about, once the key-file check further down has passed it.
   let deletes = cmdDel ? 'This deletes files.' : '';
-  if (cmdDel || ((name === 'rd' || name === 'rmdir') && /\/s\b/i.test(joined))) {
-    const tree = /\/s\b/i.test(joined), t = args.filter((a) => !a.startsWith('/')).map(at);
-    if ((tree && !t.length) || t.some((x) => wholeFolder(x, home))) return verdict(BLOCK, 'that would delete a whole folder like your home, Desktop or Documents.');
-    if (tree) deletes = 'This deletes folders and everything inside them.';
+  if (cmdDel || ((name === 'rd' || name === 'rmdir') && /\/s(?![\w.-])/i.test(joined))) {
+    const { tree, targets } = winDelete(args), v = judgeAll(targets, home, known, true);
+    if ((tree && !targets.length) || v === 'block') return verdict(BLOCK, WHOLE_FOLDER);
+    if (tree) { deletes = 'This deletes folders and everything inside them.'; unsureDelete = v === 'unsure'; }
   }
   if (pipeIn && SHELLS.has(name)) return verdict(BLOCK, `piping into \`${name}\` runs code that hasn't been checked (like a downloaded script).`);
-  if (SHELLS.has(name) && /(^|\s)-(c|e)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
+  if (POSIX_SHELLS.has(name)) { const all = argvPosix(text), run = shInner(all.slice(all.findIndex((w) => w.toLowerCase().replace(/\.exe$/, '').endsWith(name)) + 1)); if (run != null) return through([again(run, { win: false })]); }
+  if (SHELLS.has(name) && /(^|\s)-(c|e|-eval)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
     const inner = joined.replace(/^.*?-(c|e)\s+/, '');
-    const v = classifyCommand(inner, home, { cwd, own: opts.own, readOnly: opts.readOnly });
-    return v.level === SAFE ? verdict(ASK) : v;
+    const v = again(inner, { win: false });
+    return v.level === BLOCK ? v : !/^(powershell|pwsh)$/.test(name) && looksLikeWipe(inner) ? askAlways() : v.level === SAFE ? verdict(ASK) : v;
   }
+  if (name === 'eval' && args.length) return through([again(argvPosix(text).slice(1).join(' '), { win: false })]);
   if (['eval', 'source', '.'].includes(name)) return verdict(ASK);
+  // Runs commands written in its arguments, for each file it finds; or the program itself is a variable.
+  if (((POSIX_SHELLS.has(name) || ['forfiles', 'ssh', 'parallel', 'watch', 'script'].includes(name)) && looksLikeWipe(joined)) || (/[%$!]/.test(prog.name) && /(^|\s)(-[a-z]*r|\/s\b)/i.test(joined))) return askAlways();
   if ((name === 'killall' || name === 'pkill') && /\b(WindowServer|loginwindow|launchd|kernel_task|Finder|Dock|SystemUIServer|coreaudiod)\b/i.test(joined)) return verdict(BLOCK, `stopping ${joined} would break the Mac until a restart.`);
   if (name === 'kill' && /(^|\s)(-\d+\s+)?(1|-1)$/.test(joined)) return verdict(BLOCK, '`kill` on every process would crash the Mac.');
   if (!deletes && (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'trash')) {
-    const recursive = /(^|\s)-[a-zA-Z]*[rR]|--recursive/.test(joined);
+    const recursive = args.some((a) => /^(-[a-zA-Z]*[rR]|--r)/.test(a));
     const targets = args.filter((a) => !a.startsWith('-'));
     const broad = targets.some((t) => {
       const abs = /[*?]/.test(t) && path.dirname(t) === '.' ? home : norm(t.replace(/\/\*$/, ''), home);
       return abs === '/' || abs === home || path.dirname(abs) === '/' || abs === path.join(home, 'Library') || abs === path.join(home, 'Desktop') || abs === path.join(home, 'Documents') || abs === path.join(home, 'Downloads') || /^\$(HOME|\{HOME\})\/?$/.test(t) || t === '..' || t === '../' || t === '~/' || t === '*';
     });
     if (broad || (recursive && targets.some((t) => t.includes('*')))) return verdict(BLOCK, '`rm` on a whole folder like your home, Desktop or Documents would delete too much.');
+    // The same again for what the shell makes of it: "$HOME"/Documents, ~/{Documents,Desktop}, a cd before it.
+    const v = judgeAll(targets.flatMap((t) => expandBraces(t)), home, known);
+    if (v === 'block') return verdict(BLOCK, WHOLE_FOLDER);
+    unsureDelete = recursive && v === 'unsure';
     deletes = recursive ? 'This deletes folders and everything inside them.' : 'This deletes files.';
   }
   if ((name === 'chmod' || name === 'chown') && /(^|\s)-[a-zA-Z]*R/.test(joined)) {
@@ -363,6 +401,12 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
       if (!/^[~/.]/.test(a)) continue;
       const v = checkRead(a, home, { recursive });
       if (v.level !== SAFE) return verdict(v.level, v.reason);
+    }
+    if (name === 'find' && /\s-(delete|(exec|execdir|ok|okdir)\s+(\S*\/)?(rm|rmdir|sh|bash|zsh))\b/.test(' ' + joined)) {
+      // With nothing narrowing it down, find -delete is rm -r on where it starts.
+      const i = args.findIndex((a) => /^[-(!]/.test(a)), v = judgeAll(i > 0 ? args.slice(0, i) : ['.'], home, known);
+      if (v === 'block' && !/\s-(i?name|i?path|i?wholename|i?regex|[acm]time|[acm]min|newer\w*|size|empty|user|perm)\b/.test(' ' + joined)) return verdict(BLOCK, WHOLE_FOLDER);
+      if (v === 'unsure' || looksLikeWipe(joined)) return askAlways();
     }
     if (name === 'find' && /\s-(delete|exec|execdir|ok|okdir|fprint\w*)\b/.test(' ' + joined)) return verdict(ASK, '`find` here also changes or runs things.');
   }
@@ -382,6 +426,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
       else if (hits.some(isSecret)) return verdict(BLOCK, `${t} matches files with passwords or keys, so I never touch it.`);
     }
   }
+  if (unsureDelete) return askAlways();
   if (unsure || deletes) return verdict(ASK, unsure || deletes);
   // Making folders is like write_file making a new file: fine where writing is, a yes elsewhere, never where it's blocked.
   if (name === 'mkdir') {
@@ -438,20 +483,21 @@ function unrollLoop(s) {
 }
 
 /** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite). */
-export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [] } = {}) {
+export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], win = isWinHome(home), cwdKnown = true, depth = 0 } = {}) {
   home = slash(home);
+  if (depth > 6) return askAlways('That command runs others inside others too deep for me to check.');
   const s0 = String(cmd ?? '').trim();
   const s = unrollLoop(s0) ?? s0;
   if (!s) return verdict(BLOCK, 'That command is empty.');
   if (/:\s*\(\s*\)\s*\{.*:\s*\|\s*:.*\}/.test(s)) return verdict(BLOCK, 'That is a fork bomb.');
   if (/\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b/.test(s) || /\bbase64\s+(-d|--decode|-D)\b[^|]*\|\s*(ba|z)?sh\b/.test(s)) return verdict(BLOCK, 'Downloading a script and running it straight away skips every check.');
-  const parts = splitCommand(s);
-  if (!parts) return verdict(ASK, "I couldn't read that command clearly.");
-  let level = SAFE, reason = '';
+  const parts = win ? splitWin(s) : splitCommand(s);
+  if (!parts) return looksLikeWipe(s) ? askAlways("I couldn't read that command clearly, and it deletes things.") : verdict(ASK, "I couldn't read that command clearly.");
+  let level = SAFE, reason = '', always = false;
   // The folder each part runs in, so relative paths after a cd are checked where they really point. null: unknown.
-  let cwd = start ? norm(start, home) : home;
+  let cwd = !cwdKnown ? null : start ? norm(start, home) : home;
   for (const p of parts) {
-    let v = checkSimple(p.text, p.pipeIn, home, cwd ?? home, { own, readOnly });
+    let v = checkSimple(p.text, p.pipeIn, home, cwd ?? home, { own, readOnly, win, cwdKnown: cwd != null, depth });
     // Where it runs can't be told (cd into a wildcard or a variable): with read-only folders, nothing that changes.
     if (cwd == null && readOnly?.length && v.level !== SAFE) return verdict(BLOCK, `${READ_ONLY_REASON} I can't tell which folder that runs in, so I won't change anything there.`);
     if (cwd == null && v.level === SAFE) v = verdict(ASK, "I can't tell which folder that runs in.");
@@ -463,19 +509,31 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
       if (w.level === BLOCK) return verdict(BLOCK, w.reason);
       if ((w.level === ASK || cwd == null || /[$`*?{]/.test(r)) && v.level === SAFE) v = verdict(ASK, w.reason);
     }
-    const ws = words(p.text);
-    if (ws[0] === 'cd') {
+    const ws = win ? argvWin(p.text.replace(/^(cd|chdir)(?=[\\/.])/i, '$1 ')) : words(p.text);
+    if (win && /^(cd|chdir|pushd|popd|[a-z]:)$/i.test(ws[0] ?? '')) {
+      const t = ws.slice(1).filter((a) => !/^\/d$/i.test(a)).join(' ');
+      if (/^[a-z]:$/i.test(ws[0])) cwd = `${ws[0]}/`;
+      else if (t) cwd = resolveTarget(t, home, cwd); // cd alone only prints the folder
+      else if (/^popd$/i.test(ws[0])) cwd = null;
+    } else if (unwrap(p.text, win).some((t) => t !== p.text && /^(cd|chdir|pushd)\b/i.test(t))) cwd = null; // (cd x …), if cd x: where that holds can't be told
+    else if (ws[0] === 'cd' || ws[0] === 'pushd') {
       const t = ws[1];
       if (!t || t === '~') cwd = home;
       else if (cwd == null || /[$`*?]/.test(t) || t === '-') cwd = null;
       else cwd = norm(/^~/.test(t) || isAbs(slash(t)) ? t : path.join(cwd, slash(t)), home);
     }
     if (v.level === BLOCK) return v;
-    if (v.level === ASK && level === SAFE) { level = ASK; reason = v.reason; }
+    if (v.level === ASK && (level === SAFE || (v.always && !always))) { level = ASK; reason = v.reason; always = !!v.always; }
+  }
+  // What $(…) and `…` run is checked too: they run wherever they stand.
+  if (!win) for (const c of substitutions(s)) {
+    const v = classifyCommand(c, home, { exists, cwd: cwd ?? home, own, readOnly, win, cwdKnown: cwd != null, depth: depth + 1 });
+    if (v.level === BLOCK) return v;
+    if (v.always && !always) { level = ASK; reason = v.reason; always = true; }
   }
   // Command substitution and background jobs change things in ways the parts don't show.
   if (level === SAFE && (/\$\(|`/.test(s) || /(^|\s)&\s*$/.test(s))) level = ASK;
-  return verdict(level, reason);
+  return always ? askAlways(reason) : verdict(level, reason);
 }
 
 // ---------- opening things and fetching pages ----------

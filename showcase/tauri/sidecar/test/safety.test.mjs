@@ -632,3 +632,80 @@ console.log('safety loophole tests: passed');
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
   console.log('safety (read-only tree) tests: passed');
 }
+
+// Recursive deletes of a drive, home, Desktop, Documents, Downloads or a system folder are blocked however they are
+// spelled (an ASK runs unasked with "Skip Allow prompts" on). One whose target can't be told asks every time
+// (`always`), and ordinary deletes keep asking as before. Only strings are checked; nothing here is ever run.
+{
+  const WH = 'C:\\Users\\ken', ALWAYS = 'always';
+  const got = (v) => (v.level === ASK && v.always ? ALWAYS : v.level);
+  const bad = [];
+  const table = (home, want, list, opts) => { for (const c of list) { const v = classifyCommand(c, home, opts); if (got(v) !== want) bad.push(`${JSON.stringify(c)} → ${got(v)} (${v.reason}), wanted ${want}`); } };
+
+  table(WH, BLOCK, [
+    // Wrapped, prefixed, escaped.
+    'cmd /c rd /s /q C:\\Users\\ken', 'cmd /k rd /s /q C:\\Users\\ken', 'cmd.exe /d /s /c "rd /s /q C:\\Users\\ken\\Desktop"', 'cmd /c "rd /s /q "C:\\Users\\ken\\Documents""',
+    'CMD/C rd /s /q C:\\', 'C:\\Windows\\System32\\cmd.exe /c del /s /q C:\\Users\\ken\\*', '%COMSPEC% /c rd /s /q C:\\Users\\ken', 'cmd /c cmd /c rd /s /q C:\\', 'cmd /crd /s /q C:\\',
+    '@rd /s /q C:\\Users\\ken', '@ rd /s /q C:\\Users\\ken', '(rd /s /q C:\\Users\\ken)', 'call rd /s /q C:\\Users\\ken', 'start "" /b cmd /c rd /s /q C:\\Users\\ken',
+    'if exist C:\\Users\\ken rd /s /q C:\\Users\\ken', 'if not exist "C:\\a b" rd /s /q C:\\', 'r^d /s /q C:\\Users\\ken', 'rd /^s /q C:\\Us^ers\\ken', 'cmd /c r^d /s /q C:\\', 'cmd /c echo hi ^& rd /s /q C:\\',
+    'for /d %i in ("%USERPROFILE%\\*") do rd /s /q "%i"', 'for %i in (C:\\Users\\ken\\Desktop) do @rd /s /q %i',
+    // Variables.
+    'rd /s /q %USERPROFILE%', 'rd /s /q "%UserProfile%\\Desktop"', 'rd /s /q %HOMEPATH%', 'rd /s /q %HOMEDRIVE%%HOMEPATH%', 'rd /s /q "%HOMEDRIVE%%HOMEPATH%\\Documents"', 'rd /s /q %HOMEDRIVE%\\', 'rd /s /q %OneDrive%',
+    'rd /s /q "%OneDrive%\\Documents"', 'rd /s /q $env:USERPROFILE', 'rd /s /q %SystemDrive%\\', 'rd /s /q %windir%', 'rd /s /q C:\\Users\\%USERNAME%', 'del /s /q %APPDATA%', 'del /s /q !USERPROFILE!\\*',
+    // Other ways to write the path.
+    'rd /s /q \\\\?\\C:\\Users\\ken', 'rd /s /q \\\\.\\C:\\', 'rd /s /q \\\\?\\C:\\', 'rd /s /q \\Users\\ken', 'rd /s /q \\', 'rd /s /q \\Users', 'rd /s /q \\\\localhost\\C$\\Users\\ken', 'rd /s /q C:/Users/ken',
+    'del /s /q C:\\Users\\ken\\?*', 'del /s /q C:\\Users\\ken\\*?', 'del /s /q C:\\Users\\ken\\Desktop\\*.*', 'rd /s /q C:\\Users\\ken\\projects\\..', 'rd /s /q C:\\Users\\ken\\Desktop\\.', 'rd /s /q C:\\Users\\ken.',
+    'rd /s /q C:\\Users\\ken\\DOCUME~1', 'rd /s /q C:\\PROGRA~1', 'rd /s /q C:\\Users\\"ken"', 'rd /s /q "C:\\Users\\ken\\"', 'rd /s /q "C:\\', 'rd /s /q "C:\\Users\\ken\\" "D:\\x"', 'rd /s /q C:\\..\\Users\\ken', 'rd /s /q C:\\Windows\\System32', 'rd /s /q "C:\\Program Files (x86)"',
+    // Switches in any order, glued, or after the path.
+    'rd /q/s C:\\Users\\ken', 'rd/q/s C:\\Users\\ken', 'rd C:\\Users\\ken /q /s', 'rd C:\\Users\\ken/s/q', 'rd /S /Q C:\\Users\\ken', 'rd /s/q"C:\\Users\\ken"', 'rd;/s;/q;C:\\Users\\ken', 'rmdir /q /s C:\\Users\\ken',
+    'del /f/s/q C:\\Users\\ken', 'del /q /a:h /s C:\\Users\\ken', 'erase /q/s C:\\*',
+    'cd C:\\ & rd /s /q Users', 'cd /d %USERPROFILE% && rd /s /q Desktop', 'cd C:\\&rd /s /q Users', 'pushd C:\\Users && rd /s /q ken', "echo 'a & rd /s /q C:\\ & echo '", 'rd /s /q C:\\Users\\ken\\projects\\old C:\\Users\\ken\\Desktop',
+    // PowerShell, in full, by alias, by short switch.
+    'powershell -Command "Remove-Item -Recurse -Force C:\\Users\\ken"', 'powershell -c "ri -r -fo $env:USERPROFILE"', 'powershell "rm -r $HOME"', "pwsh -NoProfile -c \"del -rec '~\\Desktop'\"", 'powershell -c "rd -r ${env:USERPROFILE}\\Documents"',
+    'powershell -c "ri $env:HOMEDRIVE$env:HOMEPATH -r"', 'powershell -c "ri -Path C:\\a,C:\\Users\\ken -rec"', 'powershell -c "gci ~ | ri -r -fo"', 'powershell -c "& { ri -r C:\\ }"', "powershell -c \"cmd /c 'rd /s /q C:\\Users\\ken'\"",
+    'powershell -c "[IO.Directory]::Delete(\'C:\\Users\\ken\', $true)"', 'powershell -c "r`i -r ~"', 'powershell -c "cd C:\\; ri -r Users"', 'p^owershell -c "ri -r ~"', 'powershell -ec SQBFAFgA', 'Remove-Item -Recurse -Force $env:USERPROFILE',
+    'cmd /c powershell -c "ri -r ~"', "bash -lc 'rm -rf $USERPROFILE'", 'powershell -c "Start-Process cmd -ArgumentList \'/c rd /s /q C:\\Users\\ken\'"', 'for /r C:\\Users\\ken %i in (*) do del /q "%i"', 'cmd /s/c"rd /s /q C:\\Users\\ken"', 'bash -c "rm -rf /c/Users/ken"', 'wsl rm -rf /mnt/c/Users/ken', 'cmd /c format D:',
+  ]);
+  // PowerShell's '…' quotes don't hide a key file.
+  table(WH, BLOCK, ["powershell -c \"cat 'C:\\Users\\ken\\app\\fake.pem'\"", "powershell cat 'C:\\Users\\ken\\app\\fake.pem'"]);
+  // Can't tell what it would delete: asks every time.
+  table(WH, ALWAYS, [
+    'rd /s /q %TARGET%', 'cmd /c rd /s /q "%X%\\*"', 'rd /s /q !X!', 'for /f %i in (list.txt) do rd /s /q %i', 'del /s /q C:\\Users\\ken\\*.txt', 'rd /s /q \\\\server\\share', '%X% /s /q C:\\Users\\ken\\projects\\old',
+    'powershell -c "ri -r $x"', 'powershell -c "gci $x | ri -r"', 'powershell -c "[IO.Directory]::Delete($x, $true)"', 'cd %X% && rd /s /q build', 'forfiles /p C:\\ /c "cmd /c rd /s /q @path"',
+  ]);
+  // Ordinary deletes: a plain ASK, as before.
+  table(WH, ASK, [
+    'del C:\\Users\\ken\\notes.txt', 'del notes.txt', 'del /q "C:\\Users\\ken\\Documents\\old report.docx"', 'del /q C:\\Users\\ken\\Downloads\\*.tmp', 'rd /s /q C:\\Users\\ken\\projects\\old', 'rd /s /q "C:\\Users\\ken\\my projects\\old\\"',
+    'rd /q/s C:\\Users\\ken\\projects\\old', 'cmd /c rd /s /q C:\\Users\\ken\\projects\\old', 'cmd /c del notes.txt', 'cd C:\\Users\\ken\\projects\\app && rd /s /q node_modules', 'cd /d D:\\work\\app && rd /s /q dist',
+    'rd /s /q %USERPROFILE%\\projects\\old', 'rd /s /q \\\\?\\C:\\Users\\ken\\projects\\old', 'rd /s /q \\Users\\ken\\projects\\old', '@del notes.txt', 'rd /s /q D:\\work\\old', 'rd C:\\Users\\ken\\empty', 'rmdir old',
+    'if exist build rd /s /q build', 'del /s /q %TEMP%\\jarvis', 'powershell -c "ri -r C:\\Users\\ken\\projects\\old"', 'powershell -c "Remove-Item C:\\Users\\ken\\notes.txt"', 'cmd /c dir', 'rd /s /q "C:\\Users\\ken\\Documents\\old"',
+    'powershell -ExecutionPolicy Bypass -File build.ps1', 'powershell -c "Get-ChildItem C:\\Users\\ken"',
+  ]);
+  table(WH, SAFE, ['echo rd /s /q C:\\', 'echo "a & rd /s /q C:\\"', 'cd C:\\Users\\ken\\projects']);
+
+  table(HOME, BLOCK, [
+    'sh -c "rm -rf ~"', "bash -lc 'rm -rf ~'", "bash -xc 'rm -rf ~/Documents'", "bash -l -c 'rm -rf ~'", "bash --norc -c 'rm -rf ~'", "bash -o pipefail -c 'rm -rf ~'", "bash -c 'rm -rf \"$1\"' _ ~", 'bash -c "bash -c \'rm -rf ~\'"',
+    'eval "rm -rf ~"', '(rm -rf ~)', '{ rm -rf ~; }', 'if true; then rm -rf ~; fi', '! rm -rf ~', 'echo $(rm -rf ~)', 'echo "`rm -rf ~`"', 'nice -n 10 rm -rf ~', 'timeout 5 rm -rf ~', 'env -u X rm -rf ~', 'xargs -n 1 rm -rf ~', '\\rm -rf ~',
+    'rm -rf $HOME/Documents', 'rm -rf "$HOME"/Documents', 'rm -rf "${HOME}/Desktop"', 'rm -rf ~/"Documents"', 'rm -rf ~/Docu\\ments', 'rm -rf ~/{Documents,Desktop}', 'rm -rf ~/documents', 'rm -rf ~/Documents/.', 'rm -rf ~ken/Documents',
+    'rm -rf ~/[D]ocuments', 'rm -rf ~/D?sktop', 'cd /Users && rm -rf ken', 'cd / && rm -rf Users/ken', 'rm --recursive --force ~', 'rm --rec ~/Downloads', 'rm -rf /usr/bin', 'rm -rf /System/Library', 'rm -rf /System/Volumes/Data/Users/ken',
+    'find ~/Documents -delete', 'find ~/Desktop -type f -delete', 'find ~/Documents -exec rm -rf {} +', 'nice -n 5 sudo ls',
+  ]);
+  table(HOME, ALWAYS, [
+    'rm -rf "$DIR"', 'rm -rf $DIR/build', 'rm -rf ~/$X', 'rm -rf $(cat list)', 'rm -rf `cat list`', 'ls | xargs rm -rf', 'ls | xargs -I {} rm -rf {}', 'for d in a b; do rm -rf "$d"; done', "bash -c 'rm -rf \"$X\"'", 'eval "rm -rf $X"', 'cd "$X" && rm -rf build',
+    'find ~/projects -name node_modules -exec rm -rf {} +', 'python3 -c "import shutil; shutil.rmtree(p)"', "node -e \"fs.rmSync(p, { recursive: true })\"", 'rm -rf "unterminated', 'bash <(echo rm -rf ~)', "ssh host 'rm -rf ~'", 'cd ~/projects && (cd / && rm -rf Users)', '$X -rf ~/projects/old',
+  ]);
+  table(HOME, ASK, [
+    'rm notes.txt', 'rm "my notes.txt"', 'rm my\\ notes.txt', 'rm ~/Documents/old.pdf', 'rm $FILE', 'rm -r ~/projects/old-app', 'rm -rf node_modules', 'rm -rf ~/Documents/old', 'rm -rf "$HOME/projects/old"', 'cd ~/projects/app && rm -rf dist build',
+    'bash -c "rm -rf ~/projects/old"', "bash -lc 'rm notes.txt'", '(rm notes.txt)', '(ls)', 'rm -rf ~/projects/{a,b}', 'rm -rf /Applications/Old.app', 'find ~/Downloads -name "*.tmp" -delete', 'rmdir old', 'eval "$X"', 'python3 -c "print(1)"',
+    'while true; do ls; done', 'git commit -m "rm -rf cleanup"',
+  ]);
+  assert.equal(bad.length, 0, `\n${bad.length} wrong\n${bad.join('\n')}`);
+  // Wrapped over and over: answered at once, and never waved through.
+  const t0 = Date.now(), deep = got(classifyCommand('cmd /c "'.repeat(40) + 'rd /s /q x', WH));
+  assert.equal(deep, ALWAYS); assert.ok(Date.now() - t0 < 2000, 'deep nesting is quick');
+  // Set only when it means something, and a chain keeps it whichever part it came from.
+  assert.equal('always' in classifyCommand('rm notes.txt', HOME), false);
+  assert.equal(classifyCommand('touch x && rm -rf "$DIR"', HOME).always, true);
+  assert.match(classifyCommand('touch x && rm -rf "$DIR"', HOME).reason, /can't tell/);
+  console.log('recursive delete tests: passed');
+}
