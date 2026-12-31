@@ -128,8 +128,6 @@ install_macos() {
   rm -rf "$dest/Jarvis.app"
   ditto "$app" "$dest/Jarvis.app" || { hdiutil detach -quiet "$mnt" || true; die "couldn't copy Jarvis.app to $dest."; }
   hdiutil detach -quiet "$mnt" || true
-  # Belt and braces: curl sets no quarantine flag, but clear one if something else did.
-  xattr -dr com.apple.quarantine "$dest/Jarvis.app" 2>/dev/null || true
 
   if [ "$open" -eq 1 ]; then open "$dest/Jarvis.app"; fi
   say "Jarvis is installed in $dest/Jarvis.app"
