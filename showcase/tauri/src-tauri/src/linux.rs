@@ -157,23 +157,32 @@ fn is_gnome(desktop: Option<&str>) -> bool {
 
 /// GNOME maximizes a window made at almost the size of the screen (Mutter's auto-maximize), and keeps a maximized one
 /// out of its "above" layer, so app windows covered the overlay (#75). There it's unmaximized as soon as that happens,
-/// and put back at its place and size (in GTK's units), which Mutter changes. A few times at most, so the two can't
-/// go on undoing each other. Untested on GNOME itself.
-pub(crate) fn stay_unmaximized(window: &tauri::WebviewWindow, (x, y): (i32, i32), (w, h): (i32, i32)) {
+/// and put back over the screen it's on, as Mutter changes its place and size. That's asked for each time: it follows
+/// the cursor to other screens (main.rs move_sidekick_to). A few times at most, so the two can't go on undoing each
+/// other. Untested on GNOME itself.
+pub(crate) fn stay_unmaximized(window: &tauri::WebviewWindow) {
     if !is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
         return;
     }
     let win = window.clone();
     let _ = window.run_on_main_thread(move || {
-        use gtk::gdk::WindowState;
+        use gtk::gdk::{prelude::MonitorExt, WindowState};
         use gtk::prelude::{GtkWindowExt, WidgetExt};
         let Ok(gw) = win.gtk_window() else { return };
         let left = std::cell::Cell::new(3u8);
         gw.connect_window_state_event(move |gw, ev| {
             if ev.changed_mask().contains(WindowState::MAXIMIZED) {
                 if !ev.new_window_state().contains(WindowState::MAXIMIZED) {
-                    gw.move_(x, y);
-                    gw.resize(w, h);
+                    let mon = gw.window().and_then(|w| gw.display().monitor_at_window(&w));
+                    if let Some(at) = mon.map(|m| m.geometry()) {
+                        // The monitor's geometry is in the same units as move_ and resize. A pixel short, as when it
+                        // was made (build_overlays). The default size too: GTK keeps a window that can't be resized
+                        // at least that big, so it couldn't shrink to a smaller screen.
+                        let (w, h) = (at.width(), at.height() - 1);
+                        gw.move_(at.x(), at.y());
+                        gw.set_default_size(w, h);
+                        gw.resize(w, h);
+                    }
                 } else if left.get() > 0 {
                     left.set(left.get() - 1);
                     if trace() {
