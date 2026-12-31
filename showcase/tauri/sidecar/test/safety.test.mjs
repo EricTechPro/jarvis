@@ -85,6 +85,8 @@ cases('wrapped command', cmd, [
   ['echo hi | xargs env', ASK], ['echo hi | xargs nice', ASK], ['echo hi | xargs -I ls ls -la', ASK], ['echo hi | xargs find', ASK],
   // arch -arm64 starts a program too.
   ['arch -arm64 sudo ls', BLOCK], ['arch -arm64 rm -rf ~', BLOCK], ['arch -arch arm64 rm x', ASK], ['arch -e A=1 rm x', ASK], ['ARCH -arm64 rm x', ASK], ['Env -S "sudo ls"', BLOCK],
+  // What follows a shell's command is given to it, so it's judged with it.
+  ["sh -c 'rm -rf' ~", BLOCK], ['bash -c rm -rf ~', BLOCK], ['bash -c env sudo ls', BLOCK], ['bash -c "sudo" ls', BLOCK], ["sh -c 'ls' notes", ASK], ["bash -c 'grep -c sudo notes.txt'", ASK],
   // Flags nobody knows here, and redirects in front.
   ['env --new-flag ls', ASK], ['nice -z ls', ASK], ['2>/tmp/ls rm x', ASK], ['> /tmp/ls sudo ls', BLOCK], ['env 2>/tmp/ls rm x', ASK],
   // A value the shell may still turn into other words, or a redirect where a value goes.

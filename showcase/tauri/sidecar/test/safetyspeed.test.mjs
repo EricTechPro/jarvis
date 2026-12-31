@@ -60,6 +60,8 @@ for (const [c, want] of [
 // What's refused stays refused inside other shells, and one command's answers don't stand in for another's.
 for (const w of ['env bash -c', 'nohup bash -c', 'bash -c']) for (const n of [1, 3]) assert.equal(classifyCommand(wrap([w], n, 'sudo ls'), '/Users/ken').level, BLOCK, `${w} x${n}`);
 { const v = classifyCommand(wrap(['env bash -c'], 9, 'sudo ls'), '/Users/ken'); assert.ok(v.level === BLOCK || v.always, 'too deep to check: refused, or asked every time'); }
+// However deep, what's refused stays refused, and one command's answers don't stand in for another's.
+for (const w of ['env bash -c ', 'nohup bash -c ', 'bash -c env ']) for (const n of [1, 5, 20, 100]) assert.equal(classifyCommand(`${w.repeat(n)}sudo ls`, '/Users/ken').level, BLOCK, `${w}x${n}`);
 assert.notEqual(classifyCommand(`${'env bash -c '.repeat(20)}ls`, '/Users/ken').level, SAFE);
 assert.equal(classifyCommand("env sh -c 'touch _raw/x'", '/Users/ken', { readOnly: ['/Users/ken/_raw'] }).level, BLOCK);
 assert.equal(classifyCommand("env sh -c 'touch _raw/x'", '/Users/ken').level, ASK);

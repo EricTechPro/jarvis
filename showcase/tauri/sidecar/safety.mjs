@@ -398,6 +398,9 @@ const worst = (vs) => vs.find((v) => v.level === BLOCK) ?? vs.find((v) => v.alwa
 // A command run through another one (sh -c, cmd /c, eval, $(…)): never less than a yes.
 const through = (vs) => { const v = worst(vs); return !v || v.level === SAFE ? verdict(ASK) : v; };
 const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'csh', 'tcsh']);
+// "bash -c env bash -c … sudo ls": what's at the end, whatever shells are in front, without going through each of them.
+const CHAIN = /^(?:(?:command|builtin|exec|nohup|time|nice|caffeinate|env|stdbuf)\s+)*(?:[^\s'"]*\/)?(?:sh|bash|zsh|fish|dash|ksh|csh|tcsh)\s+-c\s+/;
+const unchain = (s) => { for (let m; (m = CHAIN.exec(s));) s = s.slice(m[0].length); return s; };
 
 // opts.cwdKnown false: a cd went somewhere that can't be told, and cwd is only a stand-in. opts.win: cmd's syntax.
 function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
@@ -470,7 +473,12 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
     if (tree) { deletes = 'This deletes folders and everything inside them.'; unsureDelete = v === 'unsure'; }
   }
   if (pipeIn && SHELLS.has(name)) return verdict(BLOCK, `piping into \`${name}\` runs code that hasn't been checked (like a downloaded script).`);
-  if (POSIX_SHELLS.has(name)) { const all = argvPosix(text), run = shInner(all.slice(all.findIndex((w) => w.toLowerCase().replace(/\.exe$/, '').endsWith(name)) + 1)); if (run != null) return through([again(run, { win: false })]); }
+  if (POSIX_SHELLS.has(name)) {
+    const all = argvPosix(text), run = shInner(all.slice(all.findIndex((w) => w.toLowerCase().replace(/\.exe$/, '').endsWith(name)) + 1));
+    // The words after its command are given to it ($0, "$@"), so they're judged as part of it too: sh -c 'rm -rf' ~.
+    const given = run == null ? '' : unchain(joined.replace(/^.*?-c\s+/, ''));
+    if (run != null) return through([run, ...(given && given !== run ? [given] : [])].map((c) => again(c, { win: false })));
+  }
   if (SHELLS.has(name) && /(^|\s)-(c|e|-eval)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
     const inner = joined.replace(/^.*?-(c|e)\s+/, '');
     const v = again(inner, { win: false });
