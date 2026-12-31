@@ -710,6 +710,8 @@
   const PC_CHORDS = [['control', 'option'], ['control', 'shift']];
   const chords = () => (isMac() ? MAC_CHORDS : PC_CHORDS);
   const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+  // The microphone was refused: the Mac helper's word for it, and the Windows helper's (what Windows answered).
+  const micRefused = (msg) => msg.code === 'permission' || msg.reason === 'blocked';
   const voice = {
     level: 0, target: 0, bars: [], listening: false,
     drawMeter(dt) {
@@ -740,8 +742,8 @@
       } else if (msg.type === 'state' && msg.state === 'idle') { voice.listening = false; if (poseFn) poseFn = null; }
       else if (msg.type === 'error') {
         voice.listening = false; poseFn = null;
-        heard.textContent = msg.code === 'permission' ? 'I need the Microphone (step 2) to hear you.' : msg.code === 'nothing_heard' ? "Didn't catch that. Try again?" : 'Something went wrong. Try again?';
-        quip(msg.code === 'permission' ? 'I can’t hear you yet' : 'Again?');
+        heard.textContent = micRefused(msg) ? 'I need the Microphone (step 2) to hear you.' : msg.code === 'nothing_heard' ? "Didn't catch that. Try again?" : 'Something went wrong. Try again?';
+        quip(micRefused(msg) ? 'I can’t hear you yet' : 'Again?');
       }
       // Wayland: the Talk button turns into Send while it listens.
       if (bind() && msg.type === 'state') keys.tryLabel();
@@ -1223,7 +1225,7 @@
       } else if (msg.type === 'error') {
         talk.classList.remove('on'); input.placeholder = 'Type your answer…'; input.value = chat.before;
         poseFn = POSE.wait();
-        quip(msg.code === 'permission' ? 'I can’t hear you yet' : 'Didn’t catch that');
+        quip(micRefused(msg) ? 'I can’t hear you yet' : 'Didn’t catch that');
       }
       nav();
     },

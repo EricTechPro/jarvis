@@ -401,8 +401,30 @@ fn pick_input_device() -> Result<cpal::Device, MicError> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-pub fn open_mic(mut sink: Sink) -> Result<Source, MicError> {
-    use cpal::traits::{DeviceTrait, StreamTrait};
+pub fn open_mic(sink: Sink) -> Result<Source, MicError> {
+    use cpal::traits::StreamTrait;
+    let stream = build_mic(sink)?;
+    stream.play().map_err(open_failed)?;
+    log("microphone on");
+    Ok(Source { _stream: Some(stream), stop: Arc::new(AtomicBool::new(false)) })
+}
+
+/// Whether the microphone opens, without recording from it: Windows refuses at this point when it's blocked.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn mic_opens() -> bool {
+    let (tx, _rx) = mpsc::channel();
+    build_mic(Sink::new(Arc::default(), tx)).map_err(|e| log(&format!("microphone: {} ({})", e.detail, e.reason))).is_ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn mic_opens() -> bool {
+    false
+}
+
+/// The microphone's stream, opened but not started.
+#[cfg(any(windows, target_os = "linux"))]
+fn build_mic(mut sink: Sink) -> Result<cpal::Stream, MicError> {
+    use cpal::traits::DeviceTrait;
     use cpal::{FromSample, SampleFormat, SizedSample, I24, U24};
 
     fn build<T>(dev: &cpal::Device, cfg: cpal::StreamConfig, mut sink: Sink, err_tx: Sender<Ev>) -> Result<cpal::Stream, cpal::Error>
@@ -447,11 +469,8 @@ pub fn open_mic(mut sink: Sink) -> Result<Source, MicError> {
         SampleFormat::U24 => build::<U24>(&dev, cfg, sink, err_tx),
         SampleFormat::U32 => build::<u32>(&dev, cfg, sink, err_tx),
         other => return Err(MicError::new("failed", format!("unsupported sample format {other:?}"))),
-    }
-    .map_err(open_failed)?;
-    stream.play().map_err(open_failed)?;
-    log("microphone on");
-    Ok(Source { _stream: Some(stream), stop: Arc::new(AtomicBool::new(false)) })
+    };
+    stream.map_err(open_failed)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

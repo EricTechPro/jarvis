@@ -262,4 +262,19 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
   assert.match(h.$('brain-folder').textContent, /\/Users\/sam\/Notes/, 'with its folder');
   assert.equal(h.$('next').disabled, false);
 }
+// A refused microphone points at the Microphone step. The Mac helper says "permission"; the Windows one opens the mic
+// and passes on what Windows answered ("no_input", reason "blocked").
+for (const [error, heard] of [
+  [{ code: 'permission', what: 'microphone' }, /I need the Microphone \(step 2\)/],
+  [{ code: 'no_input', reason: 'blocked', message: 'access denied' }, /I need the Microphone \(step 2\)/],
+  [{ code: 'no_input', reason: 'busy', message: 'in use' }, /Something went wrong/],
+]) {
+  const g = openGuide();
+  await tick();
+  g.reply(state({ step: 6 }));
+  await tick();
+  assert.deepEqual(g.visible(), ['step-keys']);
+  g.reply({ kind: 'voice', type: 'error', ...error });
+  assert.match(g.$('heard').textContent, heard, `${error.code} ${error.reason ?? ''}`);
+}
 console.log('cp11-12-guide: CP-11 onboarding flow and CP-12 pasted keys ok');
