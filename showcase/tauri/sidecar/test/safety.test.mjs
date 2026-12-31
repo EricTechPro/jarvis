@@ -142,6 +142,31 @@ assert.deepEqual(splitCommand('echo "a | b"').map((p) => p.text), ['echo "a | b"
 assert.equal(splitCommand('echo "open'), null, 'unbalanced quotes');
 console.log('safety tests: passed');
 
+// Windows drops trailing dots and spaces from a name, and name::$DATA is the file itself: each is the same file to the rules.
+{
+  const WH = 'C:\\Users\\ken', U = `${WH}\\`;
+  for (const end of ['.', '...', ' ', '. .', '::$DATA', '::$data', ' ::$DATA', '.::$DATA', ':x:$DATA', ':x']) {
+    for (const p of ['key.pem', '.env', 'id_rsa', '.gg\\auth.json', '.npmrc', 'Jarvis\\Data\\secrets.json']) {
+      assert.equal(checkRead(`${U}${p}${end}`, WH).level, BLOCK, `read ${p}${end}`);
+      assert.equal(checkRead(`~\\${p}${end}`, WH).level, BLOCK, `read ~\\${p}${end}`);
+      assert.equal(checkWrite(`${U}${p}${end}`, WH).level, BLOCK, `write ${p}${end}`);
+    }
+    assert.equal(checkWrite(`${U}.gitconfig${end}`, WH).level, BLOCK, `write .gitconfig${end}`);
+    assert.equal(checkWrite(`${U}notes${end}`, WH, { readOnly: [`${U}notes`] }).level, BLOCK, `write in a read-only folder${end}`);
+  }
+  for (const p of ['.ssh.\\config', '.ssh \\config', '.ssh::$INDEX_ALLOCATION\\config', '.aws.\\x']) assert.equal(checkRead(U + p, WH).level, BLOCK, p);
+  assert.equal(checkRead(`${U}docs\\.. \\.ssh.\\config`, WH).level, BLOCK, 'a folder up with a space after it');
+  assert.equal(checkWrite(`${U}.. \\.. \\Windows\\x.dll`, WH).level, BLOCK, 'and out of the home folder');
+  assert.equal(classifyCommand('type C:\\Users\\ken\\key.pem.', WH).level, BLOCK, 'a command too');
+  for (const p of ['notes.txt', 'v1.2\\notes.txt', 'a b\\c d.txt', '.config\\app.toml', 'keys.txt.']) {
+    assert.equal(checkRead(U + p, WH).level, SAFE, p);
+    assert.equal(checkWrite(U + p, WH).level, SAFE, p);
+  }
+  // Elsewhere these are ordinary characters in a name.
+  assert.equal(checkRead('/Users/k/key.pem.', '/Users/k').level, SAFE);
+  assert.equal(checkRead('/Users/k/notes:x', '/Users/k').level, SAFE);
+}
+
 // Windows paths and commands get the same protection (the Windows build caught that they didn't).
 {
   const WH = 'C:\\Users\\ken';

@@ -77,7 +77,14 @@ function realOf(abs, depth = 0) {
 // The same path and where it really leads: every rule is checked against both.
 // Windows puts a drive on a /-path (/tmp → D:/tmp) and may change letter case: that's the same path, not a link.
 const samePath = (a, b) => { const k = (p) => (process.platform === 'win32' ? p.replace(/^[a-z]:(?=\/)/i, '').toLowerCase() : p); return k(a) === k(b); };
-const bothOf = (abs) => { const r = realOf(abs); return samePath(r, abs) ? [abs] : [abs, r]; };
+// The file Windows opens for a path on a drive: it drops dots and spaces at the end of a name, and name::$DATA (or
+// name:stream) is in the file itself. `.. ` counts as a folder up. Other paths come back as they are.
+const winPath = (abs) => (!/^[a-z]:\//i.test(abs) ? abs : path.normalize(abs.split('/').map((s, i) => {
+  if (!i) return s;
+  const name = s.replace(/:.*$/, ''), dots = name.trimEnd();
+  return dots === '.' || dots === '..' ? dots : name.replace(/[. ]+$/, '');
+}).join('/')).replace(/(.)\/$/, '$1'));
+const bothOf = (abs) => { const r = realOf(abs), all = samePath(r, abs) ? [abs] : [abs, r]; return [...new Set([...all, ...all.map(winPath)])]; };
 
 // Buttons that delete, pay, send or sign out: Sidekick needs the user's yes before clicking one,
 // even if it was asked to "show" it. Kept in sync with RISKY in hands/main.swift.
