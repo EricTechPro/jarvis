@@ -203,6 +203,8 @@ fn words(text: &str) -> String {
 struct Voice {
     phase: Phase,
     chord: u8,
+    /// Talk is a shortcut with a key, or off: the app holds the key and says when it's down (talk_down, talk_up).
+    hotkey: Option<bool>,
     chord_at: f64,
     listen_at: f64,
     /// How long a hands-free take waits for words before giving up (auto-listen's setting; 8 s otherwise).
@@ -257,6 +259,7 @@ impl Voice {
         Voice {
             phase: Phase::Idle,
             chord: keys::mask(&["control".into(), "option".into()]).expect("default chord"),
+            hotkey: None,
             chord_at: 0.0,
             listen_at: 0.0,
             nothing_wait: 8.0,
@@ -306,13 +309,16 @@ impl Voice {
     }
 
     fn set_chord(&mut self, names: &[String]) {
-        let Some(m) = keys::mask(names) else { return log(&format!("ignored chord {names:?}")) };
+        let by_key = names.is_empty() || matches!(names, [n] if n == "hotkey" || n == "off");
+        let mask = if by_key { Some(self.chord) } else { keys::mask(names) };
+        let Some(m) = mask else { return log(&format!("ignored chord {names:?}")) };
         if self.phase == Phase::Wake {
             self.stop_wake();
         } else if self.phase != Phase::Idle {
             self.cancel();
         }
         self.chord = m;
+        self.hotkey = by_key.then_some(false);
         self.blocked = true;
         log(&format!("talk chord: {}", names.join("+")));
     }
@@ -339,6 +345,8 @@ impl Voice {
     }
 
     fn tick_keys(&mut self, now: f64, f: keys::Held) {
+        // The talk shortcut's key stands in for the chord; the modifiers held with it don't count.
+        let f = self.hotkey.map_or(f, |down| keys::Held { mods: if down { self.chord } else { 0 }, altgr: false });
         let held = f.mods & self.chord;
         let down = held == self.chord; // once talking, a stray extra modifier doesn't count as letting go
         let extra = f.mods & !self.chord != 0 || f.altgr;
@@ -374,7 +382,7 @@ impl Voice {
             }
             Phase::Armed => {
                 // Only the first moment decides shortcut vs. talk: the chord plus a key or another modifier is a shortcut.
-                if down && (extra || keys::other_key_down()) {
+                if down && (extra || (self.hotkey.is_none() && keys::other_key_down())) {
                     log("not a talk: the chord was part of a shortcut");
                     self.cancel();
                     self.blocked = true;
@@ -822,6 +830,7 @@ impl Voice {
         match ev {
             Ev::Cmd(msg) => match msg.get("cmd").and_then(Value::as_str) {
                 Some("cancel") => self.external_cancel(),
+                Some(key @ ("talk_down" | "talk_up")) => self.hotkey = self.hotkey.map(|_| key == "talk_down"),
                 Some("listen") => self.listen_now(msg.get("wait").and_then(Value::as_f64)),
                 Some("toggle") => self.toggle(),
                 // The panel's mic picker: the list, and a pick (a name from it; none or "" is the default), used from the
@@ -1199,6 +1208,34 @@ mod tests {
         assert_eq!(v.phase, Phase::Armed);
         assert!(v.source.is_some(), "the mic opened again for the take");
         assert!(!v.woke);
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn a_talk_shortcut_with_a_key_holds_taps_and_replaces_the_chord() {
+        let (mut v, _jobs, wav) = voice();
+        let set = |v: &mut Voice, mods: Value| v.handle(Ev::Cmd(json!({ "cmd": "chord", "mods": mods })));
+        let key = |v: &mut Voice, cmd: &str| v.handle(Ev::Cmd(json!({ "cmd": cmd })));
+        let none = || keys::Held { mods: 0, altgr: false };
+        key(&mut v, "talk_down");
+        v.tick_keys(0.5, none());
+        assert_eq!(v.phase, Phase::Idle, "talk is the chord: the key does nothing");
+        set(&mut v, json!(["hotkey"]));
+        let chord = v.chord;
+        v.tick_keys(1.0, keys::Held { mods: chord, altgr: false });
+        assert_eq!(v.phase, Phase::Idle, "the chord doesn't talk any more");
+        // Its own modifiers (a different pair, or one more) don't make it look like another shortcut.
+        key(&mut v, "talk_down");
+        v.tick_keys(1.1, keys::Held { mods: keys::CONTROL | keys::SHIFT, altgr: false });
+        assert_eq!(v.phase, Phase::Armed);
+        key(&mut v, "talk_up");
+        v.tick_keys(1.2, none());
+        v.cancel();
+        set(&mut v, json!(["off"]));
+        v.tick_keys(2.0, keys::Held { mods: chord, altgr: false });
+        assert_eq!(v.phase, Phase::Idle, "off");
+        set(&mut v, json!(["control", "shift"]));
+        assert_eq!((v.chord, v.hotkey), (keys::CONTROL | keys::SHIFT, None));
         let _ = std::fs::remove_file(wav);
     }
 

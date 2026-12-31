@@ -28,7 +28,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 use sidecar::spawn_sidecar;
-use voice::{init_hotkeys, set_esc, set_hotkey, start_voice, stop_voice, to_voice, voice_binary};
+use voice::{clear_hotkey, free_hotkeys, init_hotkeys, set_esc, set_hotkey, start_voice, stop_voice, to_voice, voice_binary, SLOTS};
 
 static GENERATION: AtomicUsize = AtomicUsize::new(0);
 /// The overlay window the sidekick lives in. It moves to whichever screen the cursor is on.
@@ -56,7 +56,8 @@ struct Sidecar(Mutex<Option<ChildStdin>>);
 struct Roster(Mutex<Vec<String>>);
 /// The voice helper and how many times it has died on its own since it was last wanted.
 struct Voice(Mutex<Option<Child>>, AtomicUsize);
-/// Talk chord passed to the voice helper, e.g. ["control", "option"].
+/// Talk chord passed to the voice helper, e.g. ["control", "option"]; ["hotkey"] when talk is a shortcut with a key
+/// (this app holds it and sends talk_down / talk_up), ["off"] when it's off.
 struct TalkChord(Mutex<Vec<String>>);
 /// macOS: the highlight chord passed to the voice helper (held to circle part of the screen), empty when off.
 struct HighlightChord(Mutex<Vec<String>>);
@@ -1931,20 +1932,35 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         }
         Some("onboarding") => open_onboarding(app, msg.get("mode").and_then(Value::as_str)),
         Some("keybinds") => {
-            for (slot, which) in [(0usize, "summon"), (1, "snap"), (2, "list")] {
-                if let Some(accel) = msg.get(which).and_then(Value::as_str) {
-                    if let Err(e) = set_hotkey(slot, accel) {
-                        eprintln!("{which} shortcut {accel}: {e}");
-                        to_sidecar(app, &json!({ "type": "keybind_error", "which": which, "accel": accel, "error": e }));
-                    }
+            // Each one is a shortcut with a key ("Control+Alt+KeyS"), two modifiers (talk and write only) or "off".
+            let accel = |which: &str| msg.get(which).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && *s != "off");
+            let pair = |which: &str| -> Option<Vec<String>> {
+                let mods = msg.get(which)?.as_array()?;
+                Some(mods.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            };
+            // First let go of the ones that aren't a key any more, so another can take theirs over.
+            for (slot, which) in SLOTS.iter().enumerate() {
+                if accel(which).is_none() {
+                    clear_hotkey(slot);
                 }
             }
-            if let Some(mods) = msg.get("talk").and_then(Value::as_array) {
-                let mods: Vec<String> = mods.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-                if mods.len() == 2 {
-                    *app.state::<TalkChord>().0.lock().unwrap() = mods.clone();
-                    to_voice(app, &json!({ "cmd": "chord", "mods": mods }));
+            for (slot, which) in SLOTS.iter().enumerate() {
+                let Some(keys) = accel(which) else { continue };
+                if let Err(e) = set_hotkey(slot, keys) {
+                    eprintln!("{which} shortcut {keys}: {}", e.message);
+                    to_sidecar(app, &json!({ "type": "keybind_error", "which": which, "accel": keys, "reason": e.reason, "error": e.message, "suggestions": free_hotkeys(slot, 6) }));
                 }
+            }
+            // The type-to-ask pair; none (a key, off, or Wayland) switches the tap off.
+            WRITE_CHORD.store(pair("write").and_then(|m| tap::mask(&m)).unwrap_or(0), Ordering::Relaxed);
+            let talk = match (accel("talk"), pair("talk")) {
+                (Some(_), _) => Some(vec!["hotkey".to_owned()]),
+                (None, Some(mods)) => (mods.len() == 2).then_some(mods),
+                (None, None) => msg.get("talk").map(|_| vec!["off".to_owned()]),
+            };
+            if let Some(mods) = talk {
+                *app.state::<TalkChord>().0.lock().unwrap() = mods.clone();
+                to_voice(app, &json!({ "cmd": "chord", "mods": mods }));
             }
             // The highlight pair (macOS helper only); none means it's off, so the helper draws with no keys.
             if cfg!(target_os = "macos") {
@@ -1952,11 +1968,13 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                 *app.state::<HighlightChord>().0.lock().unwrap() = mods.clone();
                 to_voice(app, &json!({ "cmd": "highlight", "mods": mods }));
             }
-            // The type-to-ask pair; none sent (Wayland) switches the tap off.
-            let write = msg.get("write").and_then(Value::as_array).and_then(|m| {
-                tap::mask(&m.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
-            });
-            WRITE_CHORD.store(write.unwrap_or(0), Ordering::Relaxed);
+        }
+        // The panel's shortcut editor: a few shortcuts no app has, for the one being changed.
+        Some("probe_hotkeys") => {
+            let which = msg.get("which").and_then(Value::as_str).unwrap_or_default();
+            if let Some(slot) = SLOTS.iter().position(|s| *s == which) {
+                to_sidecar(app, &json!({ "type": "free_hotkeys", "which": which, "free": free_hotkeys(slot, 6) }));
+            }
         }
         // Listen right away, hands-free (after an area snap: snap, then just talk).
         // wait: seconds the mic waits for words (auto-listen's setting, #44).

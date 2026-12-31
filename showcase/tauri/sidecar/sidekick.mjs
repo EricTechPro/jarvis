@@ -58,7 +58,7 @@ import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL,
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
-import { canCircle, canSnap, cleanMics, highlightChord, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
+import { canCircle, canSnap, cleanMics, defaultKeys, highlightChord, hotkeySlot, talkChord, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, normalizeShortcut, platformLine, samePair, seesPointer, shortcutClash, writeChord, writeChords } from './platform.mjs';
 import { openAuth, accountKeys, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
 import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
@@ -121,10 +121,8 @@ const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.va
 const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gemini-3.8-flash' };
 
 // ---------- config ----------
-// On Windows, Ctrl+Alt is AltGr on many keyboards (Ctrl+Alt+S types "ś" in Polish), so it uses Ctrl+Shift.
-const DEFAULT_KEYS = process.platform === 'win32'
-  ? { talk: ['control', 'option'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA', list: 'Control+Shift+KeyL' }
-  : { talk: ['control', 'option'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA', list: 'Control+Alt+KeyL', ...(process.platform === 'darwin' ? { highlight: ['control', 'command'] } : {}) };
+// platform.mjs keeps each system's own (Windows uses Ctrl+Shift, not Ctrl+Alt, which is AltGr on many keyboards).
+const DEFAULT_KEYS = defaultKeys(process.platform);
 // The look and colour theme a fresh install starts with (LOOKS and THEMES below).
 const DEFAULT_LOOK = 'jarvis';
 const DEFAULT_THEME = 'teal';
@@ -353,17 +351,50 @@ const MOD_SYMBOL = { control: '⌃', option: '⌥', shift: '⇧', command: '⌘'
 const MOD_WORD = process.platform === 'darwin'
   ? { control: 'Control', option: 'Option', shift: 'Shift', command: 'Command' }
   : { control: 'Ctrl', option: 'Alt', shift: 'Shift', command: LINUX ? 'Super' : 'Win' };
-// write: the type-to-ask pair (a quick tap of two modifier keys), never the same pair as talk (platform.mjs).
-// highlight: the pair held to circle part of the screen (macOS), never talk or write; null when off (platform.mjs).
+const KEY_WORD = {
+  Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
+  Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/',
+};
+const HOTKEY_SLOTS = ['talk', 'write', 'summon', 'snap', 'list'];
+
+// Every shortcut in use, from what's saved and this system's defaults (platform.mjs); null is off. write is never the
+// pair talk has. highlight: the pair held to circle part of the screen (macOS), never talk or write.
 const keys = () => {
-  const k = { ...DEFAULT_KEYS, ...(config.keys ?? {}) }, write = writeChord(process.platform, k.talk, k.write);
-  return { ...k, write, highlight: highlightChord(process.platform, k.talk, write, k.highlight) };
+  const k = config.keys ?? {};
+  const talk = talkChord(process.platform, k.talk);
+  const write = writeChord(process.platform, talk, k.write);
+  return {
+    talk,
+    write,
+    highlight: highlightChord(process.platform, talk, write, k.highlight),
+    summon: hotkeySlot(k.summon, DEFAULT_KEYS.summon),
+    snap: hotkeySlot(k.snap, DEFAULT_KEYS.snap),
+    list: hotkeySlot(k.list, DEFAULT_KEYS.list),
+  };
 };
 const sortMods = (m) => [...m].sort((a, b) => MOD_ORDER.indexOf(a) - MOD_ORDER.indexOf(b));
-const talkSymbols = () => (process.platform === 'darwin' ? sortMods(keys().talk).map((m) => MOD_SYMBOL[m]).join('') : talkWords());
-const talkWords = () => sortMods(keys().talk).map((m) => MOD_WORD[m]).join('+');
 const pairWords = (pair) => sortMods(pair).map((m) => MOD_WORD[m]).join('+');
 const pairSymbols = (pair) => (process.platform === 'darwin' ? sortMods(pair).map((m) => MOD_SYMBOL[m]).join('') : pairWords(pair));
+// A shortcut as people on this computer say it: "Control+Option+S" on a Mac, "Ctrl+Alt+S" on Windows.
+const keyWords = (accel) => {
+  if (!accel) return '';
+  return accel.split('+').map((p) => {
+    const clean = KEY_WORD[p] ?? p.replace(/^(Key|Digit)/, '');
+    return MAC ? ({ Alt: 'Option' }[clean] ?? clean) : ({ Control: 'Ctrl', Command: LINUX ? 'Super' : 'Win' }[clean] ?? clean);
+  }).join('+');
+};
+const accelSymbols = (accel) => {
+  if (!accel) return '';
+  if (!MAC) return keyWords(accel);
+  const parts = accel.split('+');
+  const key = parts.pop();
+  const mods = parts.map((p) => ({ Control: '⌃', Alt: '⌥', Shift: '⇧', Command: '⌘' }[p] ?? p)).join('');
+  return `${mods}${KEY_WORD[key] ?? key.replace(/^(Key|Digit)/, '')}`;
+};
+const bindingWords = (v) => (Array.isArray(v) ? pairWords(v) : typeof v === 'string' ? keyWords(v) : '');
+const bindingSymbols = (v) => (Array.isArray(v) ? pairSymbols(v) : typeof v === 'string' ? accelSymbols(v) : '');
+const talkSymbols = () => bindingSymbols(keys().talk);
+const talkWords = () => bindingWords(keys().talk);
 // The highlight pair as words ('' when off), and the Shortcuts page's row for it: why it moved off ⌃⌘, or is off.
 const highlightWords = () => (keys().highlight ? pairWords(keys().highlight) : '');
 function highlightKeys() {
@@ -374,51 +405,115 @@ function highlightKeys() {
       : `Hold ${pairWords(h)} and circle part of the screen.`;
   return { value: h ? sortMods(h).join('+') : null, words: h ? pairWords(h) : null, note };
 }
-// The type-to-ask pair; '' when its tap is off.
-const writeWords = () => (keys().write ? pairWords(keys().write) : '');
-const writeSymbols = () => (keys().write ? pairSymbols(keys().write) : '');
+// The type-to-ask shortcut words; '' when off.
+const writeWords = () => bindingWords(keys().write);
+const writeSymbols = () => bindingSymbols(keys().write);
 const validTalk = (t) => Array.isArray(t) && t.length === 2 && new Set(t).size === 2 && t.every((m) => MOD_ORDER.includes(m));
-// Accelerators look like "Control+Alt+KeyS": at least one of Control/Alt/Command, then one key code.
-const validSummon = (a) => typeof a === 'string' && /^((Control|Alt|Shift|Command)\+)+[A-Za-z0-9]+$/.test(a) && /(Control|Alt|Command)\+/.test(a);
-// The shell watches for the type-to-ask tap itself; on Wayland it can't see the keys, so it gets no pair.
-// Talk, type-to-ask and the other shortcuts, from the setup guide or the panel's Shortcuts page. → an error to show, else ''.
+const sameBinding = (a, b) => (Array.isArray(a) && Array.isArray(b) ? samePair(a, b) : a === b);
+
+let lastWorkingKeys = null; // what each shortcut was before a pick in this run, to go back to when the system refuses it
+let freeHotkeys = {}; // free shortcuts per slot, as the shell found them
+const shortcutConflicts = {};
+// Asked for one slot when its editor opens. The shell tries a few; ones that clash with typing or the system are left out.
+const offerHotkeys = (list) => (Array.isArray(list) ? list : []).filter((a) => typeof a === 'string' && !shortcutClash(process.platform, a)).slice(0, 4).map((a) => ({ accel: a, words: keyWords(a) }));
+
+// Changes from the setup guide or the panel's Shortcuts page: a pair, a shortcut with a key, or 'off' per slot.
+// → an error to show, else ''.
 function applyKeys(m) {
   const now = keys(), next = { ...now };
-  // Talk and type-to-ask never share a pair: picking the pair the other one has swaps the two.
+  lastWorkingKeys = { ...(lastWorkingKeys ?? now) };
+  for (const w of HOTKEY_SLOTS) if (!shortcutConflicts[w]) lastWorkingKeys[w] = now[w];
+
+  // A shortcut with a key, checked: keys the system needs are refused, unless they're what this one already is.
+  const pickAccel = (which, picked) => {
+    const accel = normalizeShortcut(picked);
+    if (!accel) return { error: `Use ${MAC ? 'Control, Option or Command' : 'Ctrl or Alt'} plus a key, or F8, F9 or F10.` };
+    if (HOTKEY_SLOTS.some((o) => o !== which && next[o] === accel)) return { error: 'That shortcut is already used for something else here.' };
+    const clash = shortcutClash(process.platform, accel);
+    return clash?.level === 'block' && accel !== now[which] ? { error: clash.why } : { accel };
+  };
+
+  // Talk and type-to-ask never share a modifier pair: picking the pair the other one has swaps the two.
   if (m.talk !== undefined) {
-    if (!validTalk(m.talk)) return 'Pick two different modifier keys.';
-    if (samePair(m.talk, now.write)) next.write = now.talk;
-    next.talk = m.talk;
+    if (m.talk === 'off' || m.talk === null) {
+      next.talk = null;
+    } else if (Array.isArray(m.talk)) {
+      if (!validTalk(m.talk)) return 'Pick two different modifier keys.';
+      if (Array.isArray(now.write) && samePair(m.talk, now.write)) {
+        next.write = Array.isArray(now.talk) ? now.talk : writeChord(process.platform, m.talk, undefined);
+      }
+      next.talk = m.talk;
+    } else {
+      const { accel, error } = pickAccel('talk', m.talk);
+      if (error) return error;
+      next.talk = accel;
+    }
   }
   if (m.write !== undefined) {
-    if (m.write !== 'off' && !writeChords(process.platform).some((c) => samePair(c, m.write))) return 'Pick one of the pairs shown.';
-    if (m.write !== 'off' && samePair(m.write, next.talk)) {
-      // With the tap off there's no pair to swap talk onto.
-      if (!now.write) return 'Those are your talk keys. Pick another pair.';
-      next.talk = now.write;
+    if (m.write === 'off' || m.write === null) {
+      next.write = null;
+    } else if (Array.isArray(m.write)) {
+      if (!writeChords(process.platform).some((c) => samePair(c, m.write))) return 'Pick one of the pairs shown.';
+      if (Array.isArray(next.talk) && samePair(m.write, next.talk)) {
+        if (!Array.isArray(now.write)) return 'Those are your talk keys. Pick another pair or a custom shortcut.';
+        next.talk = now.write;
+      }
+      next.write = m.write;
+    } else {
+      const { accel, error } = pickAccel('write', m.write);
+      if (error) return error;
+      next.write = accel;
     }
-    next.write = m.write === 'off' ? null : m.write;
   }
   for (const which of ['summon', 'snap', 'list']) {
     if (m[which] === undefined) continue;
-    if (!validSummon(m[which])) return 'Use at least one of Control, Option or Command, plus a key.';
-    if (['summon', 'snap', 'list'].some((o) => o !== which && m[which] === next[o])) return 'That shortcut is already used for something else here.';
-    next[which] = m[which];
+    if (m[which] === 'off' || m[which] === null) {
+      next[which] = null;
+      continue;
+    }
+    const { accel, error } = pickAccel(which, m[which]);
+    if (error) return error;
+    next[which] = accel;
   }
-  keysBefore = now;
+  for (const w of HOTKEY_SLOTS) if (m[w] !== undefined) delete shortcutConflicts[w];
+  freeHotkeys = {};
   saveKeys(next);
   return '';
 }
 // The panel's Shortcuts page: a problem shows as the panel's note.
 const keysFromPanel = (m) => { const error = applyKeys(m); if (error) panelNote(error, true); };
-// keys() says off as write: null; it's saved as 'off', since a missing or bad pair falls back to the default.
+const serializeKey = (v) => (v == null ? 'off' : v);
+// keys() says off as null; it's saved as 'off', since a missing or bad entry falls back to the default.
 // highlight keeps the saved pick, not the fallback it resolved to, so it comes back once its keys are free again.
-const saveKeys = (k) => { config.keys = { ...k, write: k.write ?? 'off', highlight: config.keys?.highlight ?? DEFAULT_KEYS.highlight }; saveConfig(); sendKeys(); menu(); };
-const sendKeys = () => send({ type: 'keybinds', ...keys(), write: HOTKEYS_OK ? keys().write : undefined });
+const saveKeys = (k) => {
+  config.keys = {
+    talk: serializeKey(k.talk),
+    write: serializeKey(k.write),
+    summon: serializeKey(k.summon),
+    snap: serializeKey(k.snap),
+    list: serializeKey(k.list),
+    highlight: config.keys?.highlight ?? DEFAULT_KEYS.highlight,
+  };
+  saveConfig(); sendKeys(); menu();
+};
+const sendKeys = () => {
+  const k = keys();
+  send({
+    type: 'keybinds',
+    ...(HOTKEYS_OK ? {
+      talk: k.talk ?? 'off',
+      write: k.write ?? 'off',
+      summon: k.summon ?? 'off',
+      snap: k.snap ?? 'off',
+      list: k.list ?? 'off',
+    } : {}),
+    highlight: k.highlight,
+  });
+};
 // How to talk, in a sentence: hold the keys, or on Wayland (where no app can watch the keyboard) press the shortcut
 // they bound to `jarvis --talk`, which starts listening and sends on a second press or a pause.
-const talkHow = () => (HOTKEYS_OK ? `Hold ${talkWords().replace('+', ' and ')}` : 'Press your talk shortcut');
-const talkHowLong = () => (HOTKEYS_OK ? `${talkHow()} while you talk` : 'Press your talk shortcut, talk, then press it again (or just pause)');
+const talkHow = () => (!HOTKEYS_OK ? 'Press your talk shortcut' : keys().talk ? (Array.isArray(keys().talk) ? `Hold ${talkWords().replace('+', ' and ')}` : `Hold ${talkWords()}`) : 'Turn the talk shortcut back on (Shortcuts page)');
+const talkHowLong = () => (!HOTKEYS_OK ? 'Press your talk shortcut, talk, then press it again (or just pause)' : keys().talk ? `${talkHow()} while you talk` : 'The talk shortcut is off: turn it back on on the Shortcuts page');
 const MAC = process.platform === 'darwin';
 // The capsule (notch.js in the overlay) on every desktop; its notch style only with a notched screen (macOS, notch_screen).
 // 'off' keeps me beside the cursor.
@@ -441,10 +536,7 @@ const SNAP_OK = canSnap(process.platform, process.env.JARVIS_HANDS);
 // circles while holding its talk keys.
 const CIRCLE_OK = canCircle(process.platform);
 const CIRCLE_SNAP = "(no clicking; it snaps shut with a click when the circle closes, loose lines don't count, and a new circle replaces the last) and you'll see what they circled";
-const circleHow = () => (MAC ? (keys().highlight ? `while holding ${highlightWords()}, moving the cursor round something circles it ${CIRCLE_SNAP}; whatever they say while holding goes with it` : 'circling part of the screen is off (its keys are taken by their other shortcuts)') : `while holding the talk keys, moving the cursor round something circles it ${CIRCLE_SNAP}`);
-// A shortcut as people on this computer say it: "Control+Option+S" on a Mac, "Ctrl+Alt+S" on Windows.
-const keyWords = (accel) => accel.replace(/Key|Digit/g, '').split('+')
-  .map((p) => (MAC ? { Alt: 'Option' }[p] ?? p : { Control: 'Ctrl', Command: LINUX ? 'Super' : 'Win' }[p] ?? p)).join('+');
+const circleHow = () => (MAC ? (keys().highlight ? `while holding ${highlightWords()}, moving the cursor round something circles it ${CIRCLE_SNAP}; whatever they say while holding goes with it` : 'circling part of the screen is off (its keys are taken by their other shortcuts)') : keys().talk ? `while holding the talk keys, moving the cursor round something circles it ${CIRCLE_SNAP}` : 'circling part of the screen is off (the talk shortcut is off)');
 const TRAY = MAC ? 'menu bar' : 'system tray';
 // Where settings live now: the panel that opens from the icon (the menu is just the basics). Linux trays don't
 // report clicks, so there it's the icon's menu, or starting Jarvis again (which also works with no tray at all).
@@ -898,15 +990,15 @@ let frontNow = ''; // set just before each request (whereNow)
 const crewLine = () => { const t = crewText(crewNow(), (sp) => modelName(sp.model), config.delegate); return t ? `${t}\n` : ''; };
 // live: for a Live call, with its own Voice line, and the facts the last Classic request used are left alone.
 // Other apps in a call: one-shot actions stay here; a long task goes to an operator agent on Classic's model (agents.mjs).
-const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
+const LIVE_VOICE_LINE = () => `- Voice: this is a Live call: ${userName} just talks, with nothing to hold, and you hear when they stop${HOTKEYS_OK && keys().talk ? `; a tap of ${talkWords()} hangs up` : ''}${MAC && keys().highlight ? `; holding ${highlightWords()} and circling something shows it to you` : ''}.${HANDS_OK ? `\n- Other apps in this call: do one click, one scroll or opening a link yourself, then take_screenshot after each step to check it worked before the next (nothing changed: try a different step, never the same one again). Filling in a few fields from what you know about them is the exception: do it yourself, as the fill-in rule says, since an operator doesn't know the values. A task with many steps across apps or windows (filling a long form, copying things from one app into another, several clicks in a row) is too long for a call: call send_agent with type operator and a complete brief (every app, page, name and value), and only once it has started say one short line ("My operator's on it, I'll tell you when it's done"); if it fails, say plainly that it didn't start and why. Then keep talking with ${userName}. While an operator works, don't use act_in_app yourself; when its news comes, tell them briefly.` : ''}`;
 const livePrompt = (context = '', { live = false } = {}) => {
   const facts = pickFacts(context, 40), total = listFacts().length;
   if (!live) lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
 ${frontNow ? `${frontNow}\n` : ''}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it). Seeing the screen is not affected: take_screenshot and read_window only look, so use them whenever you're asked what's on screen`}.${config.allowActions && config.skipAllow ? ' Allow prompts are skipped: confirmations go ahead automatically, so be extra careful.' : ''}
-${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
-- Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
+${live ? LIVE_VOICE_LINE() : VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? (keys().talk ? `${userName} holds ${talkWords()} to talk` : 'talk shortcut is off') : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? (config.listenEvery ? `. Auto-listen is on for every reply: after each spoken reply the mic opens by itself for ${listenSecs()} seconds, so they can just keep talking` : '. Auto-listen is on: when your reply to a spoken question ends with a question, the mic opens by itself for their answer') : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${WAKE_OK && config.wakeWord ? `. Wake word is on: ${userName} can also say "Hey ${wakeName(config)}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "Hey ${wakeName(config)}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
+- Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: ${Array.isArray(keys().write) ? `a quick tap of ${writeWords()} (press both and let go)` : `press ${writeWords()}`}, which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another press closes it)` : `the type-to-ask shortcut is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns it back on)`}${keys().summon ? `; show or hide you ${keyWords(keys().summon)}` : ''}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK && (!HOTKEYS_OK || keys().snap) ? `; ask about an area ${HOTKEYS_OK ? keyWords(keys().snap) : ''}`.trimEnd() : ''}${CIRCLE_OK ? `; ${circleHow()}` : ''}${HOTKEYS_OK && keys().list ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Jarvis app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
 ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}:\n${facts.map((f) => `- ${f.id}: ${f.text}`).join('\n')}` : `You don't know anything lasting about ${userName} yet.`}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
   return { turn, memory };
@@ -1469,7 +1561,7 @@ const liveCall = createLiveCall({
   },
   ui, send, ask, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
-  hangUpHint: () => (HOTKEYS_OK ? `tap ${talkWords()} or Esc to hang up` : ''),
+  hangUpHint: () => (!HOTKEYS_OK ? '' : keys().talk ? `tap ${talkWords()} or Esc to hang up` : 'Esc to hang up'),
   newTurn: startRequest,
   log: logLine,
   inkStarted: (id, seg) => ink.started(id, seg),
@@ -2269,9 +2361,9 @@ function menu() {
     { id: 'panel', label: 'Open Panel…' },
     { id: 'panel_large', label: 'Large Panel', checked: !!config.panelLarge },
     ...(POINTER_OK ? [{ id: 'follow', label: 'Follow the Cursor', checked: config.followCursor !== false }] : []),
-    { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK ? { accel: keys().summon } : {}) },
+    { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK && keys().summon ? { accel: keys().summon } : {}) },
     { id: 'ask', label: `Ask ${lookName()}…`, enabled: !busy },
-    ...(SNAP_OK ? [{ id: 'snap', label: 'Ask About an Area…', accel: keys().snap }] : []),
+    ...(SNAP_OK ? [{ id: 'snap', label: 'Ask About an Area…', ...(HOTKEYS_OK && keys().snap ? { accel: keys().snap } : {}) }] : []),
     { id: 'stop', label: 'Stop', enabled: busy },
     { id: 'diagnostics', label: 'Save Diagnostics…', enabled: !diagnosing },
     ...(update.available ? [{ sep: true }, { id: 'install_update', label: update.page ? `Get Jarvis ${update.available}…` : update.installing ? `Installing ${update.available}…` : `Install Update ${update.available} and Restart`, enabled: !update.installing }] : []),
@@ -2326,26 +2418,38 @@ function onSecondBrain(m) {
     return panelNote(`Made ${path.basename(r.locations.root)}: ${r.made.length} new${r.kept.length ? `, ${r.kept.length} kept as they were` : ''}. I work from it from now on.`);
   }
 }
+function slotState(id, val, pairs = null) {
+  const clash = typeof val === 'string' ? shortcutClash(process.platform, val) : null;
+  return {
+    id,
+    value: val == null ? 'off' : Array.isArray(val) ? sortMods(val).join('+') : val,
+    mode: val == null ? 'off' : Array.isArray(val) ? 'pair' : 'hotkey',
+    words: val == null ? 'Off' : bindingWords(val),
+    ...(pairs ? { pairs } : {}),
+    free: offerHotkeys(freeHotkeys[id]),
+    warn: clash?.level === 'warn' ? clash.why : null,
+    conflict: shortcutConflicts[id] ?? null,
+  };
+}
 function panelState() {
   const current = getModel(config.model);
   const doing = activity.doing();
+  const k = keys();
   return {
     version: VERSION, whatsNewFrom: config.whatsNewFrom ?? null, os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other', snap: SNAP_OK,
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
     wayland: WAYLAND, bind: HOTKEYS_OK ? null : BIND,
     status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
     busy, canNew: !busy && !!session?.messages.length,
-    // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
+    // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland or when off).
     askKeys: HOTKEYS_OK ? writeSymbols() || null : null,
-    // The Shortcuts page: the talk pairs, and the other shortcuts as people on this computer say them.
+    // The Shortcuts page: Talk, Type to me, Other keys (summon, snap, list), and Highlight (macOS).
     shortcuts: HOTKEYS_OK ? {
-      talk: VOICE_OK ? { value: sortMods(keys().talk).join('+'), pairs: talkChords(process.platform).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-      keys: ['summon', ...(SNAP_OK ? ['snap'] : []), 'list'].map((w) => ({ id: w, words: keyWords(keys()[w]) })),
+      talk: VOICE_OK ? slotState('talk', k.talk, talkChords(process.platform).map((c) => [sortMods(c).join('+'), pairWords(c)])) : null,
+      write: slotState('write', k.write, writeChords(process.platform).filter((c) => !samePair(c, k.talk)).map((c) => [sortMods(c).join('+'), pairWords(c)])),
+      keys: ['summon', ...(SNAP_OK ? ['snap'] : []), 'list'].map((w) => slotState(w, k[w])),
       highlight: MAC ? highlightKeys() : null,
     } : null,
-    // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
-    writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
-      pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
     model: current ? { provider: config.provider, id: config.model, name: current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
@@ -2386,7 +2490,7 @@ function panelState() {
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
-      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
+      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() || null : null, ready: voiceReady(), mac: MAC, mute: config.muteWhileTalking !== false, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: !!config.wakeWord, wakeName: wakeName(config),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
@@ -2632,8 +2736,18 @@ async function onMenu(id, via) {
   } else if (id.startsWith('write:') && HOTKEYS_OK) keysFromPanel({ write: id === 'write:off' ? 'off' : id.slice(6).split('+') }); // #65
   else if (id.startsWith('talk:') && HOTKEYS_OK) keysFromPanel({ talk: id.slice(5).split('+') });
   else if (id.startsWith('shortcut:') && HOTKEYS_OK) {
-    const [, which, accel] = id.split(':');
-    if (['summon', 'snap', 'list'].includes(which)) keysFromPanel({ [which]: accel });
+    const [, which, ...rest] = id.split(':');
+    const spec = rest.join(':');
+    if (HOTKEY_SLOTS.includes(which)) {
+      const value = spec === 'off' ? 'off' : spec.startsWith('pair:') ? spec.slice(5).split('+') : spec;
+      keysFromPanel({ [which]: value });
+    }
+  } else if (id.startsWith('shortcut_free:') && HOTKEYS_OK) {
+    const which = id.slice('shortcut_free:'.length);
+    if (HOTKEY_SLOTS.includes(which)) send({ type: 'probe_hotkeys', which });
+  } else if (id.startsWith('shortcut_dismiss:') && HOTKEYS_OK) {
+    const which = id.slice('shortcut_dismiss:'.length);
+    if (shortcutConflicts[which]) { delete shortcutConflicts[which]; panel(); }
   } else if (id.startsWith('login:')) oauthLogin(id.slice(6));
   else if (id.startsWith('key:')) apiKeyLogin(id.slice(4));
   else if (id.startsWith('signout:')) signOut(id.slice(8));
@@ -2971,7 +3085,6 @@ async function filesStatus(request) {
   return out;
 }
 
-let keysBefore = null;
 async function onGuide(m) {
   if (m.type === 'ob_hello') { onboarding = true; await refreshAuth(); await voiceKeysLoaded; obState(); }
   else if (m.type === 'ob_closed') { onboarding = false; endIntro(); stopShowcase(); if (tourPending) setTimeout(playTour, 800); }
@@ -3011,15 +3124,28 @@ async function onGuide(m) {
   else if (m.type === 'ob_size' && SIZES.some(([s]) => s === m.size)) { config.size = m.size; saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (m.type === 'set_keys') {
     const error = applyKeys(m);
-    ob({ kind: 'keys', keys: keys(), ...(error ? { error } : {}) });
-  } else if (m.type === 'keybind_error') {
-    // The OS refused the new show/hide shortcut (another app owns it): put the old one back.
-    if (keysBefore && ['summon', 'snap', 'list'].includes(m.which)) saveKeys({ ...keys(), [m.which]: keysBefore[m.which] });
-    ob({ kind: 'keys', keys: keys(), error: 'Another app already uses that shortcut. Try a different one.' });
-    panelNote('Another app already uses that shortcut. Try a different one.', true);
+    const picked = ['summon', 'snap'].map((w) => m[w] !== undefined && keys()[w]).find((a) => typeof a === 'string');
+    const warn = !error && picked ? shortcutClash(process.platform, picked) : null;
+    ob({ kind: 'keys', keys: keys(), ...(error ? { error } : warn ? { warn: warn.why } : {}) });
   } else if (m.type === 'ob_done') {
     config.onboarded = true; config.onboardStep = 0; config.setupVersion = SETUP_VERSION; saveConfig();
   }
+}
+
+// The system refused a shortcut (usually another app has it). One just picked goes back to what it was; one that was
+// saved before stays saved, since the other app may only be running today. The rest are left alone either way.
+function onKeybindError(m) {
+  const which = m.which, accel = String(m.accel ?? '');
+  if (!HOTKEY_SLOTS.includes(which)) return;
+  if (lastWorkingKeys && !sameBinding(keys()[which], lastWorkingKeys[which])) saveKeys({ ...keys(), [which]: lastWorkingKeys[which] });
+  const known = shortcutConflicts[which]?.accel === accel; // every save sends all the keys, so the same one comes back
+  const words = keyWords(accel) || 'that shortcut', other = !m.reason || m.reason === 'external_app';
+  const why = other ? `Another app already uses ${words}.` : `${words} can't be used here.`;
+  shortcutConflicts[which] = { which, accel, words, why, kept: keys()[which] !== accel, suggestions: offerHotkeys(m.suggestions) };
+  panel();
+  if (known) return;
+  ob({ kind: 'keys', keys: keys(), error: `${why} Try a different one.` });
+  panelNote(`${why} Pick another on the Shortcuts page.`, true);
 }
 
 // ---------- main ----------
@@ -3028,6 +3154,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   try { m = JSON.parse(line); } catch { return; }
   if (m.type === 'menu') onMenu(m.id, m.via).catch((e) => console.error('menu', e));
   else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); refreshCodex(); }
+  else if (m.type === 'free_hotkeys' && HOTKEY_SLOTS.includes(m.which)) { freeHotkeys[m.which] = m.free; if (panelOpen) panel(); }
+  else if (m.type === 'keybind_error') onKeybindError(m);
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
   else if (m.type === 'panel_closed') { panelOpen = false; logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {
@@ -3052,7 +3180,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     ui({ kind: 'theme', theme: themeNow() });
     if (config.onboarded) ui({ kind: 'greet' });
     agents.sync();
-  } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login' || m.type === 'keybind_error') onGuide(m).catch((e) => console.error('guide', e));
+  } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login') onGuide(m).catch((e) => console.error('guide', e));
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
   else if (m.type === 'highlight') { if (voiceModeOf(config) !== 'live') onHighlight(m.area); else if (typeof m.area?.file === 'string') fs.unlink(m.area.file).catch(() => {}); }

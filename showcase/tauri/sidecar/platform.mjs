@@ -35,6 +35,125 @@ export const seesPointer = (platform, session) => platform !== 'linux' || sessio
  *  user binds keys to `jarvis --summon`, `--talk` and the rest in the desktop's keyboard settings. */
 export const hasHotkeys = (platform, session) => platform !== 'linux' || session === 'x11';
 
+/** Canonical modifier order for accelerator strings (matches global-hotkey / Tauri). */
+export const MODIFIER_ORDER = ['Control', 'Alt', 'Shift', 'Command'];
+
+const MODIFIER_ALIASES = {
+  control: 'Control',
+  ctrl: 'Control',
+  alt: 'Alt',
+  option: 'Alt',
+  shift: 'Shift',
+  command: 'Command',
+  cmd: 'Command',
+  win: 'Command',
+  super: 'Command',
+  meta: 'Command',
+};
+
+/** Function keys that work on their own. F11 (full screen, Show Desktop) and F12 (Windows keeps it for debuggers) don't. */
+export const STANDALONE_FN_KEYS = new Set(['F8', 'F9', 'F10']);
+
+/** Allowed trailing key codes for global shortcuts. */
+export const SHORTCUT_KEYS = [
+  ...Array.from({ length: 26 }, (_, i) => `Key${String.fromCharCode(65 + i)}`),
+  ...Array.from({ length: 10 }, (_, i) => `Digit${i}`),
+  'Space',
+  ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
+  'Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Comma', 'Period', 'Slash',
+];
+
+const SHORTCUT_KEY_MAP = new Map(SHORTCUT_KEYS.map((k) => [k.toLowerCase(), k]));
+for (let i = 0; i < 26; i++) {
+  const ch = String.fromCharCode(65 + i);
+  SHORTCUT_KEY_MAP.set(ch.toLowerCase(), `Key${ch}`);
+}
+for (let i = 0; i < 10; i++) {
+  SHORTCUT_KEY_MAP.set(String(i), `Digit${i}`);
+}
+
+/**
+ * Normalizes and validates a global hotkey accelerator string.
+ * Accepts any combo with Control, Alt, or Command/Win/Super plus a supported key,
+ * or F8, F9 or F10 without modifiers. Returns canonical string or null.
+ *
+ * @param {unknown} accel - Candidate accelerator string (e.g. "Control+Alt+Space", "F8").
+ * @returns {string|null} Canonical accelerator string or null if invalid.
+ */
+export function normalizeShortcut(accel) {
+  if (typeof accel !== 'string') return null;
+  const parts = accel.split('+').map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const rawKey = parts.pop();
+  const key = SHORTCUT_KEY_MAP.get(rawKey.toLowerCase());
+  if (!key) return null;
+  const mods = new Set();
+  for (const part of parts) {
+    const norm = MODIFIER_ALIASES[part.toLowerCase()];
+    if (!norm) return null;
+    mods.add(norm);
+  }
+  const hasPrimaryMod = mods.has('Control') || mods.has('Alt') || mods.has('Command');
+  if (!hasPrimaryMod && !(mods.size === 0 && STANDALONE_FN_KEYS.has(key))) return null;
+  const ordered = MODIFIER_ORDER.filter((m) => mods.has(m));
+  return [...ordered, key].join('+');
+}
+
+/**
+ * Returns true if `accel` is a valid customizable global shortcut accelerator.
+ *
+ * @param {unknown} accel - Candidate accelerator string.
+ * @returns {boolean}
+ */
+export const validShortcut = (accel) => normalizeShortcut(accel) !== null;
+
+const MAC_RESERVED = {
+  'Command+Space': 'Spotlight', 'Alt+Command+Space': 'Finder search', 'Control+Space': 'switching keyboards', 'Control+Alt+Space': 'switching keyboards',
+  'Control+Command+Space': 'the emoji picker', 'Control+Command+KeyQ': 'locking the screen', 'Shift+Command+KeyQ': 'logging out', 'Alt+Command+KeyD': 'the Dock',
+  'Shift+Command+Digit3': 'screenshots', 'Shift+Command+Digit4': 'screenshots', 'Shift+Command+Digit5': 'screenshots',
+  'Command+KeyQ': 'quitting apps', 'Command+KeyW': 'closing windows', 'Command+KeyH': 'hiding apps', 'Command+KeyM': 'minimising windows',
+};
+
+/**
+ * What's wrong with picking this shortcut on this system: { level: 'block' | 'warn', why }, or null when nothing is.
+ * block: the system keeps it (or every app needs it), so it's refused. warn: it works, but typing can set it off.
+ * Only new picks are refused; a shortcut someone already has stays as it is.
+ *
+ * @param {string} platform - Node `process.platform`.
+ * @param {string} accel - Canonical accelerator (normalizeShortcut).
+ */
+export function shortcutClash(platform, accel) {
+  const parts = accel.split('+'), key = parts.pop(), has = (m) => parts.includes(m), fn = /^F\d+$/.test(key);
+  const block = (what) => ({ level: 'block', why: `The system keeps those keys for ${what}. Pick another shortcut.` });
+  if (parts.length === 1 && parts[0] === (platform === 'darwin' ? 'Command' : 'Control') && /^Key[ACVXZ]$/.test(key)) return { level: 'block', why: 'Every app uses those keys for copy, paste, undo or select all. Pick another shortcut.' };
+  if (platform === 'darwin') {
+    if (MAC_RESERVED[accel]) return block(MAC_RESERVED[accel]);
+    if (has('Alt') && !has('Control') && !has('Command') && !fn) return { level: 'warn', why: 'Option with that key types a character on a Mac, so you can no longer type it while I run.' };
+    return null;
+  }
+  if (accel === 'Alt+Space') return block("a window's menu");
+  if (accel === 'Alt+F4') return block('closing windows');
+  if (platform === 'win32') {
+    if (has('Command')) return block('Windows itself (all Win shortcuts)');
+    if (key === 'F12') return block('debuggers (F12)');
+    // Windows reports AltGr as Ctrl+Alt.
+    if (has('Control') && has('Alt') && !fn) return { level: 'warn', why: 'On many European keyboards AltGr is Ctrl+Alt, so typing a character like @ or \u015b can set this off.' };
+    return null;
+  }
+  if (has('Control') && has('Alt') && fn) return block('switching consoles');
+  return null;
+}
+
+/**
+ * The shortcuts a fresh install starts with. On Windows, Ctrl+Alt is AltGr on many keyboards (Ctrl+Alt+S types "\u015b"
+ * in Polish), so it uses Ctrl+Shift. No type-to-ask pair: writeChord picks the first one talk isn't using.
+ *
+ * @param {string} platform - Node `process.platform`.
+ */
+export const defaultKeys = (platform) => (platform === 'win32'
+  ? { talk: ['control', 'option'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA', list: 'Control+Shift+KeyL' }
+  : { talk: ['control', 'option'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA', list: 'Control+Alt+KeyL', ...(platform === 'darwin' ? { highlight: ['control', 'command'] } : {}) });
+
 /** The pairs offered for the talk keys (held to talk), the default first: the setup guide's lists. On a PC no Win key
  *  (letting go of it opens Start) and no Alt+Shift (it switches keyboard layout). */
 export const talkChords = (platform) => (platform === 'darwin'
@@ -50,13 +169,38 @@ export const writeChords = (platform) => (platform === 'darwin'
 /** Two modifier pairs are the same keys, whichever order they're written in. */
 export const samePair = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === 2 && b.length === 2 && a.every((m) => b.includes(m)) && b.every((m) => a.includes(m));
 
-/** The type-to-ask pair in use: the saved one when it's on offer and isn't the talk pair, else the first on offer that
- *  isn't. So a config from before this shortcut, or a talk pair already set to its default, still gets one.
- *  Saved as 'off': the tap is off, so null (it can clash with another app's shortcut, like Wispr Flow's). */
+const PAIR_KEYS = ['control', 'option', 'shift', 'command'];
+
+/**
+ * The talk binding in use: two modifier keys to hold, a shortcut with a key, or null when off. Any saved pair of two
+ * different modifiers stays, also one that isn't offered any more.
+ */
+export function talkChord(platform, saved) {
+  if (saved === 'off') return null;
+  if (Array.isArray(saved) && saved.length === 2 && saved[0] !== saved[1] && saved.every((m) => PAIR_KEYS.includes(m))) return saved;
+  return normalizeShortcut(saved) ?? talkChords(platform)[0];
+}
+
+/**
+ * The type-to-ask binding in use: the saved shortcut or pair (when it's on offer and isn't the talk pair), else the
+ * first pair on offer that isn't. So a config from before this shortcut, or a talk pair already set to its default,
+ * still gets one. Saved as 'off': null (it can clash with another app's shortcut, like Wispr Flow's).
+ */
 export function writeChord(platform, talk, saved) {
   if (saved === 'off') return null;
+  const accel = normalizeShortcut(saved);
+  if (accel) return accel;
   const offered = writeChords(platform);
   return offered.find((c) => samePair(c, saved) && !samePair(c, talk)) ?? offered.find((c) => !samePair(c, talk)) ?? offered[0];
+}
+
+// What the shortcut fields took before the list of keys above (an arrow, F13): kept for whoever saved one.
+const SAVED_BEFORE = /^(?=.*(Control|Alt|Command)\+)((Control|Alt|Shift|Command)\+)+[A-Za-z0-9]+$/;
+
+/** A shortcut slot (summon, snap, list): what was saved, null when it's 'off', else the default. */
+export function hotkeySlot(saved, fallback) {
+  if (saved === 'off') return null;
+  return normalizeShortcut(saved) ?? (typeof saved === 'string' && SAVED_BEFORE.test(saved) ? saved : fallback);
 }
 
 /** The highlight keys (held to circle part of the screen, macOS only for now): the saved pair, else Control+Command,
