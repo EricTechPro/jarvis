@@ -12,9 +12,10 @@ export const FAKE_TOOLS = [
  *  signIn: { clientId, clientSecret }: that same server with a working sign-in for one registered app: its /authorize is
  *  skipped (any code will do), /token checks the app and hands out signIn.token, and a call or a wrong token gets a 401.
  *  signIn.down: /token answers 503 for now; signIn.revoked: it takes no refresh token any more.
- *  guard: (tool name, token) → may this call run? (default: none may). oauth: () → [status, body] of its token address.
+ *  guard: (tool name, token) → may this call run? (default: none may); all: connecting needs it too. oauth: (form) →
+ *  [status, body] of its token address.
  *  Starts the server; resolves { url, calls, close }. calls: every JSON-RPC method seen, with its params. */
-export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', signIn = null, guard = () => false, oauth = () => [400, { error: 'invalid_grant' }] } = {}) {
+export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', signIn = null, guard = () => false, all = false, oauth = () => [400, { error: 'invalid_grant' }] } = {}) {
   if (signIn) lazyAuth ??= 'no-register';
   const calls = [];
   const server = http.createServer((req, res) => {
@@ -34,7 +35,7 @@ export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null
       });
       return;
     }
-    if (lazyAuth && req.url === '/token') { req.resume(); return reply(...oauth()); }
+    if (lazyAuth && req.url === '/token') { let form = ''; req.on('data', (c) => { form += c; }); req.on('end', () => reply(...oauth(new URLSearchParams(form)))); return; }
     if (req.method !== 'POST') { res.writeHead(req.method === 'DELETE' ? 200 : 405).end(); return; }
     if (token && req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}'); return; }
     let body = '';
@@ -42,7 +43,7 @@ export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null
     req.on('end', () => {
       const msgs = [].concat(JSON.parse(body));
       const bearer = req.headers.authorization, good = signIn && bearer === `Bearer ${signIn.token}`;
-      if (lazyAuth && !good && ((signIn && bearer) || msgs.some((m) => m.method === 'tools/call' && !guard(m.params.name, (bearer ?? '').slice(7))))) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
+      if (lazyAuth && !good && ((signIn && bearer) || msgs.some((m) => (all || m.method === 'tools/call') && !guard(m.params?.name, (bearer ?? '').slice(7))))) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
       const out = [];
       for (const m of msgs) {
         calls.push({ method: m.method, params: m.params ?? null });

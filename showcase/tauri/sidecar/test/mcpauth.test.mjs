@@ -84,10 +84,8 @@ const storeOf = (kept) => ({
   };
 
   const kept = new Map(), secrets = storeOf(kept), logged = [], log = (k, d) => logged.push(`${k} ${JSON.stringify(d)}`);
-  const { MCPClientManager, McpOAuthStore } = await import('@kenkaiiii/ggcoder/mcp');
-  // gg's client, answering on a free port instead of its fixed one (which a running Jarvis may be using).
-  const loadManager = async (signins) => { keepSignins(McpOAuthStore, signins); const m = new MCPClientManager(), login = m.login.bind(m); m.login = (c, ...rest) => login({ ...c, oauth: { ...c.oauth, callbackPort: freePort } }, ...rest); return m; };
-  const make = () => createMcp({ secrets, log, loadManager, paths: {} });
+  // Answering on a free port instead of the fixed one, which a running Jarvis may be using.
+  const make = () => createMcp({ secrets, log, callbackPort: freePort, paths: {} });
   // The "browser": they sign in, and it comes back with a code.
   const pages = [];
   let say = 'code=c1';

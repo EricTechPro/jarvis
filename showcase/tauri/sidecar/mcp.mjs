@@ -13,6 +13,7 @@ import { redactKeys } from './diagnostics.mjs';
 import { createSignins, keepSignins, trialName } from './mcpauth.mjs';
 import { BLOCK, MCP_NAME, checkMcpServer, connectionAllows, describeMcpCall, fillUrl, isSecretSetting, splitSecrets } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
+import { createSignIns, leaveOutRefused } from './mcpsignin.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
 // The mark saved before the rename: still read as one, so kept keys keep working.
@@ -73,11 +74,12 @@ function callTrouble(e, error) {
   return authTrouble(error) === 'register' ? 'register' : CALL_REFUSED.test(error) ? 'login' : null;
 }
 
-// manager: gg's MCPClientManager (a fake in tests). signins: mcpauth.mjs. onChange: a call was refused for want of a sign-in, or worked again. secrets: { get, set, delete } from secrets.mjs.
-export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signins = createSignins({ secrets, log }), hasToken: hasTokenOpt = null } = {}) {
+// manager: gg's MCPClientManager (a fake in tests). signins: mcpauth.mjs. callbackPort: where a sign-in waits for the browser. onChange: a call was refused for want of a sign-in, or worked again. secrets: { get, set, delete } from secrets.mjs.
+export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signins = createSignins({ secrets, log }), hasToken: hasTokenOpt = null, callbackPort = 41999, noPageMs } = {}) {
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey, refused }
   const reused = new Set(); // connections whose last Sign in only reused the saved one: refused again, they get a fresh one
   const logins = new Map(); // name → in-flight sign-in, so a second click can't clear the first one's PKCE state
+  const waits = createSignIns({ port: callbackPort, noPageMs });
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager(signins));
   const readAll = () => { const j = readJson(file, { backup: true }); return plainObject(j?.mcpServers) ? j : { mcpServers: {} }; };
@@ -351,6 +353,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   async function remove(name) {
     const e = read().mcpServers[name];
     if (!e) return false;
+    waits.stop(name, 'It was removed meanwhile.');
     if (mgr) await mgr.disconnect(name).catch(() => {});
     live.delete(name);
     tokenCache.delete(name);
@@ -372,6 +375,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
       return all[name];
     });
     if (!e) return null;
+    if (!on && !switched.has(name)) waits.stop(name, 'It was switched off.'); // a new setup goes on, and ends up off
     if (!on) { if (mgr) await mgr.disconnect(name).catch(() => {}); live.delete(name); return null; }
     await ready();
     return connect(name, e);
@@ -391,11 +395,14 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
   /** OAuth sign-in for a remote server: the browser opens at onUrl; then it's connected again.
    *  force: a fresh sign-in, so an old/stale token can't make gg skip the browser and silently reuse it. The saved
-   *  sign-in is only replaced once the new one is done. */
-  function login(name, onUrl, opts = {}) {
-    if (logins.has(name)) return logins.get(name);
-    const p = doLogin(name, onUrl, opts).finally(() => logins.delete(name));
+   *  sign-in is only replaced once the new one is done. Asked again while it waits, the same page opens once more.
+   *  signal: stops it. */
+  function login(name, onUrl, { force = false, signal = null } = {}) {
+    if (logins.has(name)) { waits.again(name, onUrl); return logins.get(name); }
+    const stop = () => waits.stop(name, 'It was stopped.');
+    const p = doLogin(name, onUrl, { force }).finally(() => { logins.delete(name); signal?.removeEventListener('abort', stop); });
     logins.set(name, p);
+    signal?.addEventListener('abort', stop, { once: true });
     return p;
   }
   async function doLogin(name, onUrl, { force = false } = {}) {
@@ -435,9 +442,9 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
       // Google and similar servers happily list tools with no token, so gg's login can finish without ever
       // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
       // SDK through its normal authorization redirect. Once tokens are saved, the SDK overrides this header.
-      const loginCfg = { ...cfg, name: as, ...(force ? { headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : {}) };
-      let asked = false;
-      const r = await (await getManager()).login(loginCfg, (u) => { asked = true; return onUrl(u); });
+      const loginCfg = { ...cfg, name: as, oauth: { ...cfg.oauth, callbackPort }, ...(force ? { headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : {}) };
+      const m = await getManager(), r = await waits.run(name, (open) => m.login(loginCfg, open), onUrl), { asked } = r;
+      if (r.noPage && !force) return await signIn(name, cfg, clientSecret, onUrl, { force: true, saved }); // the saved one kept the page from opening
       if (!r.ok) throw new Error(scrub(plain(r.error), [...Object.values(cfg.headers ?? {}), clientSecret]) || 'Sign-in didn\'t finish.');
       const { clientInformation, tokens } = await signins.get(as);
       return { asked, record: { clientInformation, tokens } };
@@ -554,7 +561,8 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 
 // gg's client, loaded only when a connection is first needed.
 async function defaultManager(signins) {
-  const { MCPClientManager, McpOAuthStore } = await import('@kenkaiiii/ggcoder/mcp');
+  const { MCPClientManager, McpOAuthStore, McpOAuthProvider } = await import('@kenkaiiii/ggcoder/mcp');
+  leaveOutRefused(McpOAuthProvider);
   keepSignins(McpOAuthStore, signins);
   return new MCPClientManager();
 }
@@ -668,7 +676,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         values[k.field] = String(v).trim();
       }
     }
-    const r = await catalog.connect(e.id, values, { method });
+    const r = await catalog.connect(e.id, values, { method, signal: ctx?.signal });
     return `Connected ${r.entry.id}: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}. Use connection_tools to see them. It shows on the Abilities page's Connections tab.`;
   };
   const SOURCES = { gg: 'GG Coder', 'claude-desktop': 'Claude Desktop' };
@@ -744,7 +752,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         }
         let r = await mcp.add({ name, command, args, url, oauth, oauthSecret, secretEnv, secretHeaders, secretArgs });
         if (r?.requiresAuth) {
-          r = await mcp.login(name, (u) => openUrl(u), { force: true }).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can use “Authorize” on the Abilities page's Connections tab.`); });
+          r = await mcp.login(name, (u) => openUrl(u), { force: true, signal: ctx?.signal }).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can use “Authorize” on the Abilities page's Connections tab.`); });
         }
         if (!r?.ok) throw new Error(`${name} is saved but not working yet: ${r?.error ?? 'unknown'}.`);
         return `Connected ${name}: ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'}. Use connection_tools to see them. It shows on the Abilities page's Connections tab.`;

@@ -311,7 +311,7 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
     const browser = e.auth === 'oauth' && opts.method !== 'token';
     if (browser && (r?.requiresAuth || !mcp.hasToken || !(await mcp.hasToken(e.id)))) {
       log('connector_login', { id: e.id, force: true });
-      r = await mcp.login(e.id, (u) => openUrl(u), { force: true }).catch((err) => {
+      r = await mcp.login(e.id, (u) => openUrl(u), { force: true, signal: opts.signal }).catch((err) => {
         throw new Error(`${e.name} is saved, but the browser sign-in didn't finish (${err.message}). Use “Authorize” on its row in Connections.`);
       });
     }
