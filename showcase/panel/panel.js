@@ -791,7 +791,7 @@
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
           act(`replies:${x}`);
         }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs a ${T} key`}.` }),
-        state.voiceProblem && !local ? el('p', { className: 'why wrap late', role: 'status', textContent: state.voiceProblem }) : null,
+        state.voiceProblem && !(local && state.studio && !state.studio.ok && !state.studio.checking) ? el('p', { className: 'why wrap late', role: 'status', textContent: state.voiceProblem }) : null,
         el('p', { className: 'sub', textContent: 'Voice provider' }),
         picks('Voice provider', Object.entries(TTS_NAMES), tts, (x) => {
           if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
