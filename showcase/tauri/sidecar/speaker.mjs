@@ -103,8 +103,9 @@ export function voiceProblems({ now = () => Date.now(), quietMs = 10 * 60_000 } 
   };
 }
 
+// isLive(): a Gemini Live call is open. Its voice plays through the same overlay player, so nothing here stops that then.
 // beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
-export function createSpeaker({ emit, onProblem = () => {}, onSpoke = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
+export function createSpeaker({ emit, isLive = () => false, onProblem = () => {}, onSpoke = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
@@ -178,7 +179,8 @@ export function createSpeaker({ emit, onProblem = () => {}, onSpoke = () => {}, 
 
   function stopAll() {
     if (current) { current.abort(); current = null; }
-    emit({ kind: 'speech', stop: true });
+    // Never emit a global speech stop while a Live call owns voice-out.js playback.
+    if (!isLive()) emit({ kind: 'speech', stop: true });
   }
 
   // VoiceStudio: on while picked (it needs no key); local is its last check ({ ok, reason, message, engine, voices, … }).

@@ -46,7 +46,7 @@ try {
   // A pick that gets here anyway is refused out loud, not taken and ignored.
   from = out.length;
   send({ type: 'menu', id: 'voicemode_live' });
-  await next((m) => /Live only runs on a Mac/.test(m.msg?.text ?? ''), 'the refusal', from);
+  await next((m) => /Live only runs on Mac and Windows/.test(m.msg?.text ?? ''), 'the refusal', from);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).voiceMode, 'live', 'the saved pick is kept for when it can run');
 
   from = out.length;
@@ -55,6 +55,19 @@ try {
   assert.deepEqual([ob.voiceMode, ob.liveOk], ['classic', false]);
 
   const panel = fs.readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
-  assert.match(panel, /state\.liveSaved \? "You picked Live, but it only runs on a Mac for now, so I'm using Classic\."/, 'the Speaking page says so');
+  assert.match(panel, /state\.liveSaved \? "You picked Live, but it only runs on Mac and Windows for now, so I'm using Classic\."/, 'the Speaking page says so');
 } finally { child.stdin.end(); child.kill(); }
+
+{ // While a call is open its voice has the overlay's player: nothing Classic starts, warms up or stops there.
+  const side = fs.readFileSync(SIDEKICK, 'utf8');
+  assert.match(side, /isLive: \(\) => liveCallOpen\(\),/);
+  assert.match(side, /liveCallOpen = \(\) => liveCall\.open;/);
+  assert.match(side, /const voice = liveCall\.open \? null : \(VOICE_ON\(\) \? speech\.start\(\) : \(speech\.stop\(\), null\)\);/, 'a typed request');
+  for (const f of ['playTour', 'playShowcase']) assert.match(side.slice(side.indexOf(`async function ${f}()`)), /^[^]{0,700}?VOICE_ON\(\) && !liveCall\.open \? speech\.start\(\) : null;/, f);
+  assert.match(side, /const v = config\.replies === 'voice' && !liveCall\.open \? speech\.start\(\) : null;/, "the app's own lines");
+  assert.match(side, /if \(mode === 'text'\) \{ if \(!liveCall\.open\) speech\.stop\(\);/);
+  assert.equal((side.match(/if \(VOICE_ON\(\) && !liveCall\.open\) speech\.prewarm\(\)/g) ?? []).length, 2);
+  // A blocked microphone opens this system's own settings page, not always the Mac's.
+  assert.match(side, /m\.reason === 'permission' && micSettingsUrl\(process\.platform\)/);
+}
 console.log('live support tests: passed');
