@@ -583,11 +583,15 @@ console.log('safety loophole tests: passed');
     assert.equal(skips({ name: 'create_issue', args }), false, `${JSON.stringify(args)} asks`);
   }
   for (const args of [{}, { owner: 'acme', repo: 'web', title: 'Broken link', body: 'Go to the page', labels: ['bug'] }, { archived: false, to: [], cc: '', assignee: null }, { tags: '["a"]' }]) assert.equal(skips({ name: 'create_issue', args }), true, `${JSON.stringify(args)} is routine`);
-  // A setting whose value is a risky verb asks: one tool can do many things. What someone wrote isn't a setting.
+  // One tool can do many things: a setting that says which asks, unless it's a verb known to be harmless. What someone
+  // wrote, named or picked isn't such a setting.
   for (const args of [{ operation: 'delete_all' }, { action: 'delete' }, { method: 'DELETE' }, { mode: 'removeAll' }, { op: 'purge-cache' }, { action: 'delete all' }, { options: { action: 'send' } }, { operations: ['create', 'delete'] },
-    { steps: [{ do: 'archive' }] }, { params: '{"operation":"trash"}' }, { type: 'publish' }, { command: 'update' }]) assert.equal(skips({ name: 'update_page', args }), false, `${JSON.stringify(args)} asks`);
+    { steps: [{ do: 'archive' }] }, { params: '{"operation":"trash"}' }, { command: 'update' }, { operation: 'undeleted' }, { operation: 'frobnicate' }, { operation: 'd-e-l-e-t-e' }, { action: 'de\u200blete' }, { action: '\uff44elete' }, { action: 'update\u200b_and_send' }, { actionName: 'delete' }, { operation_name: 'moveToTrash' },
+    { bulkAction: 'Delete!' }, { action: { type: 'delete' } }, { mode: 1 }, { status: 'deleted' }, { state: 'Archived' }, { status: 'tr\u00adashed' }, { status: { name: 'Archived' } }, { issue_status: 'archived' }]) assert.equal(skips({ name: 'update_page', args }), false, `${JSON.stringify(args)} asks`);
   for (const args of [{ title: 'Delete' }, { text: 'send' }, { body: 'Remember to delete the old logs and send Sam the invoice' }, { content: 'Post' }, { name: 'Share', labels: ['delete', 'post'] }, { note: 'cancel' }, { query: 'refund' },
-    { rich_text: [{ text: { content: 'Remove' } }] }, { operation: 'update' }, { mode: 'append' }, { status: 'in_progress' }, { priority: 'high', type: 'bug' }, { summary: 'Pay' }, { milestone: 'Post launch' }, { operation: 'undeleted' }]) assert.equal(skips({ name: 'update_page', args }), true, `${JSON.stringify(args)} is ordinary`);
+    { rich_text: [{ text: { content: 'Remove' } }] }, { operation: 'update' }, { mode: 'append' }, { status: 'in_progress' }, { priority: 'high', type: 'bug' }, { summary: 'Pay' }, { milestone: 'Post launch' },
+    { task: 'buy' }, { category: 'post' }, { folder: 'archive' }, { file: 'delete.md' }, { section: 'Trash' }, { type: 'Post mortem' }, { type: 'publish' }, { status: 'done' }, { state: 'closed' }, { status: { name: 'In progress' } },
+    { operation: 'Create' }, { operation: 'update_page' }, { action: 'up\u200bdate' }, { operationName: 'createIssue' }, { operations: ['create', 'update'] }, { operation: '' }]) assert.equal(skips({ name: 'update_page', args }), true, `${JSON.stringify(args)} is ordinary`);
   assert.equal(connectionAllows({ name: 'create_issue' }, { level: BLOCK, reason: '', always: false }, true), false, 'blocked stays blocked');
   assert.equal(connectionAllows({ name: 'create_issue' }, undefined, true), false);
   assert.equal(connectionAllows({ name: 'create_issue' }, checkMcpCall({ name: 'create_issue' })), false, 'not given: off');
