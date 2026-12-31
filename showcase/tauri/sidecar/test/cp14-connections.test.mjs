@@ -87,6 +87,52 @@ const T = toolsOf(mcp);
   await locked.close();
 }
 
+// ---------- #96: a server that connects and lists its tools, then refuses every call until there's a sign-in ----------
+{
+  const row = (m, name) => m.status().find((s) => s.name === name);
+  let changed = 0;
+  const m = createMcp({ secrets, paths, onChange: () => changed++ }), M = toolsOf(m);
+  const call = (server) => M.use_connection.execute({ server, tool: 'search_notes', args: '{"q":"x"}' });
+
+  // gg's client only signs in to servers that aren't on this computer, so these two get made-up https addresses that
+  // fetch sends to the fake ones here.
+  const realFetch = globalThis.fetch, hosts = {};
+  globalThis.fetch = (u, init) => { const at = new URL(String(u?.url ?? u)); return realFetch(hosts[at.origin] ? new URL(at.pathname + at.search, hosts[at.origin]) : u, init); };
+  const remote = async (origin, lazyAuth) => { const s = await startFakeMcp({ lazyAuth, origin }); hosts[origin] = s.url; return { ...s, url: `${origin}/mcp` }; };
+
+  // Gmail's case: its sign-in service doesn't let apps register, so there's no sign-in to offer.
+  const google = await remote('https://gmail.example.com', 'no-register');
+  answers = ['yes'];
+  assert.match(await M.add_connection.execute({ name: 'gmail', url: google.url }), /^Connected gmail/, 'nothing wrong to see until a call');
+  await assert.rejects(call('gmail'), (e) => /only lets registered apps sign in/.test(e.message) && /takes a key/.test(e.message) && !/dynamic client/.test(e.message));
+  assert.equal(row(m, 'gmail').state, 'error', 'not shown as connected any more');
+  assert.match(row(m, 'gmail').error, /only lets registered apps sign in/);
+  assert.equal(changed, 1, 'the panel is told');
+  assert.match(m.liveText(), /- gmail: not working: [^\n]*takes a key\./, 'the model is told, in full');
+  await assert.rejects(M.connection_tools.execute({ server: 'gmail' }), /gmail isn't connected: [^]*registered apps/);
+
+  // One that can be signed in to says so, with the Sign in button's state.
+  const lazy = await remote('https://lazy.example.com', 'register');
+  await m.add({ name: 'lazy', url: lazy.url });
+  await assert.rejects(call('lazy'), /needs you to sign in[^]*Connections tab/);
+  assert.equal(row(m, 'lazy').state, 'needs-login');
+  // Signing in that never opened a page (the server lets anyone connect) isn't a sign-in.
+  await assert.rejects(m.login('lazy', () => {}), /didn't ask for a sign-in/);
+  assert.equal(row(m, 'lazy').state, 'needs-login');
+
+  // Still so after a restart, and until it's switched off and on again to retry.
+  await flushWrites();
+  const next = createMcp({ secrets, paths });
+  await next.ready();
+  assert.deepEqual(['gmail', 'lazy', 'notes'].map((n) => row(next, n).state), ['error', 'needs-login', 'connected']);
+  await next.setEnabled('gmail', false); await next.setEnabled('gmail', true);
+  assert.equal(row(next, 'gmail').state, 'connected', 'switched on again: tried afresh');
+  for (const n of ['gmail', 'lazy']) await next.remove(n);
+  await m.dispose(); await next.dispose(); await google.close(); await lazy.close();
+  globalThis.fetch = realFetch;
+  console.log('CP-14 mcp refused sign-in ok');
+}
+
 // ---------- CP-14 MCP failure paths: nothing saved, nothing started ----------
 {
   // A command server with actions off: refused before any ask or start.
