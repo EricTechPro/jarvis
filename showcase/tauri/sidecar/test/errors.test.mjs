@@ -163,3 +163,5 @@ assert.match(detailsText(undefined), /^Jarvis error \? \(\?\)/, 'nothing to repo
 }
 
 console.log('errors tests: passed');
+
+assert.equal(explain('reply', new Error('Google rejected the Gemini API key: it is not valid.'), { who: 'Google' }).code, 'E22');
