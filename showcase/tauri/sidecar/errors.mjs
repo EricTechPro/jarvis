@@ -40,7 +40,8 @@ const AREAS = {
     unknown: () => 'Something went wrong (E20). Ask me again.',
     known: [
       ['E21', /Claude Code is updating/i, () => 'Claude Code is updating. Ask me again in a minute.'],
-      ['E22', /not logged in|NotLoggedIn|\b401\b|unauthori[sz]ed|invalid_grant|token refresh failed|authentication_error|(?:invalid|incorrect).{0,6}api.?key|rejected the .{0,20}api.?key|API_KEY_INVALID|api key not valid/i, (c) => `My ${c.who} login stopped working. Sign in again.`, false, 'model'],
+      ['E2B', /rejected the .{0,20}api.?key|API_KEY_INVALID|api key not valid/i, (c) => `The key for ${c.who} doesn't work. Paste it again.`, false, 'model'],
+      ['E22', /not logged in|NotLoggedIn|\b401\b|unauthori[sz]ed|invalid_grant|token refresh failed|authentication_error|(?:invalid|incorrect).{0,6}api.?key/i, (c) => `My ${c.who} login stopped working. Sign in again.`, false, 'model'],
       ['E23', (e, s) => outOfCredit(s), () => 'This account is out of credit. Top up or switch model.', false, 'model'],
       ['E24', /usage.?limit|quota|rate.?limit|\b429\b|too many requests/i, () => "I've hit this model's usage limit. Pick another model.", false, 'model'],
       ['E25', /context.{0,20}(?:length|window)|prompt is too long|too many tokens|maximum context|exceeds the available context/i, () => 'This chat got too long. Start a new one.'],

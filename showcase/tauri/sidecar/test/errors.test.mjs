@@ -164,4 +164,5 @@ assert.match(detailsText(undefined), /^Jarvis error \? \(\?\)/, 'nothing to repo
 
 console.log('errors tests: passed');
 
-assert.equal(explain('reply', new Error('Google rejected the Gemini API key: it is not valid.'), { who: 'Google' }).code, 'E22');
+const rejected = explain('reply', new Error('Google rejected the Gemini API key: it is not valid.'), { who: 'Google' });
+assert.deepEqual([rejected.code, rejected.text, rejected.where], ['E2B', "The key for Google doesn't work. Paste it again.", 'model']);
