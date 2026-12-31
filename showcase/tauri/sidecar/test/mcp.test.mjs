@@ -396,15 +396,29 @@ console.log('mcp ok');
   fake.connectAllDetailed = async (cfgs) => cfgs.map((c) => ({ name: c.name, ok: true, toolCount: 1, tools: [{ ...tool(c.name, 'ping', { readOnlyHint: true }), execute: async () => { throw new Error(failWith); } }] }));
   await m.add({ name: 'mail', url: 'https://mail.example.com/mcp' });
   const mail = () => m.status().find((s) => s.name === 'mail').state;
-  for (failWith of ['GitHub said 401 Unauthorized', 'MCP tool error: fetch failed', 'MCP tool error: Request timed out']) {
+  for (failWith of ['GitHub said 401 Unauthorized', 'MCP tool error: fetch failed', 'MCP tool error: Request timed out', 'MCP tool error: Row 401 not found', 'MCP tool error: GitHub API: 401 Unauthorized']) {
     await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), (e) => e.message === failWith);
     assert.equal(mail(), 'connected', failWith);
   }
   failWith = 'MCP tool error: Unauthorized';
-  await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), /needs you to sign in/);
+  await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), /for want of a sign-in/);
   assert.equal(mail(), 'needs-login');
+  // Its tools stay in the model's own list: only a call was refused.
+  { const list = [], direct = (await import('../mcp.mjs')).createDirectMcpTools({ mcp: m, checkCall: checkMcpCall, confirm: async () => true }); await direct.refresh(list); assert.ok(list.some((t) => t.name === 'mcp_mail_ping'), 'still offered'); }
   await m.login('mail', () => {}); // the fake opens the browser, then it's signed in
   assert.equal(mail(), 'connected');
+  // No sign-in to offer: a server on this computer, or one with a saved key. The error is passed on as it is.
+  await m.add({ name: 'local', command: 'notes-mcp' });
+  await m.add({ name: 'keyed', url: 'https://keyed.example.com/mcp', secretHeaders: { Authorization: 'Bearer x' } });
+  await m.add({ name: 'cookie', url: 'https://cookie.example.com/mcp', secretHeaders: { Cookie: 'x' } });
+  await m.add({ name: 'author', url: 'https://author.example.com/mcp', headers: { 'X-Author': 'x' } });
+  await assert.rejects(T.use_connection.execute({ server: 'author', tool: 'ping' }), /for want of a sign-in/, 'X-Author is no key');
+  await m.remove('author');
+  for (const n of ['local', 'keyed', 'cookie']) {
+    await assert.rejects(T.use_connection.execute({ server: n, tool: 'ping' }), (e) => e.message === failWith);
+    assert.equal(m.status().find((s) => s.name === n).state, 'connected', n);
+    await m.remove(n);
+  }
   fake.connectAllDetailed = real;
 
   // Removing asks (skippable), then deletes.

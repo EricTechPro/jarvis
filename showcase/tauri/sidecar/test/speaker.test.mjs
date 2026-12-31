@@ -424,8 +424,9 @@ console.log('bundled beats: passed');
 { // Wiring: the panel gets the status and shows it on the Speaking page.
   const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), panel = readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
   assert.match(side, /onSpoke: \(\) => \{ if \(voiceTrouble\.worked\(\)\) panel\(\); \}/);
+  assert.match(side, /if \(tts\(\)\.id === 'gemini'\) \{ voiceTrouble\.reset\(\); await useTts\('gemini'\); \}/, "a Gemini key changed on the Model page clears the old key's trouble");
   assert.match(side, /voiceProblem: VOICE_ON\(\) \? voiceTrouble\.current : null/);
-  assert.match(panel, /state\.voiceProblem && !local \? el\('p', \{ className: 'why wrap late', role: 'status', textContent: state\.voiceProblem \}\)/);
+  assert.match(panel, /state\.voiceProblem && !\(local && state\.studio && !state\.studio\.ok && !state\.studio\.checking\) \? el\('p', \{ className: 'why wrap late', role: 'status', textContent: state\.voiceProblem \}\)/);
 }
 
 { // Prewarm: Fish's socket opens while the user talks; the reply takes it (no second socket), and an unused one closes after prewarmMs.

@@ -120,6 +120,29 @@ const storeOf = (kept) => ({
   await again.reconnect('gmail');
   await works();
 
+  // The token runs out while Google can't refresh it: Sign in goes on with the saved sign-in, without a page.
+  const refused = async () => { await assert.rejects((await mcp.tool('gmail', 'search_notes')).execute({ q: 'x' }), /for want of a sign-in/); assert.equal(mcp.status()[0].state, 'needs-login'); };
+  const n = pages.length;
+  signIn.token = 'at-very-secret-3'; signIn.down = true;
+  await refused();
+  signIn.down = false;
+  await mcp.login('gmail', browser);
+  assert.equal(pages.length, n, 'no page: the saved sign-in still works');
+  await works();
+  // Refused again right after such a Sign in: the next one is a fresh one.
+  signIn.token = 'at-very-secret-4'; signIn.down = true;
+  await refused(); signIn.down = false; await mcp.login('gmail', browser);
+  assert.equal(pages.length, n);
+  signIn.token = 'at-very-secret-5'; signIn.down = true;
+  await refused(); signIn.down = false; await mcp.login('gmail', browser);
+  assert.equal(pages.length, n + 1, 'a page this time');
+  await works();
+  // Taken back for good: a fresh sign-in straight away.
+  signIn.token = 'at-very-secret-6'; signIn.revoked = true;
+  await refused(); await mcp.login('gmail', browser);
+  assert.equal(pages.length, n + 2);
+  await works();
+
   // After a restart it's still signed in.
   await flushWrites();
   const next = make();

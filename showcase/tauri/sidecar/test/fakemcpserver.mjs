@@ -11,8 +11,10 @@ export const FAKE_TOOLS = [
  *  its sign-in service doesn't let apps register themselves; 'register': it does. origin: the address it says it has.
  *  signIn: { clientId, clientSecret }: that same server with a working sign-in for one registered app: its /authorize is
  *  skipped (any code will do), /token checks the app and hands out signIn.token, and a call or a wrong token gets a 401.
+ *  signIn.down: /token answers 503 for now; signIn.revoked: it takes no refresh token any more.
+ *  guard: (tool name, token) → may this call run? (default: none may). oauth: () → [status, body] of its token address.
  *  Starts the server; resolves { url, calls, close }. calls: every JSON-RPC method seen, with its params. */
-export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', signIn = null } = {}) {
+export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', signIn = null, guard = () => false, oauth = () => [400, { error: 'invalid_grant' }] } = {}) {
   if (signIn) lazyAuth ??= 'no-register';
   const calls = [];
   const server = http.createServer((req, res) => {
@@ -26,10 +28,13 @@ export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null
       req.on('end', () => {
         const f = new URLSearchParams(form);
         if (f.get('client_id') !== signIn.clientId || f.get('client_secret') !== signIn.clientSecret) return reply(401, { error: 'invalid_client' });
+        if (signIn.down) return reply(503, {});
+        if (signIn.revoked && f.get('grant_type') === 'refresh_token') return reply(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
         reply(200, { access_token: signIn.token, refresh_token: signIn.refresh, token_type: 'Bearer', expires_in: 3600 });
       });
       return;
     }
+    if (lazyAuth && req.url === '/token') { req.resume(); return reply(...oauth()); }
     if (req.method !== 'POST') { res.writeHead(req.method === 'DELETE' ? 200 : 405).end(); return; }
     if (token && req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}'); return; }
     let body = '';
@@ -37,7 +42,7 @@ export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null
     req.on('end', () => {
       const msgs = [].concat(JSON.parse(body));
       const bearer = req.headers.authorization, good = signIn && bearer === `Bearer ${signIn.token}`;
-      if (lazyAuth && !good && ((signIn && bearer) || msgs.some((m) => m.method === 'tools/call'))) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
+      if (lazyAuth && !good && ((signIn && bearer) || msgs.some((m) => m.method === 'tools/call' && !guard(m.params.name, (bearer ?? '').slice(7))))) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
       const out = [];
       for (const m of msgs) {
         calls.push({ method: m.method, params: m.params ?? null });
