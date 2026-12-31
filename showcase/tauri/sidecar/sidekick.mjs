@@ -34,7 +34,7 @@ import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
-import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveVoiceOf, setLiveVoice, setVoiceMode, voiceModeOf as savedVoiceMode } from './voicemode.mjs';
+import { DEFAULT_LIVE_MODEL, DEFAULT_VOICE_MODE, liveModelChoices, liveModelOf, liveVoiceOf, setLiveModel, setLiveVoice, setVoiceMode, voiceModeOf as savedVoiceMode } from './voicemode.mjs';
 import { cancelHighlightOpen, createLiveCall, lookAtArea, openForHighlight } from './livecall.mjs';
 import { listenThenAsk } from './areaask.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
@@ -1440,7 +1440,7 @@ const liveSystem = () => { const l = livePrompt('', { live: true }); return `${s
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
     const [key] = await voiceKey('gemini').catch(() => [null]);
-    return createLiveBrain({ emit, key, model: config.liveModel || DEFAULT_LIVE_MODEL, voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
+    return createLiveBrain({ emit, key, model: liveModelOf(config), voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
   },
   ui, send, ask, anim: (name) => anim(name),
   toClassic: () => switchVoiceMode('classic'),
@@ -2348,6 +2348,7 @@ function panelState() {
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
+    liveModel: liveModelOf(config), liveModels: liveModelChoices(config),
     studio: tts().local ? studioState() : null,
     voiceProblem: VOICE_ON() ? voiceTrouble.current : null, // why replies are text for now (VoiceStudio's row says its own)
     voice: VOICE_OK ? {
@@ -2613,6 +2614,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
+  else if (id.startsWith('livemodel:')) { if (setLiveModel(config, id.slice(10))) { saveConfig(); menu(); } } // from the next call
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {

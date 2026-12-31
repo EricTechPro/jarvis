@@ -775,6 +775,7 @@
       ) : null,
     ];
   }
+  const LIVE_WHY = { 'gemini-3.8-live': 'The one I use unless you pick another.', 'gemini-4-live': "Google's newer Live model, in its fast mode.", 'gemini-live-1': "Google's latest Live model." };
   const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
@@ -787,7 +788,11 @@
         picks('Voice mode', [['classic', 'Classic'], ...(state.liveOk === false ? [] : [['live', 'Live']])], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
           { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' }),
         // Where Live can't run it isn't offered; one picked on another computer (or before this) says why it's Classic.
-        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveWhy ? state.liveWhy : state.liveSaved ? "You picked Live, but it only runs on Mac and Windows for now, so I'm using Classic." : 'Live, a hands-free call, only runs on Mac and Windows for now.' }) : null),
+        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveWhy ? state.liveWhy : state.liveSaved ? "You picked Live, but it only runs on Mac and Windows for now, so I'm using Classic." : 'Live, a hands-free call, only runs on Mac and Windows for now.' }) : null,
+        state.voiceMode === 'live' && state.liveModels?.length ? el('div', { className: 'reveal', 'data-anim': 'live-model' },
+          el('p', { className: 'sub', textContent: 'Live model' }),
+          picks('Live model', state.liveModels.map((c) => [c.id, c.name]), state.liveModel, (x) => act(`livemodel:${x}`), 'livemodel', LIVE_WHY),
+          el('p', { className: 'why wrap', textContent: state.liveModels.some((c) => c.custom && c.id === state.liveModel) ? 'Set in your settings file. Picking another replaces it.' : 'Used from your next call.' })) : null),
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
@@ -1376,6 +1381,9 @@
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?nolive: a computer that can't run Live, with Live saved.
       liveOk: !q.has('nolive'), liveSaved: q.has('nolive'),
+      // ?live: Live picked. ?live=<id>: with that model saved by hand.
+      voiceMode: q.has('live') ? 'live' : 'classic', liveModel: q.get('live') || 'gemini-3.8-live',
+      liveModels: [['gemini-3.8-live', '3.8 Live'], ['gemini-4-live', '4 Live'], ['gemini-live-1', 'Live 1'], ...(q.get('live') ? [[q.get('live'), q.get('live'), true]] : [])].map(([id, name, custom]) => ({ id, name, custom })),
       // ?voiceproblem: the voice failed on the last reply.
       voiceProblem: q.has('voiceproblem') ? "My voice isn't working right now: Gemini is rate limiting (the free allowance may be used up for now). Replies are text for now." : null,
       // ?tts=gemini: Gemini as the voice, its key saved.

@@ -54,6 +54,10 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
   assert.ok(read.description.startsWith('Read a text file.'));
   assert.equal(decls.find((d) => d.name === 'web_search').behavior, 'NON_BLOCKING');
   assert.equal(decls.find((d) => d.name === 'read_file').behavior, undefined);
+  // The newer models take a tool with no behavior as NON_BLOCKING, so for those the quick ones say they block.
+  const newer = liveDeclarations(tools, SLOW_TOOLS, 'gemini-live-1')[0].functionDeclarations;
+  assert.deepEqual(['read_file', 'web_search'].map((n) => newer.find((d) => d.name === n).behavior), ['BLOCKING', 'NON_BLOCKING']);
+  assert.deepEqual(liveDeclarations(tools, SLOW_TOOLS, 'gemini-3.8-live')[0].functionDeclarations, decls);
   JSON.stringify(decls); // plain data, sendable as is
   assert.ok(SLOW_TOOLS.has('take_screenshot'));
 }

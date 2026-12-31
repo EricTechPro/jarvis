@@ -12,6 +12,9 @@ import { geminiConnect, reasonFor } from '../live.mjs';
   assert.equal(seen.apiKey, 'k');
   assert.equal(seen.httpOptions?.apiVersion, 'v1alpha');
   assert.equal(out.p, params);
+  // Google documents the newer models on v1beta.
+  await geminiConnect('k', async () => ({ GoogleGenAI: FakeGenAI }))({ model: 'gemini-4-live' });
+  assert.equal(seen.httpOptions?.apiVersion, 'v1beta');
 }
 
 // v1alpha closes a bad key with 1007 and this text.
