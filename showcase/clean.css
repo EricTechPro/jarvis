@@ -20,3 +20,10 @@ html[data-ui="clean"] .pane.enter > *, html[data-ui="clean"] .pane.enter .list >
   animation: clean-in 200ms ease-out both; animation-delay: calc(var(--i, 0) * 20ms);
 }
 @keyframes clean-in { from { opacity: 0; } to { opacity: 1; } }
+/* The notch capsule: its name and lines in smooth type. */
+html[data-ui="clean"] .nc-mark { font: 700 14px/1 -apple-system, system-ui, sans-serif !important; letter-spacing: 0.04em !important; }
+html[data-ui="clean"] .nc-line, html[data-ui="clean"] .nc-label, html[data-ui="clean"] .nc-text {
+  font-family: -apple-system, system-ui, "Jarvis Arabic", sans-serif !important; letter-spacing: 0 !important;
+}
+/* Room under the last row of a page, so nothing sits on the window's edge. */
+.pane { padding-bottom: 14px; }

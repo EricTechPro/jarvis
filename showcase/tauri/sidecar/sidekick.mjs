@@ -1499,7 +1499,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       const t = beatText; beatText = null;
       if (drop && t.trim()) trimNext = true; else if (t) showText(t);
     };
-    const cues = voice ? new CueFilter() : null; // voice cues are for the voice only, never shown
+    const cues = new CueFilter(); // voice cues are for the voice only, never shown (typed replies copy them from history)
     const echo = new EchoFilter(); // tool calls written out as text never reach the screen or the voice
     const thoughts = new ThoughtFilter(); // Gemini's reasoning summary sent as reply text, dropped (reply.mjs)
     const reply = new ReplyStream((ev) => {
@@ -2600,7 +2600,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('local:remove:')) removeServer(id.slice(13));
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
-  else if (/^style:(pixel|clean)$/.test(id)) { config.uiStyle = id.slice(6); saveConfig(); ui({ kind: 'style', style: config.uiStyle }); menu(); }
+  else if (/^style:(pixel|clean)$/.test(id)) { config.uiStyle = id.slice(6); saveConfig(); ui({ kind: 'style', style: config.uiStyle }); send({ type: 'tray', style: config.uiStyle }); menu(); }
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
@@ -3001,6 +3001,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     notchUi();
     ui({ kind: 'size', size: sizeNow() });
     ui({ kind: 'style', style: config.uiStyle ?? 'pixel' });
+    send({ type: 'tray', style: config.uiStyle ?? 'pixel' });
     ui({ kind: 'look', look: config.look ?? DEFAULT_LOOK });
     if (config.onboarded) ui({ kind: 'greet' });
     agents.sync();

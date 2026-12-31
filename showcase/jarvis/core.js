@@ -13,6 +13,22 @@
 
   const R = (window.Jarvis = { types: [], TAU, clamp, lerp, damp, rand, angDamp });
   R.register = (def) => R.types.push(def);
+  // The Clean style's shading: the five LED colours blended smoothly, v from 0 (darkest) to 1.
+  const SHADES = [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]];
+  R.shade = (v) => {
+    const at = clamp(v, 0, 1) * (SHADES.length - 1), i = Math.min(SHADES.length - 2, Math.floor(at)), k = at - i;
+    return SHADES[i].map((c, j) => Math.round(c + (SHADES[i + 1][j] - c) * k));
+  };
+  // Clean swaps the dot and LED fonts on every canvas, in one place, so measuring and drawing agree. The text stays
+  // monospace where it was: the speech bubble sets its letters on a grid.
+  const proto = globalThis.CanvasRenderingContext2D?.prototype;
+  const font = proto && Object.getOwnPropertyDescriptor(proto, 'font');
+  if (font?.set) Object.defineProperty(proto, 'font', {
+    configurable: true, enumerable: true, get: font.get,
+    set(v) {
+      font.set.call(this, R.uiStyle === 'clean' ? String(v).replace(/"Doto"/g, '-apple-system, system-ui').replace(/"Martian Mono"/g, '"SF Mono", Menlo') : v);
+    },
+  });
   // How everything is drawn: 'pixel' (LED dots) or 'clean' (smooth vector), in the same colours.
   R.uiStyle = 'pixel';
   R.setStyle = (s) => {

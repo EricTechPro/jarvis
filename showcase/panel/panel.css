@@ -112,7 +112,9 @@ html, body { height: 100%; background: transparent; }
 .split { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); border-top: 1px dashed var(--line); }
 :root { --side: 148px; }
 .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px var(--gut); border-right: 1px dashed var(--line); overflow-y: auto; }
-.nav { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.nav { margin: 0; padding: 0; list-style: none; flex: 1 0 auto; display: flex; flex-direction: column; gap: 4px; }
+/* The page links share the sidebar's height, up to a comfortable row each. */
+.nav > li { flex: 1 0 auto; max-height: 52px; display: flex; }
 /* A page link: quiet text until it's hovered or current; the current one sits in the accent LED frame. */
 .navi {
   appearance: none; border: 0; cursor: pointer; width: 100%;

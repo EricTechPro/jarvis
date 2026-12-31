@@ -80,8 +80,8 @@
 
   /** A model from parts [{shape, at, size, rot (degrees), tone, label, motion}], drawn into a cell grid (3 px cells) w × h px.
    *  frame(t) → { gw, gh, lv: levels 0 (empty) … 4, labels: [{x, y, text}] in px within the area }. null without WebGL. */
-  function create(parts, w, h) {
-    const gw = Math.max(8, Math.floor(w / 3)), gh = Math.max(8, Math.floor(h / 3)), SS = 2;
+  function create(parts, w, h, cell = 3) {
+    const gw = Math.max(8, Math.floor(w / cell)), gh = Math.max(8, Math.floor(h / cell)), SS = 2;
     const cv = document.createElement('canvas'); cv.width = gw * SS; cv.height = gh * SS;
     const gl = cv.getContext('webgl', { antialias: false, preserveDrawingBuffer: true, alpha: true });
     if (!gl) return null;
@@ -109,7 +109,8 @@
     const rad = Math.max(0.3, ...items.flatMap((it, n) => reach[n].map((q) => Math.hypot(...q.map((v, i) => v - c[i])) + it.r * 0.6)));
     const fit = mul(S(1 / rad, 1 / rad, 1 / rad), T(-c[0], -c[1], -c[2]));
     const px = new Uint8Array(gw * SS * gh * SS * 4), lv = new Uint8Array(gw * gh);
-    let lastT = -1, out = { gw, gh, lv, labels: [] };
+    const lum8 = new Float32Array(gw * gh);
+    let lastT = -1, out = { gw, gh, lv, lum: lum8, cell, labels: [] };
     gl.enable(gl.DEPTH_TEST); gl.viewport(0, 0, gw * SS, gh * SS);
     return {
       frame(t) {
@@ -135,7 +136,8 @@
           let v = 0, a = 0;
           for (let j = 0; j < SS; j++) for (let i = 0; i < SS; i++) { const o = (((gh - 1 - gy) * SS + j) * W2 + gx * SS + i) * 4; v += px[o]; a += px[o + 3]; }
           if (a < 255 * SS * SS * 0.4) { lv[gy * gw + gx] = 0; continue; }
-          const lum = v / (255 * SS * SS) + (B4[(gy % 4) * 4 + (gx % 4)] / 16 - 0.5) * 0.24;
+          const lum = v / (255 * SS * SS) + (cell === 1 ? 0 : (B4[(gy % 4) * 4 + (gx % 4)] / 16 - 0.5) * 0.24);
+          lum8[gy * gw + gx] = lum;
           lv[gy * gw + gx] = Math.max(1, Math.min(4, Math.floor(lum * 4.999)));
         }
         // Labels follow their part's centre on screen.
@@ -144,9 +146,9 @@
           if (!it.label) continue;
           const q = apply(mul(vp, fit), now[n].at);
           if (q[3] <= 0) continue;
-          labels.push({ x: ((q[0] / q[3]) * 0.5 + 0.5) * gw * 3, y: (1 - ((q[1] / q[3]) * 0.5 + 0.5)) * gh * 3, text: it.label });
+          labels.push({ x: ((q[0] / q[3]) * 0.5 + 0.5) * gw * cell, y: (1 - ((q[1] / q[3]) * 0.5 + 0.5)) * gh * cell, text: it.label });
         }
-        out = { gw, gh, lv, labels };
+        out = { gw, gh, lv, lum: lum8, cell, labels, fresh: true };
         return out;
       },
     };
