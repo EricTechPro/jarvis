@@ -56,8 +56,10 @@ export function argvPosix(text) {
 }
 
 const dropExtraParens = (s) => { let t = s; const n = (c) => t.split(c).length; while (/\)\s*$/.test(t) && n(')') > n('(')) t = t.replace(/\)\s*$/, ''); return t.trim(); };
+/** What unwrap gives in place of the rest when loops in loops make more commands than can be looked at. */
+export const TOO_MANY = '(too many commands)';
 /** The command(s) inside grouping and control words: (rd …), @rd, if exist x rd …, for … do rd …; then rm …, { rm …; }. */
-export function unwrap(text, win) {
+export function unwrap(text, win, left = { n: MOST }) {
   let t = text.trim();
   for (let i = 0; i < 20; i++) {
     let m;
@@ -65,7 +67,12 @@ export function unwrap(text, win) {
       // Each thing looped over takes the variable's place, so the loop is judged like the commands written out.
       const [, kind, root, v, set, body] = m, walks = /r/i.test(kind ?? ''), re = new RegExp(`%{1,2}(~[a-z]*)?${v}(?!\\w)`, 'g');
       // for /r walks a whole tree, so a delete in it counts as one with /s.
-      return (argvWin(set, true).slice(0, 50).concat(set.trim() ? [] : '%?%')).flatMap((x) => unwrap(body.replace(re, () => (walks ? `${root ?? '.'}\\${x}` : x)) + (walks && /^[@(\s]*(del|erase|rd|rmdir)\b/i.test(body) ? ' /s' : ''), win));
+      const out = [];
+      for (const x of set.trim() ? argvWin(set, true) : ['%?%']) {
+        if (left.n <= 0) return [...out, TOO_MANY];
+        out.push(...unwrap(body.replace(re, () => (walks ? `${root ?? '.'}\\${x}` : x)) + (walks && /^[@(\s]*(del|erase|rd|rmdir)\b/i.test(body) ? ' /s' : ''), win, left));
+      }
+      return out;
     }
     const next = win
       ? t.replace(/^[@(\s,;=]+/, '').replace(/^(?:call|else)\s+/i, '').replace(/^start\s+(?:"[^"]*"\s+)?(?:\/\w+\s+)*/i, '').replace(/^for\s+\/f\b.*?\)\s*do\s+/i, '')
@@ -74,6 +81,7 @@ export function unwrap(text, win) {
     if (next === t) break;
     t = next;
   }
+  left.n--;
   return [dropExtraParens(t)];
 }
 /** What `cmd /c …` or `cmd /k …` runs, read both ways cmd may take its quotes; [] when it runs nothing. */
@@ -189,19 +197,37 @@ export function judgeDelete(raw, home, cwd, cmd) {
   // Some of everything under one of them (del /s C:\Users\ken\*.txt).
   return /[*?[]/.test(path.basename(a)) && broad(path.dirname(a), h) ? 'unsure' : 'ok';
 }
-// What {1..9}, {a..f} or {01..09..2} stands for, or null.
+// Loops in loops and braces in braces multiply: this many are looked at, and more is UNKNOWN.
+const MOST = 200;
+/** Stands for things nobody can tell, maybe many: judged 'unsure', and a wildcard. */
+export const UNKNOWN = '$(unknown)/*';
+/** At most MOST of what make(x) gives for each of list, then UNKNOWN when there's more. */
+export function flatMost(list, make) {
+  const out = [];
+  for (const x of list) for (const y of make(x)) { if (out.length >= MOST) return [...out, UNKNOWN]; out.push(y); }
+  return out;
+}
+// What {1..9}, {a..f} or {01..09..2} stands for (one more than MOST at most), or null.
 function braceRange(m) {
   const r = /^(-?\d+|[a-z])\.\.(-?\d+|[a-z])(?:\.\.(-?\d+))?$/i.exec(m);
   if (!r || /\d/.test(r[1]) !== /\d/.test(r[2])) return null;
-  const num = /\d/.test(r[1]), at = (x) => (num ? Number(x) : x.charCodeAt(0)), [a, b] = [at(r[1]), at(r[2])], step = Math.abs(Number(r[3] ?? 1)) || 1, wide = num && /^-?0\d/.test(r[1] + ' ') ? r[1].length : 0;
-  return Array.from({ length: Math.min(Math.floor(Math.abs(b - a) / step) + 1, 20) }, (_, i) => { const n = a + (b < a ? -i : i) * step; return num ? String(n).padStart(wide, '0') : String.fromCharCode(n); });
+  const num = /\d/.test(r[1]), at = (x) => (num ? Number(x) : x.charCodeAt(0)), [a, b] = [at(r[1]), at(r[2])], step = Math.abs(Number(r[3] ?? 1)) || 1, wide = /^-?0\d/.test(r[1]) ? r[1].length : 0;
+  return Array.from({ length: Math.min(Math.floor(Math.abs(b - a) / step) + 1, MOST + 1) }, (_, i) => { const n = a + (b < a ? -i : i) * step; return num ? String(n).padStart(wide, '0') : String.fromCharCode(n); });
 }
 /** ~/{Documents,Desktop} → both. */
-export function expandBraces(s, left = 50) {
-  const range = left > 0 ? /^([\s\S]*?)\{([^{},]*\.\.[^{},]*)\}([\s\S]*)$/.exec(s) : null, all = range && braceRange(range[2]);
-  if (all) return all.flatMap((x) => expandBraces(range[1] + x + range[3], left - 10));
-  const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/s.exec(s);
-  return m && left > 0 ? m[2].split(',').slice(0, 20).flatMap((x) => expandBraces(m[1] + x + m[3], left - 10)) : [s];
+export function expandBraces(s) {
+  const out = [], todo = [s];
+  while (todo.length) {
+    const t = todo.pop();
+    if (out.length + todo.length > MOST) return [...out, t, ...todo.reverse().slice(0, MOST), UNKNOWN];
+    let of = null, m;
+    for (m of t.matchAll(/\{([^{}]*)\}/g)) if ((of = m[1].includes(',') ? m[1].split(',') : braceRange(m[1]))) break;
+    if (!of) { out.push(t); continue; }
+    if (of.length > MOST) todo.unshift(UNKNOWN);
+    // Backwards, so the first comes off first.
+    for (const x of of.slice(0, MOST).reverse()) todo.push(t.slice(0, m.index) + x + t.slice(m.index + m[0].length));
+  }
+  return out;
 }
 /** The worst of several: block, then unsure (also with nothing named), then ok. */
 export function judgeAll(targets, home, cwd, cmd) {
@@ -232,7 +258,10 @@ const PS_MOVE = /^(move-item|mi|rename-item|rni)$/i, PS_MOVES = /^(move-item|mi|
 const MOVED = 'This moves a whole folder like your home, Desktop or Documents away.', MIRRORED = 'This deletes everything in the destination that isn\'t in the source.';
 const LOOP_VAR = /[$`]|%~?[a-z]/i;
 // Targets with a loop's variable filled in: loop is { vars: { f: [what it goes over] } }, or null outside one.
-const spread = (targets, loop) => Object.entries(loop?.vars ?? {}).reduce((all, [v, vals]) => all.flatMap((t) => { const re = new RegExp(`\\$(?:\\{${v}\\}|${v}(?!\\w))`, 'g'); return re.test(t) ? vals.slice(0, 50).map((x) => t.replace(re, () => x)) : [t]; }), targets).flatMap((t) => expandBraces(t));
+const spread = (targets, loop) => flatMost(Object.entries(loop?.vars ?? {}).reduce((all, [v, vals]) => {
+  const re = new RegExp(`\\$(?:\\{${v}\\}|${v}(?!\\w))`, 'g');
+  return flatMost(all, (t) => (t.search(re) < 0 ? [t] : flatMost(vals, (x) => [t.replace(re, () => x)])));
+}, targets), expandBraces);
 /** Why taking these away could lose a lot, or '': one is a whole personal folder, or stands for many files (a
  *  wildcard, a loop's variable) right in one, or for many that can't be told. */
 function takesMuch(targets, home, cwd, cmd, loop) {
@@ -261,8 +290,6 @@ function truncated(args) {
   return { files, grows: !like && sizes.every((v) => /^\s*[+>%]/.test(v)) };
 }
 
-// Stands for things nobody can tell, maybe many: judged 'unsure', and a wildcard.
-const UNKNOWN = '$(unknown)/*';
 // PowerShell's parameters that take a value which isn't the thing acted on.
 const PS_VALUE = /^-(ea|erroraction|wa|warningaction|filter|fi|include|exclude|depth|credential)$/i, PS_TO = /^-(?!debug)(d|n)\w*(:|$)/i;
 /** What a Move-Item or Rename-Item moves: -Destination and -NewName say where to, whatever the order. */
@@ -334,7 +361,7 @@ export function psDeletes(script, home, cwd) {
   let source = null; // what a pipeline started with
   const each = {}; let over = null; // foreach ($f in …): what $f goes over, and the list being read: { head, name }
   // Things named or piped in, with $_ and a foreach's variable as what they stand for.
-  const meant = (targets, inside) => targets.flatMap((t) => { const v = /^\$(\w+)(\.(fullname|pspath|name))?$/i.exec(t)?.[1].toLowerCase(); return (v && ((each[v]?.length === 0 ? [UNKNOWN] : each[v]) ?? (inside && /^(_|psitem)$/.test(v) ? source?.targets : null))) || [t]; });
+  const meant = (targets, inside) => flatMost(targets, (t) => { const v = /^\$(\w+)(\.(fullname|pspath|name))?$/i.exec(t)?.[1].toLowerCase(); return (v && ((each[v]?.length === 0 ? [UNKNOWN] : each[v]) ?? (inside && /^(_|psitem)$/.test(v) ? source?.targets : null))) || [t]; });
   for (const { words: [name = '', ...args], piped: fed, inside, head } of stages) {
     const flags = args.filter((a) => /^-[a-z]/i.test(a)), rest = [];
     for (let i = 0; i < args.length; i++) {

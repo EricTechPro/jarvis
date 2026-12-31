@@ -4,7 +4,7 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { argvPosix, argvWin, cmdInner, expandBraces, isPsDelete, isWinHome, judgeAll, looksLikeWipe, massLoss, psDeletes, resolveTarget, shInner, splitWin, substitutions, unwrap, winDelete } from './deletes.mjs';
+import { TOO_MANY, UNKNOWN, argvPosix, argvWin, cmdInner, expandBraces, flatMost, isPsDelete, isWinHome, judgeAll, looksLikeWipe, massLoss, psDeletes, resolveTarget, shInner, splitWin, substitutions, unwrap, winDelete } from './deletes.mjs';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
 const slash = (p) => String(p ?? '').replace(/\\/g, '/');
@@ -270,7 +270,9 @@ function fedFrom(text) {
 }
 // The command that find -exec or xargs runs for the files it's given, with those in their place; null for neither.
 function handedOn(text, feed) {
-  const all = argvPosix(text), put = (run, mark, from) => run.flatMap((a) => (a === mark ? from : a.includes(mark) ? from.map((f) => a.split(mark).join(f)) : [a]));
+  const all = argvPosix(text);
+  // Its other words stay whatever the files come to: the last one may be where they go.
+  const put = (run, mark, from) => { let n = 0; return run.flatMap((a) => { const r = !a.includes(mark) ? [a] : n > 200 ? [UNKNOWN] : flatMost(from, (f) => [a.split(mark).join(f)]); if (r.length > 1) n += r.length; return r; }); };
   if (program(all).name === 'find') {
     const from = fedFrom(text), runs = [];
     for (let i = 0; i < all.length; i++) if (/^-(exec|execdir|ok|okdir)$/.test(all[i])) { const e = all.findIndex((a, n) => n > i && (a === ';' || a === '+')); runs.push(put(all.slice(i + 1, e < 0 ? all.length : e), '{}', from)); }
@@ -380,6 +382,7 @@ const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'csh',
 
 // opts.cwdKnown false: a cd went somewhere that can't be told, and cwd is only a stand-in. opts.win: cmd's syntax.
 function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
+  if (text === TOO_MANY) return askAlways('That loop runs more commands than I can check.');
   const inner = unwrap(text, opts.win);
   if (inner.length !== 1 || inner[0] !== text) return through(inner.filter(Boolean).map((t) => checkSimple(t, pipeIn, home, cwd, opts)));
   const known = opts.cwdKnown === false ? null : cwd, again = (c, more = {}) => classifyCommand(c, home, { cwd: known ?? home, own: opts.own, readOnly: opts.readOnly, cwdKnown: known != null, depth: (opts.depth ?? 0) + 1, ...more });
@@ -465,7 +468,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
     });
     if (broad || (recursive && targets.some((t) => t.includes('*')))) return verdict(BLOCK, '`rm` on a whole folder like your home, Desktop or Documents would delete too much.');
     // The same again for what the shell makes of it: "$HOME"/Documents, ~/{Documents,Desktop}, a cd before it.
-    const v = judgeAll(targets.flatMap((t) => expandBraces(t)), home, known);
+    const v = judgeAll([...targets, ...flatMost(targets, expandBraces)], home, known);
     if (v === 'block') return verdict(BLOCK, WHOLE_FOLDER);
     unsureDelete = recursive && v === 'unsure';
     deletes = recursive ? 'This deletes folders and everything inside them.' : 'This deletes files.';

@@ -51,5 +51,25 @@ table(WH, ALWAYS, [
   'powershell -c "Clear-Content -Path . -Include *.log"', 'powershell -c "Clear-Content C:\\x -Filter *.log"', 'powershell -c "Clear-Content -Include *.log -Path ."',
 ]);
 table(WH, ASK, ['move/-Y a.txt C:\\Users\\ken\\Documents', 'powershell -c "Clear-Content app.log"', 'powershell -c "Clear-Content $env:TEMP\\app.log"']);
+// Loops in loops and braces in braces multiply: past a limit it asks every time instead of writing them all out.
+{
+  const abc = 'abcdefgh'.split(''), ten = Array.from({ length: 10 }, (_, i) => `n${i}`).join(' '), many = Array.from({ length: 300 }, (_, i) => `f${i}.txt`);
+  const nest = (body) => abc.map((v) => `for ${v} in ${ten}; do `).join('') + body + '; done'.repeat(abc.length);
+  const t0 = performance.now();
+  table(HOME, ALWAYS, [
+    nest(`mv ${abc.map((v) => `$${v}`).join('')} /tmp/x`), nest(`truncate -s 0 ${abc.map((v) => `$${v}`).join('')}`), `mv ${'{a,b,c,d,e,f,g,h,i,j}'.repeat(8)} /tmp/x`, 'mv {1..999999999} /tmp/x', `rm -rf ${'{a,b,c}'.repeat(12)}`,
+    `for f in ${many.join(' ')}; do mv "$f" /tmp/x; done`, `mv {${many.join(',')}} /tmp/x`, `echo ${many.join(' ')} | xargs -I% mv ${'% '.repeat(300)} /tmp/x`,
+  ]);
+  table(WH, ALWAYS, [
+    `${abc.map((v) => `for %${v} in (${ten}) do `).join('')}move ${abc.map((v) => `%${v}`).join('')} D:\\old`, `for %a in (${many.join(' ')}) do move %a D:\\old`,
+    `powershell -c "foreach ($f in ${many.join(',')}) { Move-Item ${Array(300).fill('$f').join(',')} D:\\old }"`,
+  ]);
+  // The one that matters is still found past what used to be looked at.
+  table(HOME, BLOCK, [`rm -rf ~/{${many.slice(0, 30).join(',')},Documents}`]);
+  table(HOME, ALWAYS, [`for d in ${many.slice(0, 60).join(' ')} Documents; do mv ~/$d /tmp/x; done`]);
+  assert.ok(performance.now() - t0 < 3000, `loops in loops: ${Math.round(performance.now() - t0)} ms`);
+  table(HOME, ASK, ['for a in 1 2 3; do for b in x y; do mv ~/projects/$a/$b.txt ~/projects/out; done; done', `for f in ${many.slice(0, 60).join(' ')}; do mv "$f" ~/old; done`, 'mv ~/projects/{a,b}/{c,d}.txt ~/old', 'rm {1..9}.tmp']);
+  table(WH, ASK, ['for %a in (1 2 3) do for %b in (x y) do move C:\\x\\%a%b.txt D:\\old']);
+}
 assert.equal(bad.length, 0, `\n${bad.length} wrong\n${bad.join('\n')}`);
 console.log('losing many files tests: passed');
