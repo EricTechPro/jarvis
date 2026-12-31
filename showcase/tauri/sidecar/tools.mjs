@@ -340,9 +340,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
   // A yes/no in an input bubble. Stop (or the turn ending) counts as no.
   // Only the yes/no is skipped (skipAllow: the user turned "Skip Allow prompts" on). BLOCK verdicts never reach here.
-  async function confirm(question, ctx) {
-    if (skipAllow()) return true;
-    const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"] }, ctx?.signal);
+  // always: asked even then (a recursive delete whose target can't be told).
+  async function confirm(question, ctx, always = false) {
+    if (!always && skipAllow()) return true;
+    const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], ...(always ? { always } : {}) }, ctx?.signal);
     return isYes(answer);
   }
 
@@ -1018,7 +1019,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
         const cwd = fileDir() || workdir;
         const v = classifyCommand(command, HOME, { exists: existsSync, cwd, own, readOnly: readOnly() });
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason} Don't try to get around this; tell ${userName} what you wanted to do instead.`);
-        if (v.level === ASK && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason ? ' ' + v.reason : ''}`, ctx))) {
+        if (v.level === ASK && !(await confirm(`Run \`${command.length > 70 ? command.slice(0, 67) + '…' : command}\`?${v.reason ? ' ' + v.reason : ''}`, ctx, v.always))) {
           throw new Error(`${userName} said no, so the command didn't run.`);
         }
         const [sh, shArgs, shOpts] = shellFor(command);

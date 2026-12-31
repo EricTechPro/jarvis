@@ -28,7 +28,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 use sidecar::spawn_sidecar;
-use voice::{init_hotkeys, set_esc, set_hotkey, start_voice, stop_voice, to_voice, voice_binary};
+use voice::{clear_hotkey, free_hotkeys, init_hotkeys, set_esc, set_hotkey, start_voice, stop_voice, to_voice, voice_binary, SLOTS};
 
 static GENERATION: AtomicUsize = AtomicUsize::new(0);
 /// The overlay window the sidekick lives in. It moves to whichever screen the cursor is on.
@@ -56,7 +56,8 @@ struct Sidecar(Mutex<Option<ChildStdin>>);
 struct Roster(Mutex<Vec<String>>);
 /// The voice helper and how many times it has died on its own since it was last wanted.
 struct Voice(Mutex<Option<Child>>, AtomicUsize);
-/// Talk chord passed to the voice helper, e.g. ["control", "option"].
+/// Talk chord passed to the voice helper, e.g. ["control", "option"]; ["hotkey"] when talk is a shortcut with a key
+/// (this app holds it and sends talk_down / talk_up), ["off"] when it's off.
 struct TalkChord(Mutex<Vec<String>>);
 /// macOS: the highlight chord passed to the voice helper (held to circle part of the screen), empty when off.
 struct HighlightChord(Mutex<Vec<String>>);
@@ -91,9 +92,11 @@ fn is_overlay(label: &str) -> bool {
     label.starts_with("overlay-")
 }
 
-fn to_sidecar(app: &AppHandle, msg: &Value) {
-    if let Some(stdin) = app.state::<Sidecar>().0.lock().unwrap().as_mut() {
-        let _ = writeln!(stdin, "{msg}");
+/// False when no sidecar is running or the write failed: the message is lost.
+fn to_sidecar(app: &AppHandle, msg: &Value) -> bool {
+    match app.state::<Sidecar>().0.lock().unwrap().as_mut() {
+        Some(stdin) => writeln!(stdin, "{msg}").is_ok(),
+        None => false,
     }
 }
 
@@ -251,6 +254,32 @@ fn exclude_from_capture(w: &WebviewWindow) {
     }
 }
 
+/// Windows: the "Text size" accessibility setting (Settings > Accessibility > Text size) as a factor, 1.0 when unset
+/// and on other systems. WebView2 folds it into the page's devicePixelRatio, but the window's scale factor leaves it
+/// out, so page px are physical px / (scale x this). Read once.
+/// shortcut: a text size changed while Jarvis runs applies after a restart; watch WM_SETTINGCHANGE if that matters.
+fn text_scale() -> f64 {
+    static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *T.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            #[link(name = "advapi32")]
+            extern "system" {
+                fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, ty: *mut u32, data: *mut u32, len: *mut u32) -> i32;
+            }
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (sub, value) = (wide(r"Software\Microsoft\Accessibility"), wide("TextScaleFactor"));
+            let (mut data, mut len) = (0u32, 4u32);
+            // HKEY_CURRENT_USER, RRF_RT_REG_DWORD.
+            let ok = unsafe { RegGetValueW(0x8000_0001u32 as i32 as isize, sub.as_ptr(), value.as_ptr(), 0x10, std::ptr::null_mut(), &mut data, &mut len) } == 0;
+            if ok && (100..=225).contains(&data) {
+                return data as f64 / 100.0;
+            }
+        }
+        1.0
+    })
+}
+
 /// Cursor entered or left something clickable: flip click-through.
 #[tauri::command]
 fn set_hot(window: WebviewWindow, hot: bool) {
@@ -324,8 +353,8 @@ fn to_sidekick_buddy(app: &AppHandle, msg: &Value) {
 }
 
 #[tauri::command]
-fn sidecar_send(app: AppHandle, msg: Value) {
-    to_sidecar(&app, &msg);
+fn sidecar_send(app: AppHandle, msg: Value) -> bool {
+    to_sidecar(&app, &msg)
 }
 
 /// The input bubble needs keystrokes: make the overlay key while typing, then hand focus back.
@@ -372,16 +401,35 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
 }
 
 /// Runs the voice helper in a one-shot permission mode and returns what it printed.
+/// A helper that hangs is killed: 15 s, or 120 s for --request (the mic prompt waits for the user).
 fn helper_perms(args: &[&str]) -> Value {
     if voice::old_cpu() {
         return json!({ "type": "perms", "unsupported": true, "old_cpu": true });
     }
     let Some(bin) = voice_binary() else { return json!({ "type": "perms", "unsupported": true }) };
-    let out = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output();
-    out.ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    let failed = || json!({ "type": "perms", "error": true });
+    let spawned = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = spawned else { return failed() };
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = thread::spawn(move || {
+        let mut t = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut t);
+        t
+    });
+    let until = Instant::now() + Duration::from_secs(if args.first() == Some(&"--request") { 120 } else { 15 });
+    while !matches!(child.try_wait(), Ok(Some(_))) {
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return failed();
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    reader
+        .join()
+        .ok()
         .and_then(|t| t.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()))
-        .unwrap_or_else(|| json!({ "type": "perms", "error": true }))
+        .unwrap_or_else(failed)
 }
 
 /// What the shell knows for a diagnostics report (the sidecar writes it): screens, the tray icon, the panel, the
@@ -494,7 +542,10 @@ fn open_settings(pane: String) {
     if !cfg!(target_os = "macos") || !PANES.contains(&pane.as_str()) {
         return;
     }
-    let _ = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn();
+    // Waited on, so it doesn't stay a zombie for the rest of the session.
+    if let Ok(mut c) = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn() {
+        thread::spawn(move || c.wait());
+    }
 }
 
 /// Takes one throwaway screenshot to prove Screen Recording really works, not just that it's switched on.
@@ -646,6 +697,7 @@ fn intro_at_tray(app: &AppHandle, tray: Option<tauri::Rect>, text: &str) {
     });
     for w in &overlays {
         let (Ok(pos), Ok(size), Ok(scale)) = (w.inner_position(), w.inner_size(), w.scale_factor()) else { continue };
+        let scale = scale * text_scale();
         let (x0, y0, x1) = (pos.x as f64, pos.y as f64, pos.x as f64 + size.width as f64);
         let x = match point {
             Some((px, py)) if px >= x0 && px < x1 && py >= y0 - 50.0 && py < y0 + size.height as f64 => (px - x0) / scale,
@@ -704,6 +756,64 @@ fn tray_image() -> tauri::image::Image<'static> {
 // Wide enough for the sidebar beside a page as roomy as the old one-column panel.
 const PANEL_W: f64 = 560.0;
 const PANEL_H: f64 = 560.0;
+// Large Panel, from the tray menu (the sidecar keeps the setting): big, centred and resizable instead of under the icon.
+static PANEL_LARGE: AtomicBool = AtomicBool::new(false);
+// The share of the screen's usable area it takes at first.
+const PANEL_FRACTION: f64 = 0.7;
+// Set once the Large Panel has had its first size, so a size the user dragged it to is kept.
+static PANEL_SIZED: AtomicBool = AtomicBool::new(false);
+
+fn set_panel_large(app: &AppHandle, on: bool) {
+    if PANEL_LARGE.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    PANEL_SIZED.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        let _ = w.set_resizable(on);
+        if !on {
+            // The small panel may have to be shorter than PANEL_H on a short screen.
+            let _ = w.set_min_size(None::<tauri::LogicalSize<f64>>);
+        }
+        hide_panel(app, "mode");
+    }
+}
+
+/// The panel lost the keyboard: something else was clicked, so it closes.
+fn panel_blurred(app: &AppHandle) {
+    *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
+    hide_panel(app, "blur");
+}
+
+/// The Large Panel lost the keyboard with the mouse button held: maybe an edge is being dragged to resize it. Decided
+/// when the button is released: on (or just off) the panel it was a resize and it stays open, anywhere else it closes.
+fn panel_blurred_on_release(app: AppHandle) {
+    thread::spawn(move || {
+        while left_button_down() {
+            thread::sleep(Duration::from_millis(30));
+        }
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(w) = app2.get_webview_window(PANEL_LABEL) else { return };
+            if w.is_focused().unwrap_or(false) || !w.is_visible().unwrap_or(false) || PANEL_CLOSING.load(Ordering::SeqCst) {
+                return;
+            }
+            // In the cursor's units: points on macOS, pixels elsewhere.
+            let k = if cfg!(target_os = "macos") { w.scale_factor().unwrap_or(1.0) } else { 1.0 };
+            let near = match (cursor_global(&app2), w.outer_position(), w.outer_size()) {
+                (Some((cx, cy)), Ok(p), Ok(z)) => {
+                    let (x, y, m) = (p.x as f64 / k, p.y as f64 / k, 16.0);
+                    cx >= x - m && cx <= x + z.width as f64 / k + m && cy >= y - m && cy <= y + z.height as f64 / k + m
+                }
+                _ => false,
+            };
+            if near {
+                let _ = w.set_focus();
+            } else {
+                panel_blurred(&app2);
+            }
+        });
+    });
+}
 
 /// Plays the panel's close animation, then hides it (unless it was opened again meanwhile). why: what closed it,
 /// for the log (blur, icon, esc, panel).
@@ -760,7 +870,8 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             let b = WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel/index.html".into()))
                 .title("Jarvis")
                 .inner_size(PANEL_W, PANEL_H)
-                .resizable(false)
+                // Only the Large Panel (set_panel_large).
+                .resizable(PANEL_LARGE.load(Ordering::SeqCst))
                 .maximizable(false)
                 .minimizable(false)
                 .decorations(false)
@@ -781,8 +892,11 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
                         if let tauri::WindowEvent::Focused(false) = e {
-                            *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
-                            hide_panel(&app2, "blur");
+                            if PANEL_LARGE.load(Ordering::SeqCst) && left_button_down() {
+                                panel_blurred_on_release(app2.clone());
+                            } else {
+                                panel_blurred(&app2);
+                            }
                         }
                     });
                     w
@@ -806,7 +920,8 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
 }
 
 /// Right under the icon in the menu bar (macOS, or a taskbar at the top), right above it in a taskbar at the
-/// bottom (Windows), kept inside the screen's usable area. True when it's above the icon.
+/// bottom (Windows), kept inside the screen's usable area. The Large Panel goes in the middle of that screen instead.
+/// True when it's above the icon.
 fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) -> bool {
     let icon = rect.map(|r| {
         let p = r.position.to_physical::<f64>(1.0);
@@ -826,6 +941,24 @@ fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) ->
     let (ax, ay, aw, ah) = (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64);
     let gap = 6.0 * s;
     let margin = 8.0 * s;
+    if PANEL_LARGE.load(Ordering::SeqCst) {
+        // PANEL_FRACTION of the usable area at first, then the size it was dragged to; centred.
+        let first = (aw * PANEL_FRACTION, ah * PANEL_FRACTION);
+        let (pw, h) = if PANEL_SIZED.swap(true, Ordering::SeqCst) {
+            let ws = w.scale_factor().unwrap_or(s);
+            w.inner_size().map(|z| (z.width as f64 / ws * s, z.height as f64 / ws * s)).unwrap_or(first)
+        } else {
+            first
+        };
+        // Never smaller than the usual panel, unless the screen is.
+        let (max_w, max_h) = (aw - 2.0 * margin, ah - 2.0 * margin);
+        let (min_w, min_h) = ((PANEL_W * s).min(max_w), (PANEL_H * s).min(max_h));
+        let (pw, h) = (pw.max(min_w).min(max_w), h.max(min_h).min(max_h));
+        let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_w / s, min_h / s)));
+        set_panel_size(w, pw, h, s);
+        set_panel_position(w, ax + (aw - pw) / 2.0, ay + (ah - h) / 2.0, s);
+        return false;
+    }
     let h = (PANEL_H * s).min(ah - 2.0 * margin);
     let pw = PANEL_W * s;
     set_panel_size(w, pw, h, s);
@@ -1346,17 +1479,17 @@ fn notch_js(_x: f64, _w: f64, _h: f64) -> String {
 /// Edges of a monitor covered by the menu bar, Dock or taskbar, in CSS px, as a JS call.
 /// On macOS it also carries the camera notch (see notch_js), or null.
 fn safe_js(mon: &tauri::Monitor) -> String {
-    let s = mon.scale_factor();
+    let (s, t) = (mon.scale_factor(), text_scale());
     let (p, z, wa) = (mon.position(), mon.size(), mon.work_area());
-    let top = (wa.position.y - p.y).max(0) as f64 / s;
-    let left = (wa.position.x - p.x).max(0) as f64 / s;
-    let bottom = ((p.y + z.height as i32) - (wa.position.y + wa.size.height as i32)).max(0) as f64 / s;
-    let right = ((p.x + z.width as i32) - (wa.position.x + wa.size.width as i32)).max(0) as f64 / s;
+    let top = (wa.position.y - p.y).max(0) as f64 / s / t;
+    let left = (wa.position.x - p.x).max(0) as f64 / s / t;
+    let bottom = ((p.y + z.height as i32) - (wa.position.y + wa.size.height as i32)).max(0) as f64 / s / t;
+    let right = ((p.x + z.width as i32) - (wa.position.x + wa.size.width as i32)).max(0) as f64 / s / t;
     // origin: this screen's top-left in global points, so the page can place things given in screen
-    // coordinates (like the window being captured).
+    // coordinates (like the window being captured). k: page px per point (Windows text size), for the same.
     let (ox, oy) = (p.x as f64 / s, p.y as f64 / s);
     let notch = notch_js(ox, z.width as f64 / s, z.height as f64 / s);
-    format!("window.__jarvisSafe&&__jarvisSafe({{top:{top:.0},left:{left:.0},bottom:{bottom:.0},right:{right:.0},ox:{ox:.0},oy:{oy:.0},notch:{notch}}})")
+    format!("window.__jarvisSafe&&__jarvisSafe({{top:{top:.0},left:{left:.0},bottom:{bottom:.0},right:{right:.0},ox:{ox:.0},oy:{oy:.0},k:{k},notch:{notch}}})", k = 1.0 / t)
 }
 
 /// A screen as the overlays were laid out for it: where it is and its size (physical pixels), and its scale.
@@ -1469,7 +1602,7 @@ fn pump_cursor(app: AppHandle) {
                             (cur.0 - o.x, cur.1 - o.y)
                         };
                         #[cfg(not(target_os = "macos"))]
-                        let (x, y) = ((cur.0 - pos.x as f64) / scale, (cur.1 - pos.y as f64) / scale);
+                        let (x, y) = ((cur.0 - pos.x as f64) / scale / text_scale(), (cur.1 - pos.y as f64) / scale / text_scale());
                         let _ = w.eval(format!("window.__jarvisClick&&__jarvisClick({x:.1},{y:.1},{t:.1})"));
                     }
                 }
@@ -1512,7 +1645,7 @@ fn pump_cursor(app: AppHandle) {
                 (cur.0 - o.x, cur.1 - o.y)
             };
             #[cfg(not(target_os = "macos"))]
-            let (x, y) = ((cur.0 - pos.x as f64) / scale, (cur.1 - pos.y as f64) / scale);
+            let (x, y) = ((cur.0 - pos.x as f64) / scale / text_scale(), (cur.1 - pos.y as f64) / scale / text_scale());
             if sent.get(&label) == Some(&(x, y)) {
                 continue;
             }
@@ -1635,6 +1768,9 @@ fn rotate_log(p: &std::path::Path) {
 /// Open at Login. Only an installed copy registers (in Applications on macOS, not a build folder or the DMG),
 /// so stray copies never end up starting at login. `set`: None just reports. Replies login_item_status.
 fn login_item(app: &AppHandle, set: Option<bool>) {
+    // One at a time: two quick toggles must not interleave their reg.exe runs.
+    static BUSY: Mutex<()> = Mutex::new(());
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::env::current_exe().unwrap_or_default();
     // Linux: an AppImage runs from a temporary mount, so where it is means the AppImage file.
     #[cfg(target_os = "linux")]
@@ -1758,7 +1894,17 @@ async fn tokio_sleep(d: Duration) {
 fn handle_sidecar(app: &AppHandle, msg: Value) {
     match msg.get("type").and_then(Value::as_str) {
         Some("update") => update(app, msg.get("install").and_then(Value::as_bool) == Some(true)),
-        Some("login_item") => login_item(app, msg.get("on").and_then(Value::as_bool)),
+        Some("panel_large") => set_panel_large(app, msg.get("on").and_then(Value::as_bool) == Some(true)),
+        Some("login_item") => {
+            let on = msg.get("on").and_then(Value::as_bool);
+            // Windows and Linux: up to three reg.exe runs (or file writes), off the UI thread. macOS stays on it.
+            if cfg!(target_os = "macos") {
+                login_item(app, on);
+            } else {
+                let app = app.clone();
+                thread::spawn(move || login_item(&app, on));
+            }
+        }
         Some("menu") => {
             if let Some(items) = msg.get("items").and_then(Value::as_array) {
                 set_menu(app, items);
@@ -1789,20 +1935,35 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         }
         Some("onboarding") => open_onboarding(app, msg.get("mode").and_then(Value::as_str)),
         Some("keybinds") => {
-            for (slot, which) in [(0usize, "summon"), (1, "snap"), (2, "list")] {
-                if let Some(accel) = msg.get(which).and_then(Value::as_str) {
-                    if let Err(e) = set_hotkey(slot, accel) {
-                        eprintln!("{which} shortcut {accel}: {e}");
-                        to_sidecar(app, &json!({ "type": "keybind_error", "which": which, "accel": accel, "error": e }));
-                    }
+            // Each one is a shortcut with a key ("Control+Alt+KeyS"), two modifiers (talk and write only) or "off".
+            let accel = |which: &str| msg.get(which).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && *s != "off");
+            let pair = |which: &str| -> Option<Vec<String>> {
+                let mods = msg.get(which)?.as_array()?;
+                Some(mods.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            };
+            // First let go of the ones that aren't a key any more, so another can take theirs over.
+            for (slot, which) in SLOTS.iter().enumerate() {
+                if accel(which).is_none() {
+                    clear_hotkey(slot);
                 }
             }
-            if let Some(mods) = msg.get("talk").and_then(Value::as_array) {
-                let mods: Vec<String> = mods.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-                if mods.len() == 2 {
-                    *app.state::<TalkChord>().0.lock().unwrap() = mods.clone();
-                    to_voice(app, &json!({ "cmd": "chord", "mods": mods }));
+            for (slot, which) in SLOTS.iter().enumerate() {
+                let Some(keys) = accel(which) else { continue };
+                if let Err(e) = set_hotkey(slot, keys) {
+                    eprintln!("{which} shortcut {keys}: {}", e.message);
+                    to_sidecar(app, &json!({ "type": "keybind_error", "which": which, "accel": keys, "reason": e.reason, "error": e.message, "suggestions": free_hotkeys(slot, 6) }));
                 }
+            }
+            // The type-to-ask pair; none (a key, off, or Wayland) switches the tap off.
+            WRITE_CHORD.store(pair("write").and_then(|m| tap::mask(&m)).unwrap_or(0), Ordering::Relaxed);
+            let talk = match (accel("talk"), pair("talk")) {
+                (Some(_), _) => Some(vec!["hotkey".to_owned()]),
+                (None, Some(mods)) => (mods.len() == 2).then_some(mods),
+                (None, None) => msg.get("talk").map(|_| vec!["off".to_owned()]),
+            };
+            if let Some(mods) = talk {
+                *app.state::<TalkChord>().0.lock().unwrap() = mods.clone();
+                to_voice(app, &json!({ "cmd": "chord", "mods": mods }));
             }
             // The highlight pair (macOS helper only); none means it's off, so the helper draws with no keys.
             if cfg!(target_os = "macos") {
@@ -1810,11 +1971,13 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                 *app.state::<HighlightChord>().0.lock().unwrap() = mods.clone();
                 to_voice(app, &json!({ "cmd": "highlight", "mods": mods }));
             }
-            // The type-to-ask pair; none sent (Wayland) switches the tap off.
-            let write = msg.get("write").and_then(Value::as_array).and_then(|m| {
-                tap::mask(&m.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
-            });
-            WRITE_CHORD.store(write.unwrap_or(0), Ordering::Relaxed);
+        }
+        // The panel's shortcut editor: a few shortcuts no app has, for the one being changed.
+        Some("probe_hotkeys") => {
+            let which = msg.get("which").and_then(Value::as_str).unwrap_or_default();
+            if let Some(slot) = SLOTS.iter().position(|s| *s == which) {
+                to_sidecar(app, &json!({ "type": "free_hotkeys", "which": which, "free": free_hotkeys(slot, 6) }));
+            }
         }
         // Listen right away, hands-free (after an area snap: snap, then just talk).
         // wait: seconds the mic waits for words (auto-listen's setting, #44).
@@ -1843,9 +2006,12 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // Esc while it's listening: drop the take.
         Some("listen_cancel") => to_voice(app, &json!({ "cmd": "cancel" })),
         // Notch mode: the capsule at the notch shows the listening, so the pill by the cursor stays off.
-        Some("pill") => to_voice(app, &json!({ "cmd": "pill", "on": msg.get("on").and_then(Value::as_bool) != Some(false) })),
+        // colors: the theme's bars, frame and glass for it (macOS), as #rrggbb.
+        Some("pill") => to_voice(app, &json!({ "cmd": "pill", "on": msg.get("on").and_then(Value::as_bool) != Some(false), "colors": msg.get("colors") })),
         // Whether any screen has a camera notch: the notch capsule is only offered then.
-        Some("notch_screen") => to_sidecar(app, &json!({ "type": "notch_screen", "on": HAS_NOTCH.load(Ordering::SeqCst) })),
+        Some("notch_screen") => {
+            to_sidecar(app, &json!({ "type": "notch_screen", "on": HAS_NOTCH.load(Ordering::SeqCst) }));
+        }
         // The panel's mic picker: ask for the list, and pass on the pick (an id from it, or "" for automatic).
         Some("voice_mics") => to_voice(app, &json!({ "cmd": "mics" })),
         Some("voice_mic") => to_voice(app, &json!({ "cmd": "mic", "id": msg.get("id").and_then(Value::as_str).unwrap_or("") })),
@@ -1891,11 +2057,11 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
     }
 }
 
-/// What a second launch asks the running app to do: `jarvis --summon | --list | --talk | --ask | --panel`. They're
+/// What a second launch asks the running app to do: `jarvis --summon | --list | --talk | --ask | --new | --panel`. They're
 /// for binding to keys in the desktop's keyboard settings, the one kind of global shortcut Wayland lets every app
 /// have. None: a plain launch.
 fn cli_action(args: &[String]) -> Option<&'static str> {
-    const ACTIONS: [&str; 5] = ["summon", "list", "talk", "ask", "panel"];
+    const ACTIONS: [&str; 6] = ["summon", "list", "talk", "ask", "new", "panel"];
     args.iter().skip(1).find_map(|a| ACTIONS.into_iter().find(|f| a.strip_prefix("--") == Some(*f)))
 }
 
@@ -1906,8 +2072,10 @@ fn second_launch(app: &AppHandle, args: &[String]) {
     match cli_action(args) {
         Some("summon") => to_overlays(app, &json!({ "kind": "summon" })),
         Some("panel") => show_panel(app, None, false),
-        // The sidecar's to do: it knows whether voice is on and ready, and owns the ask bubble and the list.
-        Some(action) => to_sidecar(app, &json!({ "type": "cli", "action": action })),
+        // The sidecar's to do: it knows whether voice is on and ready, and owns the ask bubble, the chat and the list.
+        Some(action) => {
+            to_sidecar(app, &json!({ "type": "cli", "action": action }));
+        }
         None if cfg!(target_os = "linux") => show_panel(app, None, false),
         None if cfg!(windows) => {
             to_overlays(app, &json!({ "kind": "summon" }));
@@ -1917,7 +2085,25 @@ fn second_launch(app: &AppHandle, args: &[String]) {
     }
 }
 
+/// Windows debug builds are console programs (release ones aren't, see the top). Started from Explorer, a shortcut or
+/// at login, the console Windows opened for them stayed on screen: close it, unless a terminal we were run from shares it.
+#[cfg(all(windows, debug_assertions))]
+fn drop_own_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut ids = [0u32; 2];
+    // Alone on it: the console is ours. Writes to stdout/stderr afterwards are dropped, not errors.
+    if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } == 1 {
+        unsafe { FreeConsole() };
+    }
+}
+
 fn main() {
+    #[cfg(all(windows, debug_assertions))]
+    drop_own_console();
     #[cfg(target_os = "linux")]
     linux::init();
     tauri::Builder::default()
@@ -1939,7 +2125,9 @@ fn main() {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),
-            id => to_sidecar(app, &json!({ "type": "menu", "id": id })),
+            id => {
+                to_sidecar(app, &json!({ "type": "menu", "id": id }));
+            }
         })
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -2008,7 +2196,7 @@ mod tests {
     fn a_second_launch_says_what_it_wants_with_one_flag() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(cli_action(&args(&["jarvis"])), None, "a plain launch");
-        for f in ["summon", "list", "talk", "ask", "panel"] {
+        for f in ["summon", "list", "talk", "ask", "new", "panel"] {
             assert_eq!(cli_action(&args(&["/usr/bin/jarvis", &format!("--{f}")])), Some(f));
         }
         assert_eq!(cli_action(&args(&["jarvis", "--verbose", "--talk"])), Some("talk"), "other arguments are skipped");

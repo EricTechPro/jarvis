@@ -9,7 +9,8 @@ import { createTools } from '../tools.mjs';
 const noop = async () => {};
 const base = { allowActions: () => true, ui: () => {}, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test' };
 
-// run_command with `rm -f` is ASK (it deletes), so it goes through confirm.
+// run_command with `rm -f` (cmd's `del` on Windows) is ASK (it deletes), so it goes through confirm.
+const DEL = process.platform === 'win32' ? 'del x.txt' : 'rm -f x.txt';
 function runCommandWith({ skipAllow, answer }) {
   const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'skipallow-'));
   const file = path.join(workdir, 'x.txt');
@@ -24,7 +25,7 @@ function runCommandWith({ skipAllow, answer }) {
 // 1. Skip on: the command runs and ask is never called.
 {
   const { run, file, asked, workdir } = runCommandWith({ skipAllow: true, answer: null });
-  const out = await run.execute({ command: 'rm -f x.txt' }, undefined);
+  const out = await run.execute({ command: DEL }, undefined);
   assert.deepEqual(asked, [], 'skipAllow on: no Allow question');
   assert.equal(fs.existsSync(file), false, 'skipAllow on: the command ran');
   assert.equal(typeof out, 'string');
@@ -34,7 +35,7 @@ function runCommandWith({ skipAllow, answer }) {
 // 2. Skip off: the Allow question is asked, and a "no" stops the command.
 {
   const { run, file, asked, workdir } = runCommandWith({ skipAllow: false, answer: null });
-  await assert.rejects(run.execute({ command: 'rm -f x.txt' }, undefined), /said no/, 'skipAllow off: a no refuses');
+  await assert.rejects(run.execute({ command: DEL }, undefined), /said no/, 'skipAllow off: a no refuses');
   assert.equal(asked.length, 1, 'skipAllow off: ask is called once');
   assert.equal(fs.existsSync(file), true, 'skipAllow off: the command did not run');
   fs.rmSync(workdir, { recursive: true, force: true });
@@ -45,6 +46,16 @@ function runCommandWith({ skipAllow, answer }) {
   const { run, asked, workdir } = runCommandWith({ skipAllow: true, answer: 'yes' });
   await assert.rejects(run.execute({ command: 'sudo rm -rf /' }, undefined), /Blocked for safety/, 'BLOCK stays blocked');
   assert.deepEqual(asked, [], 'BLOCK never asks, even with skip on');
+  fs.rmSync(workdir, { recursive: true, force: true });
+}
+
+// 4. A recursive delete whose target can't be told asks even with skip on, and a no stops it.
+{
+  const { run, file, asked, workdir } = runCommandWith({ skipAllow: true, answer: null });
+  const wipe = process.platform === 'win32' ? 'rd /s /q "%JARVIS_NO_SUCH_VAR%"' : 'rm -rf "$JARVIS_NO_SUCH_VAR"';
+  await assert.rejects(run.execute({ command: wipe }, undefined), /said no/, 'an unclear recursive delete needs a yes');
+  assert.equal(asked.length, 1, 'asked even with skip on');
+  assert.equal(fs.existsSync(file), true);
   fs.rmSync(workdir, { recursive: true, force: true });
 }
 

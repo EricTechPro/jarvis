@@ -12,6 +12,12 @@ final class Wave {
     private static let speed: [Double] = [7.1, 9.3, 6.2, 8.4, 10.1, 7.7, 6.8]
     private static let phase: [Double] = [0, 1.7, 0.6, 2.9, 1.1, 2.2, 0.3]
 
+    // The theme's colours (teal until the app says otherwise): the bars and their glow, the frame, the glass.
+    private static var accent = rgb(0x78ffe2), line = rgb(0x4fbfa9), glass = rgb(0x051214, 0.94)
+    private static func rgb(_ v: Int, _ alpha: CGFloat = 1) -> CGColor {
+        CGColor(srgbRed: CGFloat(v >> 16 & 0xff) / 255, green: CGFloat(v >> 8 & 0xff) / 255, blue: CGFloat(v & 0xff) / 255, alpha: alpha)
+    }
+
     private var panel: NSPanel
     private var bars: [CALayer]
     private var level: CGFloat = 0, target: CGFloat = 0
@@ -52,20 +58,20 @@ final class Wave {
         let root = view.layer!
         let pill = CAShapeLayer()
         pill.path = Self.pixelPill(CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5))
-        pill.fillColor = CGColor(srgbRed: 0x05 / 255, green: 0x12 / 255, blue: 0x14 / 255, alpha: 0.94)
-        pill.strokeColor = CGColor(srgbRed: 0x4f / 255, green: 0xbf / 255, blue: 0xa9 / 255, alpha: 1)
+        pill.fillColor = glass
+        pill.strokeColor = line
         pill.lineWidth = 1
         root.addSublayer(pill)
         let host = CALayer()
         host.frame = root.bounds
-        host.shadowColor = CGColor(srgbRed: 0x78 / 255, green: 1, blue: 0xe2 / 255, alpha: 1)
+        host.shadowColor = accent
         host.shadowOpacity = 0.8
         host.shadowRadius = 3
         host.shadowOffset = .zero
         root.addSublayer(host)
         let bars: [CALayer] = (0 ..< Self.shape.count).map { _ in
             let b = CALayer()
-            b.backgroundColor = CGColor(srgbRed: 0x78 / 255, green: 1, blue: 0xe2 / 255, alpha: 1)
+            b.backgroundColor = accent
             host.addSublayer(b)
             return b
         }
@@ -78,6 +84,20 @@ final class Wave {
     private func rebuildIfScreensChanged() {
         let now = currentScreenKeys()
         guard screensChanged(built: builtScreens, now: now) else { return }
+        rebuild(now)
+    }
+
+    /// The theme changed: bars, frame and glass as "#rrggbb". Anything else is ignored and the colours stay.
+    func setColors(_ hex: [String]) {
+        let v = hex.compactMap { $0.count == 7 && $0.hasPrefix("#") ? Int($0.dropFirst(), radix: 16) : nil }
+        guard v.count == 3, hex.count == 3 else { return }
+        let next = [Self.rgb(v[0]), Self.rgb(v[1]), Self.rgb(v[2], 0.94)]
+        guard next != [Self.accent, Self.line, Self.glass] else { return }
+        (Self.accent, Self.line, Self.glass) = (next[0], next[1], next[2])
+        rebuild(currentScreenKeys())
+    }
+
+    private func rebuild(_ now: [ScreenKey]) {
         let old = panel
         old.orderOut(nil)
         old.contentView = nil

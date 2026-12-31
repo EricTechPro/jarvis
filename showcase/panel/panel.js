@@ -16,7 +16,7 @@
   let state = null, tab = 'home', deferred = false;
   // What's open in the panel itself: a key field (provider id, 'fish' or 'gemini'), the row action waiting for its
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
-  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set(),
+  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, edit: null, draft: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set(),
     // The Connections tab's app library (a Composio-like directory of official MCP servers).
     conn: { open: false, q: '', cat: 'All', keyFor: null, values: {}, methods: {}, setupFor: null, setupValues: {} } };
   let armTimer = 0;
@@ -270,6 +270,7 @@
   // only while the panel is up and each canvas is on screen.
   const LED = [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]];
   const live = new Set();
+  window.Jarvis?.onTheme?.((t) => { for (const { me } of live) me.setPalette(t.pal); });
   let pointer = null; // the cursor in page px, for their eyes
   addEventListener('pointermove', (e) => { pointer = [e.clientX, e.clientY]; }, { passive: true });
   document.addEventListener('mouseleave', () => { pointer = null; });
@@ -297,13 +298,14 @@
     const me = {
       pose: null, look, form,
       kit: Jarvis.ditherKit({
-        id: 'panel', label: 'Panel', matrix: true, pixel: 1.3, glow: 0.55, speed: 80, pal: LED,
+        id: 'panel', label: 'Panel', matrix: true, pixel: 1.3, glow: 0.55, speed: 80, pal: window.Jarvis?.theme?.pal ?? LED,
         // busy: no acts of its own; pose: whatever's going on, except while it's acting something out.
         plugin: (kit) => { K = kit; return { busy: () => true, pose: () => (clock < actUntil ? null : POSES[me.pose]?.(clock) ?? null) }; },
       }).create(env),
       act(name) { if (!K || REDUCED.matches) return; K.startAct(name); actUntil = clock + (ACT_SECS[name] ?? 3); },
       setLook(l) { if (l === me.look) return; me.look = l; me.kit.setLook(l); },
       setForm(f) { if (f === me.form) return; me.form = f; me.kit.setForm(f); },
+      setPalette(pal) { me.kit.setPalette?.(pal); },
       appear(v = 'materialize') { me.kit.appear(REDUCED.matches ? 'crt' : v, w / 2, h * y); },
       step(dt) {
         clock += dt; env.t += dt; env.reduced = REDUCED.matches;
@@ -336,7 +338,7 @@
   // The same size and detail as the look tiles (fewer dots than that and the faces turn to noise).
   const avatar = liveJarvis($('avatar'), 100, 74, { y: 0.55 });
   const QUIPS = { jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?' };
-  let quipTimer = 0, seen = { look: null, update: null, opened: 0 };
+  let quipTimer = 0, seen = { look: null, theme: null, update: null, opened: 0 };
   function quip(text, secs = 2.6) {
     const q = $('saying'), n = $('by');
     clearTimeout(quipTimer);
@@ -344,13 +346,15 @@
     quipTimer = setTimeout(() => { q.classList.remove('on'); n.classList.remove('quiet'); }, secs * 1000);
   }
   function react() {
+    if (state.theme) window.Jarvis?.setTheme?.(state.theme);
     if (!avatar) return;
     avatar.pose = state.busy ? 'think' : state.status.state === 'off' ? 'concerned' : null;
     if (seen.look && state.look !== seen.look) { avatar.setLook(state.look); avatar.act('wave'); quip(QUIPS[state.look] ?? 'Hi!'); }
     else avatar.setLook(state.look);
+    if (seen.theme && state.theme && state.theme !== seen.theme) avatar.act('wave');
     avatar.setForm(state.size);
     if (state.update.available && state.update.available !== seen.update && seen.look) { avatar.act('hype'); quip(`Jarvis ${state.update.available} is here!`); }
-    seen.look = state.look; seen.update = state.update.available;
+    seen.look = state.look; seen.theme = state.theme ?? seen.theme; seen.update = state.update.available;
   }
 
   // ---------------------------------------------------------------- Home
@@ -724,11 +728,38 @@
         toggle('Its models can see images', 'Most servers don\'t say, so tell me.', a.images, () => { a.images = !a.images; render(`img:${ADD}`); }, `img:${ADD}`)) : null);
   }
   function appearancePage() {
-    const tabs = [['look', 'Look'], ['size', 'Size']], t = pageTab('appearance', tabs);
+    const tabs = [['look', 'Look'], ['size', 'Size'], ['theme', 'Theme']], t = pageTab('appearance', tabs);
     const head = el('div', { className: 'mhead' }, tabRow('Appearance', 'look-panel', tabs, t, (id) => { ui.tabs.appearance = id; }));
-    return [head, tabPanel('look-panel', t, t === 'look'
+    const body = t === 'look'
       ? group(null, 'Each look has its own name and voice.', null, lookTiles())
-      : group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS)))];
+      : t === 'size'
+        ? group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS))
+        : group(null, 'The colour of my glow, panel and drawings.', null, themeTiles());
+    return [head, tabPanel('look-panel', t, body)];
+  }
+  // Colour theme presets as pixel tiles showing each preset's five LED levels.
+  function themeTiles() {
+    const list = state.themes ?? (window.Jarvis?.THEMES ?? []).map((x) => [x.id, x.label]);
+    const current = state.theme ?? window.Jarvis?.DEFAULT_THEME ?? 'teal';
+    return el('div', { className: 'themes', role: 'radiogroup', 'aria-label': 'Theme' }, list.map(([id, name]) => {
+      const def = window.Jarvis?.themes?.[id];
+      const on = current === id;
+      const bar = el('span', { className: 'swatches', 'aria-hidden': 'true' }, ...(def?.led ?? []).map((hex, i) => {
+        const s = el('span', { className: `swatch${i >= 3 ? ' glow' : ''}` });
+        s.style.setProperty('--sw', hex);
+        return s;
+      }));
+      if (def) {
+        bar.style.setProperty('--t-bg', def.bg);
+        bar.style.setProperty('--t-line', def.css['--line-hi']);
+      }
+      const b = el('button', {
+        className: 'px themetile', type: 'button', role: 'radio', 'aria-checked': String(on), tabIndex: on ? 0 : -1,
+        'data-k': `theme:${id}`, 'data-tip': on ? `Using ${name}.` : (def?.tip ?? `Switch to ${name}.`),
+        on: { click: () => { if (current !== id) { window.Jarvis?.setTheme?.(id); act(`theme:${id}`); } } },
+      }, bar, el('span', { className: 'name', textContent: name }));
+      return b;
+    }));
   }
   // The looks as live tiles: each one's character, playing, at the size picked below. Kept between renders (a state update mustn't restart
   // them); hovering or focusing one makes it wave; picking it makes it cheer.
@@ -884,7 +915,7 @@
   }
   // Wayland: the commands to bind to keys in the desktop's settings (no app may hold its own shortcuts there).
   // A command shows only after copying it failed, so it can be copied by hand.
-  const BIND_ROWS = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'This panel']];
+  const BIND_ROWS = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['new', 'New chat'], ['list', 'Your list'], ['panel', 'This panel']];
   // Talking to me, and when the mic opens without a key.
   function listeningPage() {
     const v = state.voice;
@@ -896,7 +927,7 @@
       ? group(null, 'Speak instead of typing.', null,
         toggle('Voice control', v.download
           ? (v.download.why ? v.download.why : v.download.status === 'downloading' ? `Downloading the voice model… ${v.download.pct}%` : v.download.status === 'error' ? 'The download failed' : `Needs a ${v.download.size} download`)
-          : v.keys ? `Hold ${v.keys} to talk` : 'Press your talk shortcut to talk', v.on, () => act('voice'), 'voice'),
+          : v.keys ? `Hold ${v.keys} to talk` : state.shortcuts ? 'The talk shortcut is off' : 'Press your talk shortcut to talk', v.on, () => act('voice'), 'voice'),
         v.download && !v.download.why && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry the download' : `Download (${v.download.size})`, () => act('voicedl'), { k: 'voicedl' })) : null,
         micPicker(v),
         v.mac ? toggle('Mute Mac while talking', 'Other sounds go quiet while you talk', v.mute, () => act('mutetalk'), 'mutetalk') : null,
@@ -914,8 +945,117 @@
   }
   // The keys that work from anywhere. On Wayland no app may hold its own, so it lists the commands to bind instead.
   const SHORTCUT_LABELS = { summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
+  const SC_FN_STANDALONE = new Set(['F8', 'F9', 'F10']);
+  const SC_MOD_ORDER = ['Control', 'Alt', 'Shift', 'Command'];
+  const SC_MODS = () => {
+    // No Win key on Windows: Windows keeps all its shortcuts.
+    const mac = state?.os === 'mac', win = state?.os === 'win';
+    return [['Control', mac ? 'Control' : 'Ctrl'], ['Alt', mac ? 'Option' : 'Alt'], ['Shift', 'Shift'], ...(win ? [] : [['Command', mac ? 'Command' : 'Super']])];
+  };
+  const SC_KEYS = [
+    ['Space', 'Space'],
+    ...Array.from({ length: 26 }, (_, i) => { const c = String.fromCharCode(65 + i); return [`Key${c}`, c]; }),
+    ...Array.from({ length: 10 }, (_, i) => [`Digit${i}`, String(i)]),
+    ...Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`]),
+    ['Backquote', '` (Backtick)'], ['Minus', '- (Minus)'], ['Equal', '= (Equals)'],
+    ['BracketLeft', '[ (Left bracket)'], ['BracketRight', '] (Right bracket)'], ['Backslash', '\\ (Backslash)'],
+    ['Semicolon', '; (Semicolon)'], ['Quote', "' (Quote)"], ['Comma', ', (Comma)'],
+    ['Period', '. (Period)'], ['Slash', '/ (Slash)'],
+  ];
+  const SC_VALID_KEYS = new Set(SC_KEYS.map(([k]) => k));
+  const parseAccelDraft = (item) => {
+    if (item.mode === 'hotkey' && typeof item.value === 'string') {
+      const parts = item.value.split('+').filter(Boolean);
+      const key = parts.pop();
+      if (SC_VALID_KEYS.has(key)) return { mods: new Set(parts.filter((m) => SC_MOD_ORDER.includes(m))), key };
+    }
+    const defKey = item.id === 'summon' ? 'KeyS' : item.id === 'snap' ? 'KeyA' : item.id === 'list' ? 'KeyL' : item.id === 'talk' ? 'KeyT' : 'KeyW';
+    // Not Ctrl+Alt on Windows: that's AltGr on many keyboards.
+    return { mods: new Set(['Control', state?.os === 'win' ? 'Shift' : 'Alt']), key: defKey };
+  };
+  const draftAccel = () => {
+    if (!ui.draft) return null;
+    const mods = SC_MOD_ORDER.filter((m) => ui.draft.mods.has(m));
+    const hasPrimary = mods.some((m) => m !== 'Shift');
+    if (!hasPrimary && !(mods.length === 0 && SC_FN_STANDALONE.has(ui.draft.key))) return null;
+    return [...mods, ui.draft.key].join('+');
+  };
+  const needsMod = () => `Add ${state?.os === 'mac' ? 'Control, Option or Command' : 'Ctrl or Alt'}, or use F8, F9 or F10 on their own.`;
+  function toggleEdit(item) {
+    const prev = ui.edit;
+    if (prev === item.id) return closeEdit();
+    const open = () => { ui.edit = item.id; ui.rec = null; ui.draft = parseAccelDraft(item); render(`edit-${item.id}`); act(`shortcut_free:${item.id}`); };
+    return prev ? shutBlock(`sc-edit-${prev}`, open) : open();
+  }
+  function closeEdit() {
+    const id = ui.edit;
+    if (!id) return;
+    shutBlock(`sc-edit-${id}`, () => { if (ui.edit === id) { ui.edit = null; ui.draft = null; render(`edit-${id}`); } });
+  }
+  function shortcutItem(item, { label, pairKind } = {}) {
+    const rec = ui.rec === item.id, editing = ui.edit === item.id, isOff = item.mode === 'off' || item.value === 'off';
+    const c = item.conflict;
+    const row = el('div', { className: `setting${rec ? ' recording' : ''}` },
+      el('span', {}, label, el('small', { textContent: rec ? 'Press the new keys… (Esc cancels)' : item.words, 'aria-live': rec ? 'polite' : null })),
+      el('span', { className: 'row-btns' },
+        link(rec ? 'Cancel' : 'Record', () => { ui.edit = null; ui.draft = null; ui.rec = rec ? null : item.id; render(`rec-${item.id}`); },
+          { k: `rec-${item.id}`, aria: rec ? `Stop recording ${label.toLowerCase()}` : `Record ${label.toLowerCase()}` }),
+        link(editing ? 'Close' : 'Edit', () => toggleEdit(item),
+          { k: `edit-${item.id}`, aria: editing ? `Close editor for ${label.toLowerCase()}` : `Edit ${label.toLowerCase()}` }),
+        !isOff ? link('Turn off', () => { if (ui.edit === item.id) { ui.edit = null; ui.draft = null; } ui.rec = null; act(`shortcut:${item.id}:off`); },
+          { k: `off-${item.id}`, danger: true, aria: `Turn off ${label.toLowerCase()}` }) : null));
+    const alert = c ? el('div', { className: 'px sc-alert', role: 'alert' },
+      el('p', { className: 'sc-alert-msg', textContent: `${c.why} ${!c.kept ? 'It won’t work until that app lets go of it, or you pick another.' : isOff ? 'Kept it off.' : `Kept ${item.words}.`}` }),
+      el('div', { className: 'sc-chips' },
+        ...(c.suggestions ?? []).map((s) => btn(`Use ${s.words}`, () => act(`shortcut:${item.id}:${s.accel}`), { kind: 'ghost mini', k: `sc-fix-${item.id}-${s.accel}` })),
+        link('Dismiss', () => act(`shortcut_dismiss:${item.id}`), { k: `sc-dismiss-${item.id}`, aria: `Dismiss conflict for ${label.toLowerCase()}` }))) : null;
+    const warn = item.warn && !rec ? el('p', { className: 'sub sc-warn', textContent: item.warn }) : null;
+    const draft = editing ? (ui.draft ?? (ui.draft = parseAccelDraft(item))) : null;
+    const accel = editing ? draftAccel() : null;
+    const verb = pairKind === 'hold' ? 'Hold' : 'Tap';
+    const freeLabel = state?.os === 'mac' ? 'Available on your Mac right now' : 'Available on your PC right now';
+    const editor = el('div', { className: 'px sc-editor', hidden: !editing, 'data-anim': `sc-edit-${item.id}` },
+      editing ? [
+        el('p', { className: 'sub sc-sub', textContent: 'Custom shortcut' }),
+        el('div', { className: 'sc-custom' },
+          el('div', { className: 'sc-mods', role: 'group', 'aria-label': `Modifiers for ${label}` },
+            SC_MODS().map(([m, text]) => el('button', {
+              className: 'px btn ghost mini sc-mod', type: 'button', 'aria-pressed': String(draft.mods.has(m)),
+              'data-k': `sc-mod-${item.id}-${m}`,
+              on: { click: () => { if (draft.mods.has(m)) draft.mods.delete(m); else draft.mods.add(m); render(`sc-mod-${item.id}-${m}`); } },
+            }, text))),
+          el('span', { className: 'px field select sc-key' },
+            el('select', { 'aria-label': `Key for ${label}`, 'data-k': `sc-key-${item.id}`,
+              on: { change: (e) => { draft.key = e.target.value; render(`sc-key-${item.id}`); } } },
+              SC_KEYS.map(([code, name]) => el('option', { value: code, textContent: name, selected: code === draft.key })))),
+          btn('Apply', () => {
+            if (!accel) { note(needsMod(), true); return; }
+            ui.edit = null; ui.draft = null;
+            act(`shortcut:${item.id}:${accel}`);
+          }, { kind: 'primary mini', k: `sc-apply-${item.id}`, disabled: !accel })),
+        ...(item.free?.length ? [
+          el('p', { className: 'sub sc-sub', textContent: freeLabel }),
+          el('div', { className: 'sc-chips' },
+            item.free.map((f) => btn(f.words, () => { ui.edit = null; ui.draft = null; act(`shortcut:${item.id}:${f.accel}`); },
+              { kind: 'ghost mini', k: `sc-free-${item.id}-${f.accel}` }))),
+        ] : []),
+        ...(item.pairs?.length ? [
+          el('p', { className: 'sub sc-sub', textContent: `${verb} a pair` }),
+          el('div', { className: 'sc-chips' },
+            item.pairs.map(([id, words]) => {
+              const on = item.mode === 'pair' && item.value === id;
+              return el('button', {
+                className: 'px chord sc-pair', type: 'button', 'aria-pressed': String(on),
+                'data-k': `sc-pair-${item.id}-${id}`,
+                on: { click: () => { ui.edit = null; ui.draft = null; act(`shortcut:${item.id}:pair:${id}`); } },
+              }, el('span', { className: 'px cap', textContent: `${verb} ${words}` }));
+            })),
+        ] : []),
+      ] : null);
+    return el('div', { className: 'sc-item' }, row, alert, warn, editor);
+  }
   function shortcutsPage() {
-    const b = state.bind, sc = state.shortcuts, w = state.writeKeys;
+    const b = state.bind, sc = state.shortcuts;
     if (b) {
       return [group('Shortcuts', 'Add these as custom shortcuts in your keyboard settings, with any keys you like.', null,
         BIND_ROWS.filter(([k]) => b[k]).map(([k, label]) => el('div', { className: 'setting' },
@@ -924,23 +1064,15 @@
     }
     if (!sc) return [group('Shortcuts', 'This computer doesn’t allow shortcuts that work from anywhere.', null)];
     return [
-      sc.talk ? group('Talk', 'Hold two keys to talk. Tap them to talk hands-free.', null,
-        picks('Talk keys', sc.talk.pairs, sc.talk.value, (x) => act(`talk:${x}`), 'talk',
-          Object.fromEntries(sc.talk.pairs.map(([id, keys]) => [id, `Hold ${keys} to talk. If they’re your typing keys, the two swap.`])))) : null,
+      sc.talk ? group('Talk', 'Hold to talk, or tap to talk hands-free.', null,
+        shortcutItem(sc.talk, { label: 'Talk', pairKind: 'hold' })) : null,
       sc.highlight ? group('Highlight', 'Hold two keys and move the cursor round something to show me.', null,
         el('div', { className: 'setting' }, el('span', {}, sc.highlight.words ?? 'Off',
           el('small', { className: 'wrap', textContent: sc.highlight.note })))) : null,
-      w ? group('Type to me', 'Tap two keys together to open a text box by the cursor.', null,
-        picks('Type-to-ask keys', [...w.pairs, ['off', 'Off']], w.value, (x) => act(`write:${x}`), 'write',
-          Object.fromEntries([...w.pairs.map(([id, keys]) => [id, `Tap ${keys} together, anywhere, to type to me.`]),
-            ['off', 'No tap opens the text box, so the keys stay free for other apps. The Ask button on Home still opens it.']]))) : null,
-      group('Other keys', 'Press Change, then the new keys. Esc cancels.', null,
-        sc.keys.map(({ id, words }) => {
-          const rec = ui.rec === id, label = SHORTCUT_LABELS[id] ?? id;
-          return el('div', { className: `setting${rec ? ' recording' : ''}` },
-            el('span', {}, label, el('small', { textContent: rec ? 'Press the new keys…' : words, 'aria-live': rec ? 'polite' : null })),
-            link(rec ? 'Cancel' : 'Change', () => { ui.rec = rec ? null : id; render(`rec-${id}`); }, { k: `rec-${id}`, aria: rec ? `Stop changing the keys for ${label.toLowerCase()}` : `Change the keys for ${label.toLowerCase()}` }));
-        })),
+      sc.write ? group('Type to me', 'Open a text box beside your cursor from anywhere.', null,
+        shortcutItem(sc.write, { label: 'Type to me', pairKind: 'tap' })) : null,
+      group('Other keys', 'Record, edit, pick a free combo, or turn any shortcut off.', null,
+        sc.keys.map((k) => shortcutItem(k, { label: SHORTCUT_LABELS[k.id] ?? k.id }))),
     ];
   }
   // Things I do on my own through the day.
@@ -1108,6 +1240,30 @@
     fit();
     renderConnSetup();
   }
+  function durationSetting({ id, label, hint, aria, value, max }) {
+    const input = el('input', {
+      type: 'number', min: 1, max, step: 'any', value: value ?? '', placeholder: 'Auto', inputMode: 'decimal', autocomplete: 'off',
+      'aria-label': aria,
+      on: { keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } } },
+    });
+    const apply = () => {
+      if (!input.validity.valid) return input.reportValidity();
+      act(`${id}:${input.value.trim() || 'auto'}`);
+    };
+    return el('div', { className: 'setting' },
+      el('span', {}, label, el('small', { textContent: hint })),
+      el('div', { className: 'duration' },
+        el('div', { className: 'px field' }, input),
+        btn('Apply', apply, { kind: 'ghost mini', k: id, aria: `Apply ${label.toLowerCase()}` })));
+  }
+  function replySetting() {
+    const max = state.replySecsMax ?? 300;
+    return durationSetting({ id: 'replysecs', label: 'Reply bubble duration', hint: `1–${max} seconds · empty = automatic`, aria: 'Reply bubble duration in seconds', value: state.replySecs, max });
+  }
+  function panelSetting() {
+    const max = state.panelSecsMax ?? 300;
+    return durationSetting({ id: 'panelsecs', label: 'Results card duration', hint: `1–${max} seconds · empty = automatic (60 seconds)`, aria: 'Results card duration in seconds', value: state.panelSecs, max });
+  }
   // What I may do, and when I start.
   function generalPage() {
     return [
@@ -1116,6 +1272,8 @@
         state.notch != null ? group('Where I appear', 'Beside your cursor, or from the top of the screen.', null,
           picks('Where I appear', [['off', 'Beside the cursor'], ['drop', 'Capsule'], ...(state.notchReal ? [['spread', 'Notch']] : [])], state.notch, (x) => act(`notch_${x}`), 'notch',
             { off: 'Everything beside your cursor, as usual.', spread: 'Everything in the notch, widening sideways.', drop: state.notchReal ? 'Everything in a capsule that drops from the notch.' : 'Everything in a capsule at the top of the screen.' })) : null,
+        replySetting(),
+        panelSetting(),
         state.gameMode != null ? toggle('Game mode', 'In a fullscreen game, I move to a panel at the edge of the screen.', state.gameMode, () => act('gamemode'), 'gamemode') : null,
         toggle('Allow file edits and commands', 'Change files and run commands', state.actions, () => act('actions'), 'actions'),
         state.actions ? toggle('Skip Allow prompts', 'Go ahead without asking first. Blocked steps stay blocked.', state.skipAllow, () => act('skipallow'), 'skipallow') : null,
@@ -1358,7 +1516,7 @@
     const changed = name !== tab;
     if (!changed && !focus) return;
     tab = name;
-    disarm(); ui.key = null; ui.rec = null;
+    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null;
     for (const t of TABS) {
       if (t === name) navi(t).setAttribute('aria-current', 'page'); else navi(t).removeAttribute('aria-current');
       $(`pane-${t}`).hidden = t !== name;
@@ -1379,8 +1537,8 @@
     const j = e.key === 'ArrowDown' ? (i + 1) % n : e.key === 'ArrowUp' ? (i + n - 1) % n : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1;
     if (j >= 0) { e.preventDefault(); show(TABS[j], true); }
   });
-  // Changing a shortcut on the Shortcuts page: the next key with Control, Option (Alt) or Command (Win) is the new one.
-  const KEY_CODE = /^(Key[A-Z]|Digit\d|F\d{1,2}|Space|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/;
+  // Changing a shortcut on the Shortcuts page: any key with Control/Alt/Command, or F8, F9 or F10 alone.
+  const KEY_CODE = /^(Key[A-Z]|Digit\d|F(?:[1-9]|1[0-2])|Space|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/;
   document.addEventListener('keydown', (e) => {
     const which = ui.rec;
     if (!which) return;
@@ -1388,7 +1546,8 @@
     if (e.key === 'Escape') { ui.rec = null; render(`rec-${which}`); return; }
     if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key) || !KEY_CODE.test(e.code)) return;
     const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Command'].filter(Boolean);
-    if (!mods.some((x) => x !== 'Shift')) { note(state.os === 'mac' ? 'Hold Control, Option or Command too.' : 'Hold Ctrl or Alt too.', true); return; }
+    const ok = mods.some((x) => x !== 'Shift') || (mods.length === 0 && SC_FN_STANDALONE.has(e.code));
+    if (!ok) { note(needsMod(), true); return; }
     ui.rec = null;
     act(`shortcut:${which}:${[...mods, e.code].join('+')}`);
     render(`rec-${which}`);
@@ -1396,7 +1555,7 @@
   // Radio groups: arrows move the choice, like the setup guide's.
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !e.defaultPrevented && tipFor) { e.preventDefault(); hideTip(); return; }
-    if (e.key === 'Escape' && !e.defaultPrevented) { const was = ui.arm; if (ui.key) closeKey(); else if (disarm()) render(was ?? undefined); else hide(); return; }
+    if (e.key === 'Escape' && !e.defaultPrevented) { const was = ui.arm; if (ui.edit) closeEdit(); else if (ui.key) closeKey(); else if (disarm()) render(was ?? undefined); else hide(); return; }
     const tl = e.target.closest?.('[role="tablist"]');
     if (tl && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
       e.preventDefault();
@@ -1437,7 +1596,7 @@
     render(null, true);
   };
   window.__panelShut = () => {
-    disarm(); ui.key = null; unarmQuit();
+    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null; unarmQuit();
     body.classList.remove('opening');
     if (REDUCED.matches) { body.classList.add('shut'); return; }
     body.classList.add('shutting');
@@ -1532,6 +1691,7 @@
       ],
       name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
+      theme: q.get('theme') || 'teal', themes: (window.Jarvis?.THEMES ?? []).map((x) => [x.id, x.label]),
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?nolive: a computer that can't run Live, with Live saved.
       liveOk: !q.has('nolive'), liveSaved: q.has('nolive'),
@@ -1563,8 +1723,19 @@
       fallbacks: { on: true, slots: ['gemini:gemini-3.8-flash', ''], limited: [{ label: 'Claude', until: at + 40 * 60e3 }], using: 'gemini:gemini-3.8-flash' },
       // Effort per slot: '' is automatic (low); computer use is set to High, and backup 1 (Gemini, which only thinks at High) too.
       efforts: { default: '', computer: 'high', code: '', agents: '', draw: '', web: '', backup1: 'high', backup2: '' },
-      voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' }, shortcuts: { talk: { value: 'control+option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] }, keys: [{ id: 'summon', words: 'Control+Option+S' }, { id: 'snap', words: 'Control+Option+A' }, { id: 'list', words: 'Control+Option+L' }] }, writeKeys: { value: 'option+command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] },
+      voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' },
+      shortcuts: {
+        talk: { id: 'talk', mode: 'pair', value: 'control+option', words: 'Control+Option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']], free: [{ accel: 'F8', words: 'F8' }, { accel: 'Control+Alt+KeyT', words: 'Control+Option+T' }], conflict: null },
+        write: { id: 'write', mode: 'pair', value: 'option+command', words: 'Option+Command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']], free: [{ accel: 'Control+Alt+KeyW', words: 'Control+Option+W' }, { accel: 'F9', words: 'F9' }], conflict: null },
+        keys: [
+          { id: 'summon', mode: 'hotkey', value: 'Control+Alt+KeyS', words: 'Control+Option+S', free: [{ accel: 'Control+Shift+KeyS', words: 'Control+Shift+S' }, { accel: 'F10', words: 'F10' }], conflict: null },
+          { id: 'snap', mode: 'hotkey', value: 'Control+Alt+KeyA', words: 'Control+Option+A', free: [{ accel: 'Control+Alt+KeyX', words: 'Control+Option+X' }, { accel: 'F10', words: 'F10' }], conflict: q.get('conflict') === 'snap' ? { which: 'snap', accel: 'Control+Shift+KeyA', words: 'Control+Shift+A', why: 'Another app already uses Control+Shift+A.', kept: true, suggestions: [{ accel: 'Control+Alt+KeyX', words: 'Control+Option+X' }, { accel: 'F10', words: 'F10' }] } : null },
+          { id: 'list', mode: 'hotkey', value: 'Control+Alt+KeyL', words: 'Control+Option+L', free: [{ accel: 'Control+Shift+KeyL', words: 'Control+Shift+L' }, { accel: 'Control+Alt+KeyK', words: 'Control+Option+K' }], conflict: null },
+        ],
+      },
       sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
+      replySecs: q.has('replysecs') ? Number(q.get('replysecs')) : null, replySecsMax: 300,
+      panelSecs: q.has('panelsecs') ? Number(q.get('panelsecs')) : null, panelSecsMax: 300,
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
     };
@@ -1609,6 +1780,7 @@
       if (args.msg?.type === 'copy_problem') setTimeout(() => window.__panel({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }), 150);
       const id = args.msg?.id ?? '';
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('theme:')) { s.theme = id.slice(6); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'secondbrainclear') { s.secondBrain = { saved: null, using: null, missing: false, found: [] }; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
@@ -1632,11 +1804,29 @@
       if (s.voice && id.startsWith('listensecs:')) { s.voice.listenSecs = Number(id.slice(11)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       const allow = /^mcp:(allow|ask):(.+)$/.exec(id);
       if (allow) { const c = s.connections.find((x) => x.name === allow[2]); if (c) c.alwaysAllow = allow[1] === 'allow'; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('replysecs:')) { const raw = id.slice(10); s.replySecs = raw === 'auto' ? null : Number(raw); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('panelsecs:')) { const raw = id.slice(10); s.panelSecs = raw === 'auto' ? null : Number(raw); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       // Removing a row (a skill, connection, job, fact or commitment) comes back as new state, as from the sidecar.
       const gone = [[/^skill:forget:(.+)$/, 'skills', (x, v) => x.slug === v], [/^mcp:remove:(.+)$/, 'connections', (x, v) => x.name === v], [/^job:remove:(.+)$/, 'jobs', (x, v) => x.id === v],
         [/^forget:(.+)$/, 'facts', (x, v) => x.id === v], [/^(?:done|drop):(.+)$/, 'commitments', (x, v) => x.id === v]].find(([re]) => re.test(id));
       if (gone) { const v = id.match(gone[0])[1]; s[gone[1]] = s[gone[1]].filter((x) => !gone[2](x, v)); setTimeout(() => window.__panel({ kind: 'state', state: s }), Number(q.get('lag') ?? 120)); }
       if (id.startsWith('look:')) { s.look = id.slice(5); s.name = s.looks.find(([v]) => v === s.look)?.[1] ?? s.name; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('shortcut:')) {
+        const [, which, ...rest] = id.split(':'), spec = rest.join(':');
+        const slot = which === 'talk' ? s.shortcuts.talk : which === 'write' ? s.shortcuts.write : s.shortcuts.keys.find((k) => k.id === which);
+        if (slot) {
+          slot.conflict = null;
+          if (spec === 'off') { slot.mode = 'off'; slot.value = 'off'; slot.words = 'Off'; }
+          else if (spec.startsWith('pair:')) { const p = spec.slice(5); slot.mode = 'pair'; slot.value = p; slot.words = slot.pairs?.find(([v]) => v === p)?.[1] ?? p; }
+          else { slot.mode = 'hotkey'; slot.value = spec; slot.words = spec.replace(/Key|Digit/g, ''); }
+          setTimeout(() => window.__panel({ kind: 'state', state: s }), 80);
+        }
+      }
+      if (id.startsWith('shortcut_dismiss:')) {
+        const which = id.slice(17);
+        const slot = which === 'talk' ? s.shortcuts.talk : which === 'write' ? s.shortcuts.write : s.shortcuts.keys.find((k) => k.id === which);
+        if (slot) { slot.conflict = null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 80); }
+      }
       return null;
     };
   }

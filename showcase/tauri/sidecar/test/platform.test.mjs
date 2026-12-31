@@ -1,7 +1,7 @@
 // What the model is told about each system, and which features each one gets. Run: npm test
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { canCircle, canLive, canSnap, micSettingsUrl, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, oldCpu, platformLine, highlightChord, samePair, seesPointer, writeChord, writeChords } from '../platform.mjs';
+import { canCircle, canLive, canSnap, micSettingsUrl, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, oldCpu, platformLine, highlightChord, samePair, seesPointer, writeChord, writeChords, defaultKeys, hotkeySlot, normalizeShortcut, shortcutClash, talkChord, validShortcut } from '../platform.mjs';
 
 const win = platformLine('win32', { arch: 'x64', release: '10.0.22631' });
 assert.match(win, /^Platform: Windows 11 on x64\./);
@@ -83,7 +83,7 @@ assert.match(micTrouble('win32', 'failed', 'unsupported sample format I48'), /\(
 assert.ok(micTrouble('win32', 'failed', 'x'.repeat(500)).length < 300, 'the system\'s words are cut short');
 for (const r of ['busy', 'blocked', 'lost', 'failed']) assert.ok(!/can't find a microphone/.test(micTrouble('win32', r)), `${r} isn't reported as a missing mic`);
 
-// The type-to-ask shortcut: a tap of two modifier keys, never the pair that talks.
+// The type-to-ask shortcut: a tap of two modifier keys (or a shortcut with a key), never the pair that talks.
 const TALK = ['control', 'option'];
 assert.deepEqual(writeChord('darwin', TALK, undefined), ['option', 'command'], 'the Mac default, also for a config from before the shortcut');
 assert.deepEqual(writeChord('win32', TALK, undefined), ['control', 'shift'], 'the PC default');
@@ -102,6 +102,41 @@ for (const p of ['darwin', 'win32', 'linux']) {
 }
 assert.ok(!writeChords('win32').some((c) => c.includes('command')) && !writeChords('linux').some((c) => samePair(c, ['option', 'shift'])), 'no Win key and no Alt+Shift on a PC');
 assert.ok(samePair(['a', 'b'], ['b', 'a']) && !samePair(['a', 'b'], ['a', 'c']) && !samePair(['a', 'a'], ['a', 'b']) && !samePair(null, ['a', 'b']));
+
+// Shortcuts with a key. A fresh install on Windows gets Ctrl+Shift: Ctrl+Alt is AltGr on many keyboards.
+assert.deepEqual(defaultKeys('win32'), { talk: TALK, summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA', list: 'Control+Shift+KeyL' });
+assert.deepEqual(defaultKeys('linux'), { talk: TALK, summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA', list: 'Control+Alt+KeyL' });
+assert.deepEqual(defaultKeys('darwin').highlight, ['control', 'command']);
+assert.deepEqual(writeChord('win32', TALK, undefined), ['control', 'shift'], 'type-to-ask is still a tap of Ctrl+Shift there');
+assert.equal(normalizeShortcut('alt+ctrl+a'), 'Control+Alt+KeyA');
+assert.equal(normalizeShortcut('Shift+Alt+Space'), 'Alt+Shift+Space');
+for (const ok of ['F8', 'F9', 'F10', 'Alt+KeyJ', 'Control+Space', 'Command+Period', 'Control+Shift+Backquote', 'Control+F12']) assert.ok(validShortcut(ok), `${ok} is valid`);
+for (const bad of ['KeyA', 'Shift+KeyA', 'F1', 'F7', 'F11', 'F12', 'Control+F13', 'Shift+F8', '', 'Control+', null, 7, ['control']]) assert.ok(!validShortcut(bad), `${bad} is rejected`);
+
+// What people already saved stays exactly that.
+for (const p of ['darwin', 'win32', 'linux']) {
+  for (const pair of [['option', 'control'], ['shift', 'command'], ['option', 'shift']]) assert.deepEqual(talkChord(p, pair), pair, `${p}: a saved talk pair, on offer or not`);
+  for (const bad of [undefined, null, [], ['control'], ['control', 'control'], ['control', 'hyper'], 'nope']) assert.deepEqual(talkChord(p, bad), TALK, `${p}: ${bad} is the default`);
+  for (const kept of ['Control+Alt+KeyS', 'Control+Shift+KeyS', 'Command+KeyJ', 'Alt+Space', 'Control+Alt+ArrowUp', 'Control+F13', 'Command+Enter']) assert.equal(hotkeySlot(kept, 'X'), kept, `${p}: ${kept} is kept`);
+}
+assert.deepEqual(writeChord('win32', TALK, ['shift', 'control']), ['control', 'shift'], 'in any order');
+assert.deepEqual(writeChord('win32', ['shift', 'control'], undefined), TALK, 'a talk pair on its default moves it');
+assert.equal(talkChord('win32', 'off'), null);
+assert.equal(talkChord('win32', 'F8'), 'F8');
+assert.equal(writeChord('win32', TALK, 'F9'), 'F9');
+assert.equal(writeChord('win32', 'F8', 'off'), null);
+assert.equal(hotkeySlot('off', 'X'), null);
+for (const bad of [undefined, null, 'bad', 'Shift+KeyA', 'KeyA', 5]) assert.equal(hotkeySlot(bad, 'X'), 'X');
+
+// Shortcuts that clash with AltGr warn; ones the system keeps are refused.
+const level = (p, a) => shortcutClash(p, a)?.level ?? null;
+for (const a of ['Control+Alt+KeyS', 'Control+Alt+KeyQ', 'Control+Alt+Shift+Digit2']) assert.equal(level('win32', a), 'warn', `win32 ${a}: AltGr`);
+assert.equal(level('win32', 'Control+Alt+F9'), null, 'AltGr types nothing with a function key');
+for (const a of ['Command+KeyL', 'Control+Command+KeyS', 'Alt+F4', 'Alt+Space', 'Control+F12', 'Control+KeyC']) assert.equal(level('win32', a), 'block', `win32 ${a}`);
+for (const a of ['Command+Space', 'Command+KeyQ', 'Shift+Command+Digit4', 'Control+Space', 'Command+KeyV', 'Control+Command+KeyQ']) assert.equal(level('darwin', a), 'block', `darwin ${a}`);
+for (const a of ['Alt+KeyS', 'Alt+Shift+KeyA']) assert.equal(level('darwin', a), 'warn', `darwin ${a} types a character`);
+for (const a of ['Control+Alt+F2', 'Alt+F4', 'Control+KeyV']) assert.equal(level('linux', a), 'block', `linux ${a}`);
+for (const p of ['darwin', 'win32', 'linux']) for (const w of ['summon', 'snap', 'list']) assert.equal(shortcutClash(p, defaultKeys(p)[w]), null, `${p}: the default ${w} clashes with nothing`);
 
 // The highlight keys (held to circle part of the screen): ⌃⌘ on a Mac, never the talk or type-to-ask pair. A clash
 // falls back to ⌥⇧, and when that is taken too there is no highlight. Off the Mac there is none yet.

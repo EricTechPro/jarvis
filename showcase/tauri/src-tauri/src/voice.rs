@@ -6,17 +6,37 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::Child;
 use std::sync::atomic::AtomicU32;
 
+/// The shortcuts that can be a key, by slot number.
+pub(crate) const SLOTS: [&str; 5] = ["summon", "snap", "list", "write", "talk"];
+
 /// Id of the registered show/hide hotkey, read by the hotkey event handler.
 static SUMMON_ID: AtomicU32 = AtomicU32::new(0);
 /// Id of the registered "ask about an area" hotkey.
 static SNAP_ID: AtomicU32 = AtomicU32::new(0);
 static LIST_ID: AtomicU32 = AtomicU32::new(0);
+/// Id of the registered "type to me" hotkey (when bound to an accelerator instead of a modifier tap).
+static WRITE_ID: AtomicU32 = AtomicU32::new(0);
+/// Id of the registered "talk" hotkey (when bound to an accelerator instead of a modifier pair).
+static TALK_ID: AtomicU32 = AtomicU32::new(0);
 /// Id of the Esc hotkey, held only while Jarvis is on screen (0 when it isn't).
 static ESC_ID: AtomicU32 = AtomicU32::new(0);
 
+static ID_SLOTS: [&AtomicU32; SLOTS.len()] = [&SUMMON_ID, &SNAP_ID, &LIST_ID, &WRITE_ID, &TALK_ID];
+
+/// Why a shortcut couldn't be taken. reason: "external_app" (most likely another app has it), "jarvis_slot", "invalid" or "unavailable".
+#[derive(Debug)]
+pub(crate) struct HotkeyError {
+    pub(crate) reason: &'static str,
+    pub(crate) message: String,
+}
+
+fn hotkey_error(reason: &'static str, message: impl ToString) -> HotkeyError {
+    HotkeyError { reason, message: message.to_string() }
+}
+
 thread_local! {
-    // The hotkey manager must live on the main thread; it also owns the current show/hide hotkey.
-    static HOTKEYS: RefCell<Option<(global_hotkey::GlobalHotKeyManager, [Option<global_hotkey::hotkey::HotKey>; 3])>> = const { RefCell::new(None) };
+    // The hotkey manager must live on the main thread; it also owns the registered global hotkeys.
+    static HOTKEYS: RefCell<Option<(global_hotkey::GlobalHotKeyManager, [Option<global_hotkey::hotkey::HotKey>; SLOTS.len()])>> = const { RefCell::new(None) };
     // The overlays that have Jarvis (or its card, or its ask field) on screen right now.
     static ESC_UP: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
 }
@@ -137,23 +157,36 @@ fn cancel_voice(app: &AppHandle) {
     to_voice(app, &json!({ "cmd": "cancel" }));
 }
 
-/// Show/hide shortcut (default ⌃⌥S): brings the sidekick forward, or sends it away if it's out.
+/// The global shortcuts (SLOTS), plus Esc while an overlay is open.
 /// Must run on the main thread.
 pub(crate) fn init_hotkeys(app: &AppHandle) {
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
     match GlobalHotKeyManager::new() {
-        Ok(m) => HOTKEYS.with(|h| *h.borrow_mut() = Some((m, [None, None, None]))),
+        Ok(m) => HOTKEYS.with(|h| *h.borrow_mut() = Some((m, [None, None, None, None, None]))),
         Err(e) => return eprintln!("hotkeys unavailable: {e}"),
     }
     let app = app.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+        let id = e.id();
+        if id == 0 {
+            return;
+        }
+        let talk = id == TALK_ID.load(Ordering::Relaxed);
+        if e.state() == HotKeyState::Released {
+            if talk {
+                let app2 = app.clone();
+                let _ = app.run_on_main_thread(move || to_voice(&app2, &json!({ "cmd": "talk_up" })));
+            }
+            return;
+        }
         if e.state() != HotKeyState::Pressed {
             return;
         }
-        let summon = e.id() == SUMMON_ID.load(Ordering::Relaxed);
-        let snap = e.id() == SNAP_ID.load(Ordering::Relaxed);
-        let list = e.id() == LIST_ID.load(Ordering::Relaxed);
-        let esc = e.id() != 0 && e.id() == ESC_ID.load(Ordering::Relaxed);
+        let summon = id == SUMMON_ID.load(Ordering::Relaxed);
+        let snap = id == SNAP_ID.load(Ordering::Relaxed);
+        let list = id == LIST_ID.load(Ordering::Relaxed);
+        let write = id == WRITE_ID.load(Ordering::Relaxed);
+        let esc = id == ESC_ID.load(Ordering::Relaxed);
         if esc {
             // The panel has the keyboard: Esc closes it, as it would without this hotkey.
             let app2 = app.clone();
@@ -167,17 +200,27 @@ pub(crate) fn init_hotkeys(app: &AppHandle) {
             });
             return;
         }
-        if !summon && !snap && !list {
+        if talk {
+            // The helper hears a tap or a hold in these two, as it does with the talk chord.
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || to_voice(&app2, &json!({ "cmd": "talk_down" })));
+            return;
+        }
+        if !summon && !snap && !list && !write {
             return;
         }
         let app2 = app.clone();
         let _ = app.run_on_main_thread(move || {
-            // Both shortcuts share modifiers with the talk chord; that press wasn't a request to talk.
+            // Shortcuts may share modifiers with the talk chord; that press wasn't a request to talk.
             cancel_voice(&app2);
             if summon {
                 to_overlays(&app2, &json!({ "kind": "summon" }));
             } else if list {
                 to_sidecar(&app2, &json!({ "type": "show_list" }));
+            } else if write {
+                if !ONBOARDING.load(Ordering::Relaxed) {
+                    to_sidecar(&app2, &json!({ "type": "write_tap" }));
+                }
             } else {
                 to_sidecar(&app2, &json!({ "type": "snap" }));
             }
@@ -185,21 +228,32 @@ pub(crate) fn init_hotkeys(app: &AppHandle) {
     }));
 }
 
-/// Swaps one global shortcut (0 = show/hide, 1 = ask about an area, 2 = show the list). On failure (bad format, or
-/// another app owns it) the old one stays.
-pub(crate) fn set_hotkey(slot: usize, accel: &str) -> Result<(), String> {
+/// Lets go of one global shortcut (off, or a pair of modifiers now). Must run on the main thread.
+pub(crate) fn clear_hotkey(slot: usize) {
+    HOTKEYS.with(|h| {
+        if let Some((manager, keys)) = h.borrow_mut().as_mut() {
+            if let Some(old) = keys[slot].take() {
+                let _ = manager.unregister(old);
+            }
+        }
+    });
+    ID_SLOTS[slot].store(0, Ordering::Relaxed);
+}
+
+/// Swaps one global shortcut (a place in SLOTS). On failure (bad format, or another app owns it) the old one stays.
+pub(crate) fn set_hotkey(slot: usize, accel: &str) -> Result<(), HotkeyError> {
     use global_hotkey::hotkey::HotKey;
-    let new: HotKey = accel.parse().map_err(|e| format!("{e}"))?;
-    let id_slot = [&SUMMON_ID, &SNAP_ID, &LIST_ID][slot];
+    let new: HotKey = accel.parse().map_err(|e| hotkey_error("invalid", e))?;
+    let id_slot = ID_SLOTS[slot];
     HOTKEYS.with(|h| {
         let mut h = h.borrow_mut();
-        let Some((manager, keys)) = h.as_mut() else { return Err("hotkeys unavailable".to_string()) };
+        let Some((manager, keys)) = h.as_mut() else { return Err(hotkey_error("unavailable", "hotkeys unavailable")) };
         let current = keys[slot];
         if current.map(|c| c.id()) == Some(new.id()) {
             return Ok(());
         }
         if keys.iter().enumerate().any(|(i, k)| i != slot && k.map(|c| c.id()) == Some(new.id())) {
-            return Err("already used by the other Jarvis shortcut".to_string());
+            return Err(hotkey_error("jarvis_slot", "already used by another Jarvis shortcut"));
         }
         if let Some(old) = current {
             let _ = manager.unregister(old);
@@ -214,9 +268,52 @@ pub(crate) fn set_hotkey(slot: usize, accel: &str) -> Result<(), String> {
                 if let Some(old) = current {
                     let _ = manager.register(old);
                 }
-                Err(format!("{e}"))
+                Err(hotkey_error("external_app", e))
             }
         }
+    })
+}
+
+/// Shortcuts worth offering for a slot, the best first. On Windows never Ctrl+Alt, which is AltGr on many keyboards;
+/// on a Mac never Option without Control or Command, which types characters. platform.mjs `shortcutClash` has the rules.
+fn candidates(slot: usize) -> Vec<String> {
+    let mods: &[&str] = if cfg!(windows) {
+        &["Control+Shift", "Alt+Shift"]
+    } else if cfg!(target_os = "macos") {
+        &["Control+Alt", "Control+Shift", "Control+Alt+Shift"]
+    } else {
+        &["Control+Alt", "Control+Shift", "Alt+Shift"]
+    };
+    let keys: [&str; 3] = match SLOTS[slot] {
+        "summon" => ["KeyS", "KeyJ", "KeyH"],
+        "snap" => ["KeyA", "KeyX", "KeyG"],
+        "list" => ["KeyL", "KeyK", "KeyU"],
+        "write" => ["KeyW", "Space", "KeyY"],
+        _ => ["KeyT", "KeyV", "KeyB"],
+    };
+    let mut out: Vec<String> = keys.iter().flat_map(|k| mods.iter().map(move |m| format!("{m}+{k}"))).collect();
+    // The plain function keys go among the first few.
+    out.insert(3, "F9".to_owned());
+    out.insert(5, if SLOTS[slot] == "talk" { "F8" } else { "F10" }.to_owned());
+    out
+}
+
+/// Up to `count` shortcuts nobody holds right now: each is taken for a moment to find out. Must run on the main thread.
+/// One slot at a time, since on X11 every try waits for the hotkey thread (up to 50 ms).
+pub(crate) fn free_hotkeys(slot: usize, count: usize) -> Vec<String> {
+    use global_hotkey::hotkey::HotKey;
+    HOTKEYS.with(|h| {
+        let h = h.borrow();
+        let Some((manager, keys)) = h.as_ref() else { return Vec::new() };
+        let free = |accel: &String| {
+            let Ok(key) = accel.parse::<HotKey>() else { return false };
+            if keys.iter().flatten().any(|k| k.id() == key.id()) || manager.register(key).is_err() {
+                return false;
+            }
+            let _ = manager.unregister(key);
+            true
+        };
+        candidates(slot).into_iter().filter(free).take(count).collect()
     })
 }
 
@@ -418,5 +515,34 @@ mod tests {
     #[test]
     fn other_helper_lines_take_the_usual_path() {
         assert_eq!(live_line(&json!({ "type": "final", "text": "hi" })), None);
+    }
+
+    #[test]
+    fn every_offered_shortcut_parses_and_none_is_altgr_on_windows() {
+        use global_hotkey::hotkey::HotKey;
+        for slot in 0..SLOTS.len() {
+            let all = candidates(slot);
+            assert!(all.len() > 6);
+            for accel in &all {
+                assert!(accel.parse::<HotKey>().is_ok(), "{accel}");
+                assert!(!cfg!(windows) || !accel.starts_with("Control+Alt"), "{accel} is AltGr on many keyboards");
+            }
+            let ids: std::collections::HashSet<u32> = all.iter().filter_map(|a| a.parse::<HotKey>().ok()).map(|k| k.id()).collect();
+            assert_eq!(ids.len(), all.len(), "no shortcut twice");
+        }
+    }
+
+    #[test]
+    fn the_shortcuts_the_panel_can_send_parse() {
+        use global_hotkey::hotkey::HotKey;
+        for accel in ["F8", "F10", "Control+Alt+Space", "Control+Shift+Backquote", "Alt+Shift+Slash", "Command+Period", "Control+Alt+Digit1"] {
+            assert!(accel.parse::<HotKey>().is_ok(), "{accel}");
+        }
+    }
+
+    #[test]
+    fn a_refused_shortcut_says_why() {
+        assert_eq!(set_hotkey(0, "NotAMod+KeyZ").unwrap_err().reason, "invalid");
+        assert_eq!(set_hotkey(3, "Control+Alt+Space").unwrap_err().reason, "unavailable");
     }
 }

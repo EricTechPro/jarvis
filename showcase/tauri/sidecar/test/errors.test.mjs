@@ -82,6 +82,10 @@ const CASES = [
   ['sign-in', new Error("ChatGPT sign-in didn't come back from the browser. Try again."), 'ChatGPT', "ChatGPT didn't come back from the browser. Try again."],
   ['sign-in', new Error('Sign-in listener closed without a callback.'), 'ChatGPT', "ChatGPT didn't come back from the browser. Try again."],
   ['sign-in', new Error('Sign-in cancelled.'), 'Claude', 'Sign-in cancelled.'],
+  // Claude Code's own last line when its sign-in is stopped early.
+  ['sign-in', new Error('The operation was aborted.'), 'Claude', 'Sign-in cancelled.'],
+  // Not a cancel: a request that timed out.
+  ['sign-in', Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }), 'Claude', "Can't reach Claude. Check your internet."],
   ['sign-in', Object.assign(new Error('ChatGPT sign-in was cancelled.'), { name: 'AbortError' }), 'ChatGPT', 'Sign-in cancelled.'],
   ['sign-in', new Error('ChatGPT token exchange failed (401): invalid_client'), 'ChatGPT', "ChatGPT setup didn't finish. Try again."],
   ['sign-in', new Error('That was a different ChatGPT account. Continue with ChatGPT again to connect it.'), 'ChatGPT', 'That was a different ChatGPT account. Try again.'],

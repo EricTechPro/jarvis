@@ -23,11 +23,12 @@
   };
   const sidekick = Jarvis.ditherKit({
     id: 'guide', label: 'Guide', matrix: true, pixel: 1.3, glow: 0.55, speed: 80,
-    pal: [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]],
+    pal: Jarvis.theme?.pal ?? [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]],
     // busy: no random acts; pose: whatever the current step wants, except while acting something out.
     // calm while a quip is up: the act keeps its gesture but drops its icon, which would sit on the bubble.
     plugin: (kit) => { K = kit; return { busy: () => true, calm: () => !!quipText && clock < quipUntil, pose: () => (clock < actUntil ? null : poseFn?.(clock) ?? null) }; },
   }).create(env);
+  Jarvis.onTheme?.((t) => sidekick.setPalette?.(t.pal));
   const m = sidekick.mover;
   sidekick.vanish(null, true);
 
@@ -154,7 +155,8 @@
   const ACC_MOD = { Control: 'control', Alt: 'option', Shift: 'shift', Command: 'command' };
   const keyLabel = (code) => code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Arrow/, '') .replace('Backquote', '`').replace('Minus', '-').replace('Equal', '=').replace('BracketLeft', '[').replace('BracketRight', ']').replace('Backslash', '\\').replace('Semicolon', ';').replace('Quote', "'").replace('Comma', ',').replace('Period', '.').replace('Slash', '/');
   const capsFor = (mods, key) => [...[...mods].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b)).map((x) => MOD[x]), ...(key ? [keyLabel(key)] : [])];
-  const accelCaps = (accel) => { const parts = accel.split('+'); return capsFor(parts.slice(0, -1).map((p) => ACC_MOD[p]), parts.at(-1)); };
+  const accelCaps = (accel) => { const parts = accel.split('+'); return capsFor(parts.slice(0, -1).map((p) => ACC_MOD[p]).filter(Boolean), parts.at(-1)); };
+  const keyCaps = (v) => (Array.isArray(v) ? capsFor(v) : typeof v === 'string' && v !== 'off' ? accelCaps(v) : []);
   const TRAY_SVG = '<svg class="trayicon" viewBox="0 0 36 36" aria-hidden="true" fill="currentColor"><rect x="30" y="3" width="2" height="2"/><rect x="27" y="6" width="2" height="2"/><rect x="30" y="6" width="2" height="2"/><rect x="33" y="6" width="2" height="2"/><rect x="30" y="9" width="2" height="2"/><rect x="6" y="12" width="2" height="2"/><rect x="9" y="12" width="2" height="2"/><rect x="12" y="12" width="2" height="2"/><rect x="15" y="12" width="2" height="2"/><rect x="3" y="15" width="2" height="2"/><rect x="6" y="15" width="2" height="2"/><rect x="9" y="15" width="2" height="2"/><rect x="12" y="15" width="2" height="2"/><rect x="15" y="15" width="2" height="2"/><rect x="18" y="15" width="2" height="2"/><rect x="0" y="18" width="2" height="2"/><rect x="3" y="18" width="2" height="2"/><rect x="9" y="18" width="2" height="2"/><rect x="12" y="18" width="2" height="2"/><rect x="18" y="18" width="2" height="2"/><rect x="21" y="18" width="2" height="2"/><rect x="0" y="21" width="2" height="2"/><rect x="3" y="21" width="2" height="2"/><rect x="9" y="21" width="2" height="2"/><rect x="12" y="21" width="2" height="2"/><rect x="18" y="21" width="2" height="2"/><rect x="21" y="21" width="2" height="2"/><rect x="0" y="24" width="2" height="2"/><rect x="3" y="24" width="2" height="2"/><rect x="6" y="24" width="2" height="2"/><rect x="9" y="24" width="2" height="2"/><rect x="12" y="24" width="2" height="2"/><rect x="15" y="24" width="2" height="2"/><rect x="18" y="24" width="2" height="2"/><rect x="21" y="24" width="2" height="2"/><rect x="3" y="27" width="2" height="2"/><rect x="6" y="27" width="2" height="2"/><rect x="9" y="27" width="2" height="2"/><rect x="12" y="27" width="2" height="2"/><rect x="15" y="27" width="2" height="2"/><rect x="18" y="27" width="2" height="2"/><rect x="6" y="30" width="2" height="2"/><rect x="9" y="30" width="2" height="2"/><rect x="12" y="30" width="2" height="2"/><rect x="15" y="30" width="2" height="2"/></svg>';
   const capsEl = (caps) => { const s = el('span', { className: 'caps' }); for (const c of caps) s.append(el('kbd', { className: 'px cap', textContent: c })); return s; };
   const fillCaps = (node, caps) => { node.replaceChildren(...caps.map((c) => el('kbd', { className: 'px cap', textContent: c }))); };
@@ -713,7 +715,7 @@
   // Windows: no Win key (letting go of it opens Start) and no Alt+Shift (it switches keyboard layout).
   const PC_CHORDS = [['control', 'option'], ['control', 'shift']];
   const chords = () => (isMac() ? MAC_CHORDS : PC_CHORDS);
-  const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+  const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x) => b.includes(x));
   const voice = {
     level: 0, target: 0, bars: [], listening: false,
     drawMeter(dt) {
@@ -772,7 +774,7 @@
       }));
       // Type to me: a quick tap of a pair. Picking the pair the other shortcut has swaps the two (the sidecar does it).
       $('write-chords').replaceChildren(...chords().map((c) => {
-        const on = !!k.write && same(c, k.write);
+        const on = Array.isArray(k.write) && same(c, k.write);
         const b = el('button', { className: 'px chord', type: 'button', role: 'radio', tabIndex: on ? 0 : -1 }, capsEl(capsFor(c)));
         b.setAttribute('aria-checked', String(on));
         b.setAttribute('aria-label', `Tap ${c.map((x) => (isMac() ? x[0].toUpperCase() + x.slice(1) : PC_MOD[x])).join(' and ')}`);
@@ -780,16 +782,16 @@
         return b;
       }));
       keys.tryLabel();
-      $('snap-line').hidden = !canSnap() || !k.snap;
+      $('snap-line').hidden = !canSnap() || !k.snap || k.snap === 'off';
       $('draw-tip').hidden = !canCircle();
-      for (const w of ['summon', 'snap']) if (keys.recording !== w && k[w]) fillCaps($(`${w}-caps`), accelCaps(k[w]));
+      for (const w of ['summon', 'snap']) if (keys.recording !== w) fillCaps($(`${w}-caps`), k[w] && k[w] !== 'off' ? accelCaps(k[w]) : ['Off']);
       nav();
     },
     // Wayland: one line per command, with a Copy button (drawn again only when the commands change, so focus stays).
     // The command itself shows only if copying fails, so it can be copied by hand.
     bound: '',
     renderBind(b) {
-      const list = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'My panel']];
+      const list = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['new', 'New chat'], ['list', 'Your list'], ['panel', 'My panel']];
       const sig = JSON.stringify(b);
       if (keys.bound === sig) return;
       keys.bound = sig;
@@ -804,10 +806,11 @@
       const tl = $('try-label');
       if (!isMac() && vm && vm.status !== 'ready') tl.replaceChildren(vm.unsupported ? 'Voice needs a newer processor, so you type to me.' : vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
       // Once talking worked, the next try teaches drawing (circle something while holding the keys).
-      else if (canCircle() && keys.heard && !keys.drew) tl.replaceChildren('Now hold ', capsEl(capsFor(k.talk)), ' and circle something as you ask');
+      else if (canCircle() && keys.heard && !keys.drew && k.talk && k.talk !== 'off') tl.replaceChildren('Now hold ', capsEl(keyCaps(k.talk)), ' and circle something as you ask');
       // Wayland: a button stands in for the talk shortcut, which may not be bound yet.
       else if (bind()) tl.replaceChildren('Try it: ', el('button', { className: 'px btn ghost', type: 'button', textContent: voice.listening ? 'Send' : 'Talk', onclick: () => send({ type: 'cli', action: 'talk' }) }), voice.listening ? '' : ' and say hi');
-      else tl.replaceChildren('Try it: hold ', capsEl(capsFor(k.talk)), ' and say hi');
+      else if (!k.talk || k.talk === 'off') tl.textContent = 'Talk shortcut is off (turn it on in Shortcuts anytime).';
+      else tl.replaceChildren('Try it: hold ', capsEl(keyCaps(k.talk)), ' and say hi');
     },
     record(which) {
       if (keys.recording) keys.stop();
@@ -834,7 +837,7 @@
   const penDemo = {
     t: 0, eye: null, keysFor: '',
     LOOP: 6, START: 0.4, DRAW: 1.7,
-    on: () => at('keys') && canCircle() && !!state?.voice && !keys.recording && !voice.listening && !sidekick.hidden,
+    on: () => at('keys') && canCircle() && !!state?.voice && !keys.recording && !voice.listening && !sidekick.hidden && !!state?.keys?.talk && state.keys.talk !== 'off',
     // A hand-drawn loop: starts top left, goes clockwise, a little wobbly, and overlaps its start before it closes.
     points(r) {
       const pts = [], a0 = -2.3, span = Math.PI * 2 + 0.35, n = 80;
@@ -851,8 +854,8 @@
       // A new go waits until the speech bubble is gone: the loop runs round where it sits.
       if (!reduced.matches && penDemo.t === 0 && quipText && clock < quipUntil + 0.3) { box.hidden = true; penDemo.eye = null; return; }
       box.hidden = false;
-      const caps = capsFor(state.keys.talk).join('');
-      if (penDemo.keysFor !== caps) { penDemo.keysFor = caps; fillCaps($('pen-keys'), capsFor(state.keys.talk)); }
+      const caps = keyCaps(state.keys.talk).join('');
+      if (penDemo.keysFor !== caps) { penDemo.keysFor = caps; fillCaps($('pen-keys'), keyCaps(state.keys.talk)); }
       const still = reduced.matches;
       penDemo.t = still ? penDemo.START + penDemo.DRAW + 0.5 : penDemo.t + dt >= penDemo.LOOP ? 0 : penDemo.t + dt;
       const t = penDemo.t, pts = penDemo.points((K?.R ?? 50) * 1.6);
@@ -995,10 +998,10 @@
       const recap = $('recap');
       recap.replaceChildren();
       const b = bind();
-      if (state?.voice && k) recap.append(el('dt', {}, capsEl(b ? ['Your talk key'] : capsFor(k.talk))), el('dd', { textContent: b ? 'Press to talk to me, again to send' : canCircle() ? 'Hold to talk to me. Circle something to mark it' : 'Hold to talk to me' }));
-      if (k?.write && !b) recap.append(el('dt', {}, capsEl(capsFor(k.write))), el('dd', { textContent: 'Tap, then type to me' }));
-      if (k) recap.append(el('dt', {}, capsEl(b ? ['Your show key'] : accelCaps(k.summon))), el('dd', { textContent: 'Show or hide me' }));
-      if (k?.snap && canSnap()) recap.append(el('dt', {}, capsEl(accelCaps(k.snap))), el('dd', { textContent: 'Ask about an area of the screen' }));
+      if (state?.voice && k && (b || (k.talk && k.talk !== 'off'))) recap.append(el('dt', {}, capsEl(b ? ['Your talk key'] : keyCaps(k.talk))), el('dd', { textContent: b ? 'Press to talk to me, again to send' : canCircle() ? 'Hold to talk to me. Circle something to mark it' : 'Hold to talk to me' }));
+      if (k?.write && k.write !== 'off' && !b) recap.append(el('dt', {}, capsEl(keyCaps(k.write))), el('dd', { textContent: Array.isArray(k.write) ? 'Tap, then type to me' : 'Type to me' }));
+      if (k && (b || (k.summon && k.summon !== 'off'))) recap.append(el('dt', {}, capsEl(b ? ['Your show key'] : accelCaps(k.summon))), el('dd', { textContent: 'Show or hide me' }));
+      if (k?.snap && k.snap !== 'off' && canSnap()) recap.append(el('dt', {}, capsEl(accelCaps(k.snap))), el('dd', { textContent: 'Ask about an area of the screen' }));
       const tray = el('span', { className: 'caps' }); const cap = el('kbd', { className: 'px cap' }); cap.innerHTML = TRAY_SVG; tray.append(cap);
       recap.append(el('dt', {}, tray), el('dd', { textContent: isMac() ? 'Everything else, in the menu bar' : 'Everything else, in the system tray' }));
       // Windows keeps tray icons at the bottom right, and new ones start hidden behind the ^ arrow.
@@ -1390,8 +1393,8 @@
     if (!reduced.matches) { sidekick.vanish('materialize'); await wait(700); }
     if (MODE === 'chat') return invoke('guide_close');
     send({ type: 'ob_done' });
-    const canTalk = state?.voice && state.keys && (isMac() || state.voiceModel?.status === 'ready');
-    const talk = canTalk ? capsFor(state.keys.talk).join(isMac() ? '' : '+') : null;
+    const canTalk = state?.voice && state.keys && (bind() || (state.keys.talk && state.keys.talk !== 'off')) && (isMac() || state.voiceModel?.status === 'ready');
+    const talk = canTalk ? keyCaps(state.keys.talk).join(isMac() ? '' : '+') : null;
     const where = isMac() ? 'click my icon up here' : isLinux() ? "open my tray icon's menu" : 'click my icon down here';
     const how = bind() ? 'Press your talk shortcut to talk' : `Hold ${talk} to talk`;
     invoke('onboarding_finish', { text: talk ? `Here I am! ${how}, or ${where} anytime.` : `Here I am! ${where[0].toUpperCase()}${where.slice(1)} anytime.` });
@@ -1416,9 +1419,14 @@
         quip(msg.ok ? 'Copied!' : "Couldn't copy. Select it instead?");
         break;
       }
+      case 'theme': {
+        Jarvis.setTheme?.(msg.theme);
+        break;
+      }
       case 'state': {
         const first = !state;
         state = msg;
+        if (msg.theme) Jarvis.setTheme?.(msg.theme);
         $('lite-switch').setAttribute('aria-checked', String(!!msg.lite));
         if (Jarvis.sfx) Jarvis.sfx.enabled = msg.sound !== false;
         if (first) { sidekick.setLook?.(msg.look); sidekick.setForm?.(msg.size); }
@@ -1443,6 +1451,7 @@
       case 'keys':
         if (state) state.keys = msg.keys;
         if (msg.error) { showError('keys-error', msg.error, msg.copy); quip('Hmm, taken.'); }
+        else if (msg.warn) showError('keys-error', msg.warn);
         else $('keys-error').hidden = true;
         keys.render();
         break;
