@@ -359,14 +359,25 @@ function treeTargets(name, args, pathArgs, joined, cwd, home) {
   return [];
 }
 
+// A command inside another one. Both readings of a wrapped shell come to the same text, so each is judged once per
+// top-level command (`inside`), whatever its answer depends on being part of the key: without that, the work doubled
+// with every shell in a shell. own, readOnly and home are the same all through.
+const MOST_CLOSE = 500;
+function within(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside }) {
+  const key = JSON.stringify([cmd, cwd, pipeIn, depth]);
+  if (!inside.seen.has(key)) inside.seen.set(key, classifyCommand(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside }));
+  return inside.seen.get(key);
+}
 // One command, by its plain reading and, behind a wrapper or a redirect, by the close one too: the stricter counts.
-function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
+function checkSimple(text, pipeIn, home, cwd, opts) {
   const ws = words(text), plain = checkProgram(program(ws), pipeIn, home, cwd, opts);
   if (plain.level === BLOCK || !(/[<>]/.test(ws[0] ?? '') || ws.some(wrapperOf))) return plain;
+  // Past so many close readings in one command, only the plain one is left: then it asks, and still blocks what that blocks.
+  if (opts.inside.close++ > MOST_CLOSE) return verdict(ASK, 'That command runs others inside others too often for me to check.');
   const prog = behind(pieces(text));
   let close;
   if (prog.rerun) close = opts.depth > 6 ? verdict(ASK, 'That command runs others inside others too deep for me to check.')
-    : classifyCommand(prog.rerun, home, { cwd, own: opts.own, readOnly: opts.readOnly, pipeIn, depth: (opts.depth ?? 0) + 1 });
+    : within(prog.rerun, home, { ...opts, cwd, pipeIn, depth: opts.depth + 1 });
   else close = checkProgram(prog, pipeIn, home, cwd, opts);
   if (close.level === BLOCK) return close;
   if (prog.hidden || prog.rerun) return verdict(ASK, prog.hidden || close.reason);
@@ -409,7 +420,7 @@ function checkProgram(prog, pipeIn, home, cwd, opts) {
   if (pipeIn && SHELLS.has(name)) return verdict(BLOCK, `piping into \`${name}\` runs code that hasn't been checked (like a downloaded script).`);
   if (SHELLS.has(name) && /(^|\s)-(c|e)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
     const inner = joined.replace(/^.*?-(c|e)\s+/, '');
-    const v = classifyCommand(inner, home, { cwd, own: opts.own, readOnly: opts.readOnly });
+    const v = within(inner, home, { ...opts, cwd, pipeIn: false, depth: 0 });
     return v.level === SAFE ? verdict(ASK) : v;
   }
   if (['eval', 'source', '.'].includes(name)) return verdict(ASK);
@@ -528,8 +539,8 @@ function isForkBomb(s) {
 }
 
 /** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite);
- *  `pipeIn`: something is piped into it. */
-export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], pipeIn = false, depth = 0 } = {}) {
+ *  `pipeIn`: something is piped into it; `inside`: only for a command inside another one (see within). */
+export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], pipeIn = false, depth = 0, inside = { seen: new Map(), close: 0 } } = {}) {
   home = slash(home);
   const s0 = String(cmd ?? '').trim();
   const s = unrollLoop(s0) ?? s0;
@@ -542,7 +553,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   // The folder each part runs in, so relative paths after a cd are checked where they really point. null: unknown.
   let cwd = start ? norm(start, home) : home;
   for (const p of parts) {
-    let v = checkSimple(p.text, p.pipeIn || pipeIn, home, cwd ?? home, { own, readOnly, depth });
+    let v = checkSimple(p.text, p.pipeIn || pipeIn, home, cwd ?? home, { own, readOnly, depth, inside });
     // Where it runs can't be told (cd into a wildcard or a variable): with read-only folders, nothing that changes.
     if (cwd == null && readOnly?.length && v.level !== SAFE) return verdict(BLOCK, `${READ_ONLY_REASON} I can't tell which folder that runs in, so I won't change anything there.`);
     if (cwd == null && v.level === SAFE) v = verdict(ASK, "I can't tell which folder that runs in.");
