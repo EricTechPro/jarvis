@@ -85,7 +85,8 @@ pub(crate) fn set_hit_rects(window: &tauri::WebviewWindow, flat: &[f64]) {
     }
     let w = window.clone();
     let _ = window.run_on_main_thread(move || {
-        let Some(win) = w.gtk_window().ok().and_then(|g| g.window()) else { return };
+        let Ok(top) = w.gtk_window() else { return };
+        let Some(win) = top.window() else { return };
         // GDK works in the same logical pixels as the page.
         let list: Vec<RectangleInt> = rects.iter().map(|&(x, y, w, h)| RectangleInt::new(x, y, w, h)).collect();
         let region = Region::create_rectangles(&list);
@@ -95,6 +96,8 @@ pub(crate) fn set_hit_rects(window: &tauri::WebviewWindow, flat: &[f64]) {
         if !win.screen().is_composited() {
             win.shape_combine_region(Some(&region), 0, 0);
         }
+        // A new shape doesn't repaint by itself, and what was drawn before could stay on screen (#95).
+        top.queue_draw();
     });
 }
 
