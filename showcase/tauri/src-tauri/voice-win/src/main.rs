@@ -657,9 +657,10 @@ impl Voice {
     }
 
     /// Start listening hands-free without a key press (after an area snap). Ends on a pause or a tap.
+    /// Not in Live mode, as on macOS: a Classic take would open a second mic beside the call's.
     fn listen_now(&mut self, wait: Option<f64>) {
         self.stop_wake();
-        if self.phase != Phase::Idle {
+        if self.live_mode || self.phase != Phase::Idle {
             return;
         }
         let now = self.now();
@@ -1440,6 +1441,22 @@ mod tests {
         assert!(v.live_source.is_some());
         assert!(v.handle(Ev::StdinClosed));
         assert!(v.live_source.is_none());
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn listen_is_refused_in_live_mode_so_it_never_opens_a_second_mic() {
+        let (mut v, _jobs, wav) = voice();
+        v.handle(Ev::Cmd(json!({ "cmd": "live_mode", "on": true })));
+        // Before a call: the app's own "listen" (after a reply or an area snap) must not start a Classic take.
+        v.handle(Ev::Cmd(json!({ "cmd": "listen" })));
+        assert_eq!(v.phase, Phase::Idle);
+        assert!(v.source.is_none(), "no Classic mic before a call");
+        // During one: only the call's mic is open.
+        v.handle(Ev::Cmd(json!({ "cmd": "live_capture", "on": true })));
+        v.handle(Ev::Cmd(json!({ "cmd": "listen" })));
+        assert!(v.source.is_none(), "no Classic mic beside the call's");
+        assert!(v.live_source.is_some(), "the call keeps its mic");
         let _ = std::fs::remove_file(wav);
     }
 }
