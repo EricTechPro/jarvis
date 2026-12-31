@@ -37,9 +37,28 @@ export function toConfig(name, e = {}) {
 /** One line for a server's command or address, as the user would read it. */
 export const whereOf = (e) => (e.url ? e.url : [e.command, ...(e.args ?? [])].join(' '));
 
-// manager: gg's MCPClientManager (a fake in tests). secrets: { get, set, delete } from secrets.mjs.
-export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {} } = {}) {
-  const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey }
+// Sign-in trouble, told from an error: 'register' (its sign-in service only takes apps registered with it beforehand,
+// like Google's, so Jarvis can't sign in at all), 'login' (it needs the user's sign-in) or null.
+const NO_REGISTER = 'It only lets registered apps sign in, and Jarvis isn\'t one. Remove it, then ask for one that takes a key.';
+const NEEDS_LOGIN = 'Requires login.';
+const authTrouble = (error) => (/does not support dynamic client registration/i.test(error) ? 'register' : /\bunauthorized\b|\b401\b|invalid_(?:token|grant|client)/i.test(error) ? 'login' : null);
+const plain = (error) => (error && authTrouble(String(error)) === 'register' ? NO_REGISTER : error);
+// The same for a failed call, where the server's own words come through too ("Row 401 not found", "GitHub: 401
+// Unauthorized"), so only whole sentences count, after gg's prefix (a tool's own failure has none): the client's, the
+// standard OAuth codes and Google's words for them. Never for a server on this computer or one with a saved key: there's
+// no sign-in to offer for those.
+const CALL_REFUSED = /^MCP tool error: (?:Unauthorized$|Server returned 401 after re-authentication|Dynamic Client Registration rejected|invalid_(?:token|grant|client)$|Token has been expired or revoked\.?$|The OAuth client was not found\.?$)/i;
+const KEY_HEADER = /^(?:proxy-)?authorization$|^cookie$|(?:^|[-_])(?:api-?key|key|token|secret|auth)(?:$|[-_])/i;
+const hasKey = (e) => Object.keys(e.headers ?? {}).some((k) => KEY_HEADER.test(k));
+function callTrouble(e, error) {
+  if (!e?.url || hasKey(e) || !/^MCP tool error: /.test(error)) return null;
+  return authTrouble(error) === 'register' ? 'register' : CALL_REFUSED.test(error) ? 'login' : null;
+}
+
+// manager: gg's MCPClientManager (a fake in tests). onChange: a call was refused for want of a
+// sign-in, or worked again. signedIn(name): is a sign-in saved for it? secrets: { get, set, delete } from secrets.mjs.
+export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signedIn = hasSignIn } = {}) {
+  const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey, refused }
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager());
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
@@ -58,6 +77,22 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     }
     return { cfg, missing };
   }
+  // Some servers (Google's) let anyone connect and list their tools and only refuse the calls, so a connection that
+  // looked fine turns out to need a sign-in. `refused` ('login' or 'register') says so in its status until a call works.
+  // It never stops a call: it may be just the one tool, or a sign-in service that was down for a moment. Only 'register'
+  // is kept with the entry (nothing the user can do changes it), or Gmail would look connected again after a restart.
+  async function setAuthFailed(name, kind) {
+    const j = read(), e = j.mcpServers[name];
+    if (!e || (e.authFailed ?? null) === kind) return;
+    if (kind) e.authFailed = kind; else delete e.authFailed;
+    await write(j);
+  }
+  async function setRefused(name, l, kind) {
+    if (live.get(name) !== l || (l.refused ?? null) === kind) return; // removed, switched off or connected again meanwhile
+    l.refused = kind;
+    onChange();
+    await setAuthFailed(name, kind === 'register' ? kind : null).catch(() => {}); // the call's own answer matters more
+  }
   async function connect(name, entry) {
     const m = await getManager();
     if (live.has(name)) await m.disconnect(name).catch(() => {});
@@ -65,7 +100,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const { cfg, missing } = await resolved(name, entry);
     if (missing.length) { live.set(name, { ok: false, tools: [], needsKey: missing, error: `needs ${missing.join(', ')}` }); return live.get(name); }
     const [r] = await m.connectAllDetailed([cfg]);
-    live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: r?.error ?? null, requiresAuth: !!r?.requiresAuth });
+    live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: plain(r?.error) ?? null, requiresAuth: !!r?.requiresAuth, refused: entry.authFailed === 'register' ? 'register' : null });
     log('mcp_connect', { name, ok: !!r?.ok, tools: r?.toolCount ?? 0, error: r?.error ? String(r.error).slice(0, 160) : null });
     return live.get(name);
   }
@@ -84,7 +119,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (v.level === BLOCK) throw new Error(v.reason);
     const m = await getManager();
     const r = await m.probe(toConfig(name, { command, args, url, env, headers }));
-    return { ok: !!r.ok, toolCount: r.toolCount ?? 0, error: r.error ?? null, requiresAuth: !!r.requiresAuth };
+    return { ok: !!r.ok, toolCount: r.toolCount ?? 0, error: plain(r.error) ?? null, requiresAuth: !!r.requiresAuth };
   }
 
   /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret. */
@@ -119,6 +154,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const j = read(), e = j.mcpServers[name];
     if (!e) return null;
     e.enabled = !!on;
+    delete e.authFailed;
     await write(j);
     if (!on) { if (mgr) await mgr.disconnect(name).catch(() => {}); live.delete(name); return null; }
     await ready();
@@ -131,23 +167,33 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!e) throw new Error(`No connection called ${name}.`);
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
     const { cfg } = await resolved(name, e);
-    const r = await (await getManager()).login(cfg, onUrl);
-    if (!r.ok) throw new Error(r.error || 'Sign-in didn\'t finish.');
-    return connect(name, e);
+    let asked = false;
+    const was = live.get(name)?.refused;
+    const r = await (await getManager()).login(cfg, (u) => { asked = true; return onUrl(u); });
+    if (!r.ok) throw new Error(plain(r.error) || 'Sign-in didn\'t finish.');
+    const l = await connect(name, read().mcpServers[name] ?? e);
+    // No page opened: a saved sign-in still works (what failed was temporary), or the server lets anyone connect and
+    // still refuses the calls, so nothing has changed.
+    if (was && !asked && !(await signedIn(name).catch(() => false))) {
+      if (l?.ok) await setRefused(name, l, was);
+      throw new Error(`${name} didn't ask for a sign-in, so the tools that need one still won't work.`);
+    }
+    return l;
   }
 
   /** Every saved server and how it's doing, for the panel and the live state. */
   function status() {
     return Object.entries(read().mcpServers).map(([name, e]) => {
       const l = live.get(name), on = e.enabled !== false;
-      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : l.ok ? 'connected' : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : 'error';
-      return { name, remote: !!e.url, where: whereOf(e), enabled: on, state, toolCount: l?.ok ? l.tools.length : 0, error: l && !l.ok ? l.error : null };
+      const refused = l?.ok ? l.refused : null;
+      const state = !on ? 'off' : !l ? (started ? 'connecting' : 'idle') : refused ? (refused === 'login' ? 'needs-login' : 'error') : l.ok ? 'connected' : l.needsKey ? 'needs-key' : l.requiresAuth ? 'needs-login' : 'error';
+      return { name, remote: !!e.url, where: whereOf(e), enabled: on, state, toolCount: l?.ok ? l.tools.length : 0, error: refused ? (refused === 'login' ? NEEDS_LOGIN : NO_REGISTER) : l && !l.ok ? l.error : null, ...(refused ? { refused } : {}) };
     });
   }
   /** One line per enabled server for the live state ('' when there are none). */
   function liveText() {
     const rows = status().filter((s) => s.enabled);
-    return rows.map((s) => `- ${s.name}: ${s.state === 'connected' ? `connected, ${s.toolCount} tool${s.toolCount === 1 ? '' : 's'}` : s.state === 'needs-login' ? "needs sign-in (the Abilities page's Connections tab)" : s.state === 'needs-key' ? `needs a key (${s.error})` : s.state === 'error' ? `not working: ${String(s.error ?? '').slice(0, 120)}` : 'not connected yet'}`).join('\n');
+    return rows.map((s) => `- ${s.name}: ${s.state === 'connected' ? `connected, ${s.toolCount} tool${s.toolCount === 1 ? '' : 's'}` : s.state === 'needs-login' ? "needs sign-in (the Abilities page's Connections tab)" : s.state === 'needs-key' ? `needs a key (${s.error})` : s.state === 'error' ? `not working: ${String(s.error ?? '').slice(0, 120)}` : 'not connected yet'}${s.refused ? ' Only a call was refused: tools that need no sign-in may still work.' : ''}`).join('\n');
   }
 
   /** A server's tools: [{ name, description, schema, annotations }], optionally only those matching query. */
@@ -167,7 +213,20 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!l?.ok) throw new Error(`${server} isn't connected${l?.error ? `: ${l.error}` : ''}.`);
     const t = l.tools.find((x) => x.name === `${PREFIX(server)}${name}` || x.name === name);
     if (!t) throw new Error(`${server} has no tool called ${name}. Call connection_tools to see its tools.`);
-    return t;
+    return { ...t, execute: async (args, ctx) => {
+      let out;
+      try { out = await t.execute(args, ctx); } catch (err) { return callFailed(server, l, err); }
+      await setRefused(server, l, null);
+      return out;
+    } };
+  }
+  // A call that failed: if it was refused for want of a sign-in, the connection's status says so.
+  async function callFailed(server, l, err) {
+    const text = String(err?.message ?? err), kind = callTrouble(read().mcpServers[server], text);
+    if (!kind) throw err;
+    log('mcp_auth', { name: server, kind, error: text.slice(0, 160) });
+    await setRefused(server, l, kind);
+    throw new Error(kind === 'register' ? `${server} refused that: ${NO_REGISTER}` : `${server} refused that for want of a sign-in. It can be a passing problem: try once more, then have them open the Abilities page's Connections tab and press Sign in.`);
   }
 
   /** Servers in GG Coder's or Claude Desktop's list: { from: [{ name, where }] } for the files that exist. */
@@ -181,6 +240,12 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
 
   return { ready, probe, add, remove, setEnabled, login, status, liveText, tools, tool, importable, has: (name) => !!read().mcpServers[name], dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
+}
+
+// Whether gg has a sign-in saved for a server.
+async function hasSignIn(name) {
+  const { McpOAuthStore } = await import('@kenkaiiii/ggcoder/mcp');
+  return new McpOAuthStore().hasTokens(name);
 }
 
 // gg's client, loaded only when a connection is first needed.
