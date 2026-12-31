@@ -28,6 +28,7 @@ process.env.JARVIS_HANDS = handsFake;
 
 const { startFakeMcp } = await import('./fakemcpserver.mjs');
 const { createMcp, createMcpTools } = await import('../mcp.mjs');
+const LIVE = (await import('../platform.mjs')).canLive(process.platform); // elsewhere a Live pick is refused (livesupport.test.mjs)
 const { checkMcpCall, isYes } = await import('../safety.mjs');
 const { DIR, flushWrites } = await import('../store.mjs');
 
@@ -214,25 +215,25 @@ function startSidekick(home) {
 
   // Live picked in setup: the helper is told, and a restarted helper (voice_ready) gets the settings again.
   sk.send({ type: 'ob_voicemode', mode: 'live' });
-  assert.equal((await sk.next((m) => m.type === 'voice_config' && m.live === true)).live, true, 'CP-14 voice mode reaches the helper');
+  if (LIVE) assert.equal((await sk.next((m) => m.type === 'voice_config' && m.live === true)).live, true, 'CP-14 voice mode reaches the helper');
   if (process.platform === 'darwin') {
     sk.send({ type: 'ob_wake', on: true });
     assert.equal((await sk.next((m) => m.type === 'voice_config' && m.wake === true)).live, true, 'CP-14 wake word reaches the helper');
   }
   sk.send({ type: 'voice_ready' });
   const again = await sk.next((m) => m.type === 'voice_config');
-  assert.equal(again.live, true, 'CP-14 a restarted helper gets the live mode back');
+  assert.equal(again.live, LIVE, 'CP-14 a restarted helper gets the live mode back');
   // Key failure path: an unknown mode changes nothing.
   sk.send({ type: 'ob_voicemode', mode: 'bogus' });
   sk.send({ type: 'voice_ready' });
-  assert.equal((await sk.next((m) => m.type === 'voice_config')).live, true, 'CP-14 unknown mode ignored');
+  assert.equal((await sk.next((m) => m.type === 'voice_config')).live, LIVE, 'CP-14 unknown mode ignored');
 
   // Computer control: "Allow File Edits & Commands" from the menu is saved, and the hands helper runs only with it on.
   sk.send({ type: 'set_actions', on: true });
   const cfgPath = path.join(home, 'data', 'Jarvis', 'Data', 'settings.json');
   for (let i = 0; i < 100 && !(fs.existsSync(cfgPath) && JSON.parse(fs.readFileSync(cfgPath, 'utf8')).allowActions === true); i++) await new Promise((r) => setTimeout(r, 50));
   assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).allowActions, true, 'CP-14 allowActions saved');
-  assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).voiceMode, 'live', 'CP-14 voiceMode saved');
+  assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).voiceMode === 'live', LIVE, 'CP-14 voiceMode saved');
   await sk.stop();
   console.log('CP-14 voice config ok');
 }

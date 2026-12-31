@@ -96,6 +96,10 @@ export const canSnap = (platform, hands) => platform === 'darwin' || (platform =
 /** Circling something while holding the talk keys: the voice helper draws it, on macOS and Windows. */
 export const canCircle = (platform) => platform === 'darwin' || platform === 'win32';
 
+/** Live mode (a Gemini Live call): only the Mac voice helper streams the call's mic. The one place that says so: the
+ *  setup guide, the Speaking page and the sidecar all follow it. */
+export const canLive = (platform) => platform === 'darwin';
+
 /** What to say when the voice helper can't use the microphone, from its no_input reason (the Mac helper sends
  *  failed when a mic is there but won't open, and none for a missing mic). */
 export function micTrouble(platform, reason, detail = '') {
