@@ -787,7 +787,7 @@
         picks('Voice mode', [['classic', 'Classic'], ...(state.liveOk === false ? [] : [['live', 'Live']])], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
           { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' }),
         // Where Live can't run it isn't offered; one picked on another computer (or before this) says why it's Classic.
-        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveSaved ? "You picked Live, but it only runs on a Mac for now, so I'm using Classic." : 'Live, a hands-free call, only runs on a Mac for now.' }) : null),
+        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveSaved ? "You picked Live, but it only runs on Mac and Windows for now, so I'm using Classic." : 'Live, a hands-free call, only runs on Mac and Windows for now.' }) : null),
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
