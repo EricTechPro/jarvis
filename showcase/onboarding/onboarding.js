@@ -142,6 +142,8 @@
   // Ask About an Area and circling while talking: macOS and Windows (the sidecar says which this computer has).
   const canSnap = () => state?.snap ?? isMac();
   const canCircle = () => state?.circle ?? isMac();
+  // Voice is on and this processor can run it (#110). A speech model still to download counts.
+  const voiceRuns = () => !!state?.voice && !state.voiceModel?.unsupported;
   const MODE = new URLSearchParams(location.search).get('mode');
   const at = (name) => STEPS[cur]?.name === name;
 
@@ -172,7 +174,7 @@
         const vm = state?.voiceModel;
         if (!state?.voice || !vm) return [];
         return [
-          { id: 'mic', title: 'Microphone', desc: this.sys.input === false ? 'No microphone found yet. Plug one in.' : 'So you can talk to me.', pane: 'privacy-microphone' },
+          ...(vm.unsupported ? [] : [{ id: 'mic', title: 'Microphone', desc: this.sys.input === false ? 'No microphone found yet. Plug one in.' : 'So you can talk to me.', pane: 'privacy-microphone' }]),
           { id: 'voice', title: 'My voice', desc: vm.status === 'error' ? vm.error : vm.status === 'downloading' ? `Downloading ${vm.size}. You can keep going.` : vm.status === 'ready' ? `Speech stays on ${thisPC()}.` : `One-time download, ${vm.size}. Speech stays on this PC.` },
         ];
       }
@@ -194,8 +196,8 @@
       if (id === 'screen' && this.sys.screen === 'granted') return this.shot === 'ok' ? 'granted' : 'unknown';
       return this.sys[id] ?? 'unknown';
     },
-    // A voice download that's under way counts: it carries on after the guide closes.
-    done() { return this.rows().every((r) => this.status(r.id) === 'granted' || (r.id === 'voice' && state.voiceModel.status === 'downloading')); },
+    // A voice download that's under way counts: it carries on after the guide closes. So does voice that can't run here.
+    done() { return this.rows().every((r) => this.status(r.id) === 'granted' || (r.id === 'voice' && (state.voiceModel.status === 'downloading' || state.voiceModel.unsupported))); },
     async allow(r) {
       if (r.id === 'voice') { send({ type: 'ob_voice_model' }); act('hype'); quip('Downloading! Keep going', 3); return; }
       this.waiting = r.id; this.asked[r.id] = true; this.render();
@@ -244,13 +246,14 @@
     render() {
       const list = $('perm-rows');
       const rows = this.rows();
-      $('perm-lead').textContent = isMac() ? 'Only used when you ask me something.' : rows.length ? `One download so I can hear you. Your voice never leaves ${thisPC()}.` : 'Nothing to allow here. Just one choice below.';
+      $('perm-lead').textContent = isMac() ? 'Only used when you ask me something.' : rows.length && voiceRuns() ? `One download so I can hear you. Your voice never leaves ${thisPC()}.` : 'Nothing to allow here. Just one choice below.';
       const firstPending = rows.find((r) => this.status(r.id) !== 'granted');
       list.replaceChildren(...rows.map((r) => {
         const st = this.status(r.id);
         let side;
         if (r.id === 'voice' && st === 'granted') side = okMark('Ready');
         else if (r.id === 'voice' && state.voiceModel.status === 'downloading') side = dlMeter(state.voiceModel);
+        else if (r.id === 'voice' && state.voiceModel.unsupported) side = el('span'); // nothing to retry
         else if (r.id === 'voice') side = el('button', { className: `px btn ${state.voiceModel.status === 'error' ? 'ghost' : 'primary'}`, type: 'button', textContent: state.voiceModel.status === 'error' ? 'Retry' : 'Download', onclick: () => this.allow(r) });
         else if (r.id === 'screen' && this.shot === 'checking') side = el('span', { className: 'waiting', textContent: 'Checking…' });
         else if (r.id === 'screen' && this.shot === 'failed') side = el('span', { className: 'pair' },
@@ -265,7 +268,7 @@
         else if (!isMac()) side = el('span', { className: 'waiting', textContent: 'Checking…' });
         else side = el('button', { className: 'px btn primary', type: 'button', textContent: 'Allow', onclick: () => this.allow(r) });
         const li = el('li', { className: `px row${st === 'granted' ? ' granted' : r === firstPending ? ' focus' : ''}`, id: `perm-${r.id}` },
-          el('div', {}, el('h2', { textContent: r.title }), el('p', { textContent: r.desc, title: r.desc, className: r.bad || (r.id === 'voice' && state.voiceModel.status === 'error') ? 'bad' : '' })), side);
+          el('div', {}, el('h2', { textContent: r.title }), el('p', { textContent: r.desc, title: r.desc, className: r.bad || (r.id === 'voice' && state.voiceModel.status === 'error') ? `bad${state.voiceModel?.unsupported ? ' wrap' : ''}` : '' })), side);
         return li;
       }));
       // Not an OS permission, but the agent's other half: settle it here too.
@@ -311,7 +314,7 @@
       setTimeout(() => {
         if (!at('perms')) return;
         const left = perms.rows().filter((r) => perms.status(r.id) !== 'granted').length;
-        if (!isMac()) quip(left === 0 ? 'Already sorted!' : perms.status('mic') === 'denied' ? 'Unblock the mic' : 'Grab my voice!');
+        if (!isMac()) quip(left === 0 ? 'Already sorted!' : !voiceRuns() ? 'You can type to me' : perms.status('mic') === 'denied' ? 'Unblock the mic' : 'Grab my voice!');
         else quip(left === 0 ? 'Already sorted!' : left === 1 ? 'Just one to allow' : 'Tap Allow on each one');
       }, 900);
       const tick = async () => {
@@ -623,7 +626,7 @@
       $('fish-save').disabled = replies.saving;
       $('fish-save').textContent = replies.saving ? 'Checking…' : 'Save';
       // Talking hands-free (needs voice): open the mic for an answer, and wake on "Hey Jarvis" where there's a wake word.
-      $('talk-rows').hidden = !state?.voice;
+      $('talk-rows').hidden = !voiceRuns();
       $('wake-row').hidden = !(state?.wakeOk ?? isMac());
       $('autolisten-switch').setAttribute('aria-checked', String(!!state?.autoListen));
       $('wake-switch').setAttribute('aria-checked', String(!!state?.wakeWord));
@@ -779,7 +782,8 @@
       }));
       keys.tryLabel();
       $('snap-line').hidden = !canSnap() || !k.snap;
-      $('draw-tip').hidden = !canCircle();
+      $('talk-hint').hidden = !voiceRuns();
+      $('draw-tip').hidden = !canCircle() || !voiceRuns();
       for (const w of ['summon', 'snap']) if (keys.recording !== w && k[w]) fillCaps($(`${w}-caps`), accelCaps(k[w]));
       nav();
     },
@@ -800,7 +804,7 @@
     tryLabel() {
       const k = state?.keys, vm = state?.voiceModel; if (!k) return;
       const tl = $('try-label');
-      if (!isMac() && vm && vm.status !== 'ready') tl.replaceChildren(vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
+      if (!isMac() && vm && vm.status !== 'ready') tl.replaceChildren(vm.unsupported ? 'Voice needs a newer processor, so you type to me.' : vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
       // Once talking worked, the next try teaches drawing (circle something while holding the keys).
       else if (canCircle() && keys.heard && !keys.drew) tl.replaceChildren('Now hold ', capsEl(capsFor(k.talk)), ' and circle something as you ask');
       // Wayland: a button stands in for the talk shortcut, which may not be bound yet.
@@ -823,7 +827,7 @@
       poseFn = null;
       keys.render();
     },
-    enter() { keys.render(); aim($('chords')); setTimeout(() => at('keys') && quip(state?.voice ? 'Try talking to me!' : 'Your shortcuts'), 700); },
+    enter() { keys.render(); aim($('chords')); setTimeout(() => at('keys') && quip(voiceRuns() ? 'Try talking to me!' : 'Your shortcuts'), 700); },
     leave() { if (keys.recording) keys.stop(); poseFn = null; voice.listening = false; },
   };
   // Drawing, shown not told: a cursor holding the talk keys circles Jarvis and the loop snaps shut, like the
@@ -832,7 +836,7 @@
   const penDemo = {
     t: 0, eye: null, keysFor: '',
     LOOP: 6, START: 0.4, DRAW: 1.7,
-    on: () => at('keys') && canCircle() && !!state?.voice && !keys.recording && !voice.listening && !sidekick.hidden,
+    on: () => at('keys') && canCircle() && voiceRuns() && !keys.recording && !voice.listening && !sidekick.hidden,
     // A hand-drawn loop: starts top left, goes clockwise, a little wobbly, and overlaps its start before it closes.
     points(r) {
       const pts = [], a0 = -2.3, span = Math.PI * 2 + 0.35, n = 80;
@@ -993,7 +997,7 @@
       const recap = $('recap');
       recap.replaceChildren();
       const b = bind();
-      if (state?.voice && k) recap.append(el('dt', {}, capsEl(b ? ['Your talk key'] : capsFor(k.talk))), el('dd', { textContent: b ? 'Press to talk to me, again to send' : canCircle() ? 'Hold to talk to me. Circle something to mark it' : 'Hold to talk to me' }));
+      if (voiceRuns() && k) recap.append(el('dt', {}, capsEl(b ? ['Your talk key'] : capsFor(k.talk))), el('dd', { textContent: b ? 'Press to talk to me, again to send' : canCircle() ? 'Hold to talk to me. Circle something to mark it' : 'Hold to talk to me' }));
       if (k?.write && !b) recap.append(el('dt', {}, capsEl(capsFor(k.write))), el('dd', { textContent: 'Tap, then type to me' }));
       if (k) recap.append(el('dt', {}, capsEl(b ? ['Your show key'] : accelCaps(k.summon))), el('dd', { textContent: 'Show or hide me' }));
       if (k?.snap && canSnap()) recap.append(el('dt', {}, capsEl(accelCaps(k.snap))), el('dd', { textContent: 'Ask about an area of the screen' }));
@@ -1452,7 +1456,7 @@
       case 'mode': if (msg.mode === 'chat' && !at('chat')) { const i = STEPS.findIndex((s) => s.name === 'chat'); if (i >= 0) go(i); } break;
       case 'voice_model':
         if (!state) break;
-        state.voiceModel = { status: msg.status, done: msg.done, total: msg.total, error: msg.error, size: msg.size };
+        state.voiceModel = { status: msg.status, done: msg.done, total: msg.total, error: msg.error, size: msg.size, unsupported: msg.unsupported };
         if (at('perms')) perms.progress();
         if (at('keys')) keys.tryLabel();
         break;

@@ -79,6 +79,11 @@ export function cleanMics(m) {
 /** Voice in: Apple's speech on macOS, Parakeet on the PC on Windows and Linux. */
 export const hasVoice = (platform) => platform === 'darwin' || platform === 'win32' || platform === 'linux';
 
+/** Why voice can't run on this processor, or null: the shell checks it (JARVIS_OLD_CPU), as the Windows and Linux voice
+ *  helper crashes on one without AVX2 (#68). */
+export const oldCpu = (env = process.env) => (env.JARVIS_OLD_CPU === '1'
+  ? "My voice can't run on this computer: its processor doesn't have AVX2 (Intel Core has it since 2013, AMD Ryzen always). Typing works as usual." : null);
+
 /** The speech model has to be downloaded first (Parakeet): Windows and Linux. */
 export const needsVoiceModel = (platform) => platform === 'win32' || platform === 'linux';
 

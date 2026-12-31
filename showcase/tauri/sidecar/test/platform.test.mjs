@@ -1,7 +1,11 @@
 // What the model is told about each system, and which features each one gets. Run: npm test
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { canCircle, canLive, canSnap, micSettingsUrl, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, highlightChord, samePair, seesPointer, writeChord, writeChords } from '../platform.mjs';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { canCircle, canLive, canSnap, micSettingsUrl, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, oldCpu, platformLine, highlightChord, samePair, seesPointer, writeChord, writeChords } from '../platform.mjs';
 
 const win = platformLine('win32', { arch: 'x64', release: '10.0.22631' });
 assert.match(win, /^Platform: Windows 11 on x64\./);
@@ -50,6 +54,71 @@ assert.deepEqual(['darwin', 'win32', 'linux', 'freebsd'].map(canLive), [true, tr
 assert.equal(micSettingsUrl('win32'), 'ms-settings:privacy-microphone');
 assert.equal(micSettingsUrl('darwin'), 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone');
 assert.equal(micSettingsUrl('linux'), null);
+
+// A processor the voice helper would crash on: only when the shell says so (#68).
+assert.match(oldCpu({ JARVIS_OLD_CPU: '1' }), /AVX2/);
+for (const v of [undefined, '', '0']) assert.equal(oldCpu({ JARVIS_OLD_CPU: v }), null);
+
+// The real sidekick.mjs told so: with voice and Live both on it never enables the helper, the Listening page has the
+// reason whether Voice control is on or off, and the next start doesn't say it again.
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-oldcpu-test-')), data = path.join(home, 'Jarvis', 'Data');
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ onboarded: true, setupVersion: 99, voice: true, voiceMode: 'live' }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, JARVIS_DATA_DIR: home, JARVIS_OLD_CPU: '1' };
+  for (const k of Object.keys(env)) if (/_API_KEY$|^JARVIS_(HANDS|AGENT)$/.test(k)) delete env[k];
+  const start = async (steps) => {
+    const p = spawn(process.execPath, [fileURLToPath(new URL('../sidekick.mjs', import.meta.url))], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const out = [], gone = new Promise((r) => p.once('close', r));
+    let buf = '', err = '';
+    p.stderr.on('data', (d) => { err += d; });
+    p.stdout.on('data', (d) => {
+      buf += d;
+      for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) try { out.push(JSON.parse(buf.slice(0, i))); } catch {}
+    });
+    const state = async (m, fits) => {
+      const from = out.length;
+      p.stdin.write(`${JSON.stringify(m)}\n`);
+      for (let i = 0; i < 600; i++) {
+        const hit = out.slice(from).find((x) => x.type === 'panel' && x.msg?.kind === 'state' && fits(x.msg.state));
+        if (hit) return hit.msg.state;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.fail(`no panel state after ${JSON.stringify(m)}\n${err.slice(-2000)}`);
+    };
+    try { await steps(state, (m) => p.stdin.write(`${JSON.stringify(m)}\n`)); } finally { p.stdin.end(); p.kill(); await gone; }
+    const configs = out.filter((m) => m.type === 'voice_config');
+    assert.ok(configs.length && configs.every((m) => m.enabled === false && m.live === false), JSON.stringify(configs));
+    return out.filter((m) => m.type !== 'panel' && /doesn't have AVX2/.test(JSON.stringify(m)));
+  };
+  try {
+    const told = await start(async (state, send) => {
+      send({ type: 'voice_ready' }); // even a helper that did start is sent "off"
+      send({ type: 'ui_ready' });
+      const on = await state({ type: 'panel_open' }, () => true);
+      assert.equal(on.voice.on, true);
+      assert.equal(on.voice.download?.why, oldCpu({ JARVIS_OLD_CPU: '1' }));
+      assert.equal(on.liveWhy, on.voice.download.why);
+      const off = await state({ type: 'menu', id: 'voice' }, (s) => !s.voice.on);
+      assert.equal(off.voice.download?.why, on.voice.download.why, 'the reason with Voice control off');
+      await state({ type: 'menu', id: 'voice' }, (s) => s.voice.on);
+    });
+    assert.equal(told.length, 2, 'said at the start, and again when Voice control was switched on');
+    const again = await start(async (state, send) => { send({ type: 'voice_ready' }); send({ type: 'ui_ready' }); await state({ type: 'panel_open' }, () => true); });
+    assert.deepEqual(again, [], 'not again at the next start');
+  } finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+// The shell: both places that run the voice helper (its start, and the one-shot --perms, --request and --devices) check
+// the processor first, and the sidecar is told.
+{
+  const rs = (f) => fs.readFileSync(fileURLToPath(new URL(`../../src-tauri/src/${f}`, import.meta.url)), 'utf8');
+  const main = rs('main.rs'), voice = rs('voice.rs');
+  assert.match(voice, /fn start_voice\(app: &AppHandle\) \{\s+if old_cpu\(\) \{\s+return;/);
+  assert.match(main, /fn helper_perms\(args: &\[&str\]\) -> Value \{\s+if voice::old_cpu\(\) \{\s+return /);
+  assert.equal(`${main}${voice}`.match(/let Some\(bin\) = voice_binary\(\)/g)?.length, 2, 'a new place that runs the helper needs the check too');
+  assert.match(rs('sidecar.rs'), /"JARVIS_OLD_CPU", if crate::voice::old_cpu\(\) \{ "1" \} else \{ "" \}/);
+}
 
 // Ask About an Area needs the helper's area selection: macOS, and Windows with the helper there.
 assert.ok(canSnap('darwin', '') && canSnap('win32', 'C:\\Jarvis\\jarvis-hands.exe'));

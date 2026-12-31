@@ -386,7 +386,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   // Live mode starts the helper even with Classic talking off, where this computer can run it (platform.mjs canLive).
   assert.match(src, /const voiceModeOf = \(c\) => \(LIVE_OK \? savedVoiceMode\(c\) : 'classic'\);/);
   assert.match(src, /const liveTalk = \(\) => voiceModeOf\(config\) === 'live';/);
-  assert.match(src, /type: 'voice_config', enabled: VOICE_OK && \(liveTalk\(\) \|\| \(config\.voice && voiceReady\(\)\)\),/);
+  assert.match(src, /type: 'voice_config', enabled: VOICE_OK && !OLD_CPU && \(liveTalk\(\) \|\| \(config\.voice && voiceReady\(\)\)\),/);
   // One source for the helper's live mode: voice_config. A restarted helper is sent the whole config again.
   assert.match(src, /m\.type === 'voice_ready'\) \{[^\n]*voiceConfig\(\);/);
   assert.doesNotMatch(src, /type: 'live_mode'/);
