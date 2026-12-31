@@ -386,7 +386,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   // Live mode starts the helper even with Classic talking off, where this computer can run it (platform.mjs canLive).
   assert.match(src, /const voiceModeOf = \(c\) => \(LIVE_OK \? savedVoiceMode\(c\) : 'classic'\);/);
   assert.match(src, /const liveTalk = \(\) => voiceModeOf\(config\) === 'live';/);
-  assert.match(src, /type: 'voice_config', enabled: VOICE_OK && !OLD_CPU && \(liveTalk\(\) \|\| \(config\.voice && voiceReady\(\)\)\),/);
+  assert.match(src, /const enabled = VOICE_OK && !OLD_CPU && \(liveTalk\(\) \|\| \(!!config\.voice && voiceReady\(\)\)\);/);
   // One source for the helper's live mode: voice_config. A restarted helper is sent the whole config again.
   assert.match(src, /m\.type === 'voice_ready'\) \{[^\n]*voiceConfig\(\);/);
   assert.doesNotMatch(src, /type: 'live_mode'/);
@@ -474,4 +474,18 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(rust, /Some\("live_cancel"\) => Some\(json!\(\{ "type": "live_cancel" \}\)\)/, 'the shell passes live_cancel straight to the sidecar');
 }
 
+{ // onClosed runs once the call is really over, with why, however far it got.
+  const t = fakeTransport(), closed = [];
+  let call;
+  const make = (makeBrain) => createLiveCall({ makeBrain, ui: () => {}, send: () => {}, ask: async () => null, toClassic: () => {}, onClosed: (why) => closed.push([why, call.open]) });
+  call = make(async (emit) => createLiveBrain({ emit, connect: t.connect, key: 'k', tools: [], system: () => 'You are Jarvis.' }));
+  await call.toggle();
+  await until(() => t.calls.length === 1);
+  call.hangUp('quit');
+  assert.deepEqual(closed, [['quit', false]]);
+  call = make(() => new Promise(() => {}));
+  call.toggle();
+  call.hangUp('switch');
+  assert.deepEqual(closed[1], ['switch', false], 'hung up while connecting');
+}
 console.log('livecall tests passed');
