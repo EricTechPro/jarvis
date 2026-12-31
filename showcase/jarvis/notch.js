@@ -188,12 +188,13 @@
 /* Each line is its own paragraph with its own direction (Arabic and Hebrew run right to left, in the Arabic font). */
 .nc-line:dir(rtl) { font-family: "Jarvis Arabic RTL", "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
 .nc-choices { display: flex; gap: 8px; margin-top: 12px; }
-.nc-choices button { font: inherit; letter-spacing: inherit; border-radius: 999px; padding: 4px 14px; cursor: pointer;
+.nc-choices button { white-space: nowrap; font: inherit; letter-spacing: inherit; border-radius: 999px; padding: 4px 14px; cursor: pointer;
   border: 1px solid rgba(120,255,226,.45); background: transparent; color: var(--ink); }
 .nc-choices button:first-child { background: var(--accent); border-color: var(--accent); color: #000; }
 .nc-choices button.sel { outline: 2px solid var(--ink); outline-offset: 2px; }
 .nc-choices button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.nc-keys { align-self: center; margin-left: auto; color: var(--ink-3); }
+.nc-keys { align-self: center; margin-left: auto; color: var(--ink-3); white-space: nowrap; }
+.nc-keys.more { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .nc, .nc.closing { transition: opacity .18s ease; }
   .nc-goo { display: none !important; }
@@ -439,6 +440,7 @@
     const below = textEl.scrollHeight - textEl.scrollTop - textEl.clientHeight;
     textEl.classList.toggle('top', textEl.scrollTop <= 1);
     textEl.classList.toggle('end', below <= 1);
+    if (st.prompt?.keys) { const k = st.prompt.keys; k.textContent = below > 1 ? '▼ more below' : 'Y or N'; k.classList.toggle('more', below > 1); }
     return below;
   };
   // Only their own scrolling (wheel, trackpad, touch, keys, the scrollbar) decides it: replacing the text as words
@@ -466,7 +468,7 @@
     textEl.classList.toggle('nc-heard', !st.text && !!st.heard);
     // One block per line, so a line in Arabic runs right to left and lines in English stay left to right.
     const keep = textEl.scrollTop;
-    textEl.replaceChildren(...words.replace(/\*\*|__|`|^#+\s*/gm, '').split('\n').map((ln) => {
+    textEl.replaceChildren(...(st.prompt ? words : words.replace(/\*\*|__|`|^#+\s*/gm, '')).split('\n').map((ln) => {
       const d = document.createElement('div'); d.className = 'nc-line'; d.dir = 'auto'; d.textContent = ln || '\u200b'; return d;
     }));
     if (!st.follow) textEl.scrollTop = keep; // scrolled up to read: new words don't move it
@@ -857,12 +859,16 @@
       keys.className = 'nc-keys'; keys.textContent = 'Y or N';
       choicesEl.appendChild(keys);
       choicesEl.hidden = false;
-      render(); show();
+      me.keys = keys;
+      // From its start, where it says what's asked and who it's for; they scroll through the rest.
+      st.follow = false;
+      render(); textEl.scrollTop = 0; show();
       return {
         select: (i) => [...choicesEl.querySelectorAll('button')].forEach((b, j) => b.classList.toggle('sel', j === i)),
+        scroll: (dir) => { textEl.scrollTop += dir * (MAX_BODY - 20); edges(); },
         close: () => {
           if (st.prompt !== me) return; // already answered, or the capsule went away
-          st.prompt = null; choicesEl.hidden = true;
+          st.prompt = null; st.follow = true; choicesEl.hidden = true;
           st.text = st.reply ?? ''; st.reply = null; render();
           if (R.notch._busy?.()) R.notch.think(); else if (!st.text) close(); else { setMode('done', ''); linger(); }
         },

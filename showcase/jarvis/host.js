@@ -151,6 +151,8 @@
       const n = ask.choices.length, key = e.key.toLowerCase();
       if (key === 'y') finishAsk('yes');
       else if (key === 'n' || key === 'escape') finishAsk(null);
+      else if (key === 'arrowdown' || key === 'pagedown') ask.h.scroll?.(1);
+      else if (key === 'arrowup' || key === 'pageup') ask.h.scroll?.(-1);
       else if (key === 'tab' || key === 'arrowright' || key === 'arrowleft') {
         const back = key === 'arrowleft' || (key === 'tab' && e.shiftKey);
         ask.sel = ask.sel < 0 ? (back ? n - 1 : 0) : (ask.sel + (back ? n - 1 : 1)) % n;
