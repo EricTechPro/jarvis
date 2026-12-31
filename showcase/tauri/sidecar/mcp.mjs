@@ -536,7 +536,7 @@ const clipText = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
  * directly instead of discovering names through connection_tools and wrapping them in use_connection. This is
  * what makes a connection feel seamless: the tool list the model sees already includes the apps it connected.
  * `refresh(tools)` rebuilds only the tools whose names start with `mcp_` in the shared tools array; call it
- * before the agent is made. Safety is the same as use_connection: checkCall plus a confirmation for writes.
+ * before the agent is made, or refreshSoon as a Live call opens. Safety is the same as use_connection: checkCall plus a confirmation for writes.
  */
 export function createDirectMcpTools({ mcp, checkCall, confirm, userName = 'the user', limit = 80, wrap = (a) => a }) {
   let names = [];
@@ -545,8 +545,6 @@ export function createDirectMcpTools({ mcp, checkCall, confirm, userName = 'the 
     names = [];
   };
   const refresh = async (tools) => {
-    const before = names.join(',');
-    clear(tools);
     await mcp.ready().catch(() => {});
     const added = [];
     for (const s of mcp.status()) {
@@ -576,11 +574,21 @@ export function createDirectMcpTools({ mcp, checkCall, confirm, userName = 'the 
       }
     }
     wrap(added);
+    // Swapped in one step: another refresh, or a request using the list, never sees it half made or a tool twice.
+    const before = names.join(',');
+    clear(tools);
     tools.push(...added);
     names = added.map((t) => t.name);
     return { count: names.length, changed: before !== names.join(',') };
   };
-  return { refresh, clear, get names() { return names; } };
+  /** The same, waited for at most `ms`: a server that's slow to connect joins the list when it answers. */
+  const refreshSoon = async (tools, ms) => {
+    let timer;
+    const late = new Promise((r) => { timer = setTimeout(r, ms); });
+    await Promise.race([refresh(tools).catch(() => {}), late]);
+    clearTimeout(timer);
+  };
+  return { refresh, refreshSoon, clear, get names() { return names; } };
 }
 
 export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions = () => true, skipAllow = () => false, openUrl = () => {}, userName = 'the user', keyStore = 'secret store', checkCall }) {

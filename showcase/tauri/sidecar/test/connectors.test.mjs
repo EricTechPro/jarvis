@@ -352,6 +352,36 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   console.log('connectors chat tools ok');
 }
 
+// ---------- a Live call sees an app connected since the last request ----------
+{
+  const { createLiveBrain } = await import('../livebrain.mjs');
+  const { createLiveCall } = await import('../livecall.mjs');
+  let list = [], gate = Promise.resolve();
+  const app = (name) => ({ name, enabled: true, state: 'connected' });
+  const apps = { ready: () => gate, status: () => list, tools: async () => [{ name: 'find', description: 'Find', schema: null }], tool: async () => ({ annotations: { readOnlyHint: true }, execute: async () => 'found' }) };
+  const direct = createDirectMcpTools({ mcp: apps, checkCall: checkMcpCall, confirm: async () => false }), tools = [];
+  const sessions = [];
+  const connect = async (params) => { const s = { params, sendRealtimeInput() {}, sendClientContent() {}, sendToolResponse() {}, close() {} }; sessions.push(s); return s; };
+  const call = createLiveCall({ ui() {}, send() {}, ask: async () => null, toClassic() {},
+    makeBrain: async (emit) => { await direct.refreshSoon(tools, 50); return createLiveBrain({ emit, connect, key: 'k', tools, system: () => '' }); } });
+  const declared = async () => { await call.toggle(); const names = (sessions.at(-1).params.config.tools ?? []).flatMap((t) => t.functionDeclarations ?? []).map((f) => f.name); call.hangUp('tap'); return names; };
+  list = [app('drive')];
+  assert.deepEqual(await declared(), ['mcp_drive_find'], 'connected before the call');
+  list = [app('drive'), app('linear')];
+  assert.deepEqual(await declared(), ['mcp_drive_find', 'mcp_linear_find'], 'and the one connected since');
+  // A server that is slow to answer never holds the call up, and the tools already there stay while it's waited for.
+  let open; gate = new Promise((r) => { open = r; });
+  list = [app('drive')];
+  assert.deepEqual(await declared(), ['mcp_drive_find', 'mcp_linear_find'], 'the call opens with what there was');
+  const again = direct.refresh(tools); // Classic asks at the same time
+  open(); await again; await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(tools.map((t) => t.name), ['mcp_drive_find'], 'two at once never list a tool twice');
+  // The app itself does this as it makes a call's brain, so the talk keys, the wake word and a look all get it.
+  const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(src, /makeBrain: async \(emit\) => \{[^}]*mcpDirect\.refreshSoon\(tools/);
+  console.log('live connected apps ok');
+}
+
 // ---------- connected apps' tools are first-class tools the model can call directly ----------
 {
   const arr = [];

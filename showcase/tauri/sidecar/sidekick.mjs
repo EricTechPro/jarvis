@@ -1632,6 +1632,8 @@ const stir = desk.stir;
 const liveSystem = () => { const l = livePrompt('', { live: true }); return `${system()}\n\n${l.turn}\n${l.memory}`; };
 const liveCall = createLiveCall({
   makeBrain: async (emit) => {
+    // An app connected since the last request: Gemini is told the tools once, as the call opens.
+    if (!config.lite) await mcpDirect.refreshSoon(tools, 1500);
     const [key] = await voiceKey('gemini').catch(() => [null]);
     return createLiveBrain({ emit, key, model: liveModelOf(config), voice: liveVoiceOf(config, geminiVoice()), tools, system: liveSystem, speechLang: speechLangId });
   },
