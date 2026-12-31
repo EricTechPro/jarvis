@@ -115,6 +115,15 @@ const FAKE_KEY = 'sk-cp12-GUIDE-0123456789abcdef';
   assert.equal(g.$('providers').hidden, false, 'CP-11: back to the sign-in cards');
   assert.equal(g.$('key-form').hidden, true);
 
+  // Where Live can't run (Windows and Linux for now, #74) it isn't offered: straight to the sign-in cards.
+  const l = openGuide();
+  await tick();
+  l.reply(state({ step: 3, platform: 'linux', liveOk: false }));
+  await tick();
+  assert.equal(l.$('ai-version').hidden, true, 'CP-11: no Classic or Live pick');
+  assert.equal(l.$('providers').hidden, false, 'CP-11: just the sign-in cards');
+  assert.equal(g.$('ai-version').hidden, false, 'CP-11: offered where it runs');
+
   // A step past the end (an older, longer guide) opens the last step, not a blank page.
   const h = openGuide();
   await tick();
