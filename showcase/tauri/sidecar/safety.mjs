@@ -190,7 +190,7 @@ export function splitCommand(cmd) {
   return out;
 }
 
-const words = (s) => (s.match(/"(?:\\.|[^"])*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
+const words = (s) => (s.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? []).map((w) => w.replace(/^(['"])([\s\S]*)\1$/, '$2'));
 // Flags of those wrappers that take the next word as their value (nice -n 10 rm …), so it isn't taken for the program.
 const WRAPPERS = { command: '', builtin: '', exec: 'a', nohup: '', time: 'fo', nice: 'n', caffeinate: 'tw', env: 'uCS', xargs: 'IJRnPLsEda', stdbuf: 'oei', timeout: 'sk', gtimeout: 'sk', busybox: '', toybox: '', wsl: 'du' };
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
@@ -516,13 +516,24 @@ const redirectTargets = (text) => [...text.matchAll(/(?:^|[^>])>{1,2}(?!&)\s*("[
 // "for i in 1 2 3; do echo $i > n$i.txt; done" (also with seq 1 N): a plain loop that only writes new files.
 // It's run like the same commands written out one by one (so each file is checked like write_file making a new
 // one); anything else in a loop still asks.
+// Taken apart at ; and && rather than by one pattern: that one took forever on a long list of names.
 function unrollLoop(s) {
-  const m = s.match(/^((?:(?:cd|mkdir(?:\s+-p)?)\s+[^;&|`$()]+?\s*&&\s*)*)for\s+([a-z_]\w*)\s+in\s+((?:[\w.-]+\s*)+|\$\(\s*seq\s+(\d+)\s+(\d+)\s*\))\s*;\s*do\s+([^;`$()]*?(?:\$\{?\2\}?[^;`$()]*?)*)\s*;?\s*done((?:\s*&&\s*[^;`$()|]+)?)$/);
-  if (!m) return null;
-  const [, pre, v, list, a, b, body, post] = m;
-  const vals = a != null ? (Number(b) - Number(a) >= 0 && Number(b) - Number(a) < 100 ? Array.from({ length: Number(b) - Number(a) + 1 }, (_, i) => String(Number(a) + i)) : null) : list.trim().split(/\s+/);
-  if (!vals || vals.length > 100 || !/^(echo|printf)\b/.test(body.trim()) || !/>/.test(body)) return null;
-  return pre + vals.map((x) => body.replace(new RegExp(`\\$\\{?${v}\\}?(?!\\w)`, 'g'), x)).join(' && ') + post;
+  const steps = s.split(';').map((x) => x.trim());
+  if (steps.length !== 3) return null;
+  const before = steps[0].split('&&'), head = /^for\s+([a-z_]\w*)\s+in\s+([\s\S]+)$/.exec(before.pop().trim());
+  if (!head || !before.every((x) => /^(cd|mkdir)\s+\S/.test(x.trim()) && !/[&|`$()]/.test(x))) return null;
+  const [, v, list] = head, seq = /^\$\(\s*seq\s+(\d+)\s+(\d+)\s*\)$/.exec(list), count = seq ? Number(seq[2]) - Number(seq[1]) + 1 : 0;
+  const vals = !seq ? list.split(/\s+/) : count > 0 && count <= 100 ? Array.from({ length: count }, (_, i) => String(Number(seq[1]) + i)) : [];
+  if (!vals.length || vals.length > 100 || (!seq && !vals.every((x) => /^[\w.-]+$/.test(x)))) return null;
+  const body = /^do\s+([\s\S]+)$/.exec(steps[1])?.[1] ?? '', post = /^done\s*(&&[\s\S]*)?$/.exec(steps[2]);
+  if (!post || /[`$()|]/.test(post[1] ?? '') || (post[1] && !post[1].slice(2).trim())) return null;
+  if (!/^(echo|printf)\b/.test(body) || !/>/.test(body) || /[`$()]/.test(body.replace(new RegExp(`\\$\\{?${v}\\}?`, 'g'), ''))) return null;
+  return before.map((x) => `${x}&& `).join('') + vals.map((x) => body.replace(new RegExp(`\\$\\{?${v}\\}?(?!\\w)`, 'g'), x)).join(' && ') + (post[1] ? ` ${post[1]}` : '');
+}
+// :(){ :|:& };: and the like, found piece by piece for the same reason.
+function isForkBomb(s) {
+  const at = s.search(/:\s*\(\s*\)\s*\{/), pipe = at < 0 ? -1 : s.slice(at).search(/:\s*\|\s*:/);
+  return pipe >= 0 && s.includes('}', at + pipe);
 }
 
 /** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite). */
@@ -532,7 +543,7 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   const s0 = String(cmd ?? '').trim();
   const s = unrollLoop(s0) ?? s0;
   if (!s) return verdict(BLOCK, 'That command is empty.');
-  if (/:\s*\(\s*\)\s*\{.*:\s*\|\s*:.*\}/.test(s)) return verdict(BLOCK, 'That is a fork bomb.');
+  if (isForkBomb(s)) return verdict(BLOCK, 'That is a fork bomb.');
   if (/\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b/.test(s) || /\bbase64\s+(-d|--decode|-D)\b[^|]*\|\s*(ba|z)?sh\b/.test(s)) return verdict(BLOCK, 'Downloading a script and running it straight away skips every check.');
   const parts = win ? splitWin(s) : splitCommand(s);
   if (!parts) return looksLikeWipe(s) ? askAlways("I couldn't read that command clearly, and it deletes things.") : verdict(ASK, "I couldn't read that command clearly.");
