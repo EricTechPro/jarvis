@@ -460,8 +460,11 @@ impl Voice {
         self.heard_len = 0;
         // Start the mic now so the first word isn't lost (a shortcut cancels it a moment later).
         // In Live mode the call's mic is opened by live_capture, never by the chord.
-        if !self.live_mode && self.engine.is_some() && keys::mic_allowed() {
-            self.start_audio();
+        // One that won't open is tried again, and reported, once this is clearly a talk (show_listening).
+        if !self.live_mode && self.engine.is_some() {
+            if let Err(e) = self.open_audio() {
+                log(&format!("audio: {} ({})", e.detail, e.reason));
+            }
         }
     }
 
@@ -473,10 +476,6 @@ impl Voice {
         if self.engine.is_none() {
             let code = if self.engine_error.is_some() { "recognition" } else { "model_missing" };
             emit(json!({ "type": "error", "code": code, "message": self.engine_error.clone().unwrap_or_default() }));
-            return self.cancel();
-        }
-        if !keys::mic_allowed() {
-            emit(json!({ "type": "error", "code": "permission", "what": "microphone" }));
             return self.cancel();
         }
         if self.source.is_none() {
@@ -724,16 +723,10 @@ impl Voice {
         }
     }
 
-    // Never asks for anything: wake listening starts only once the model is there, no Live call wants the mic, and the mic is allowed.
-    fn wake_allowed(&mut self, now: f64) -> bool {
-        if !self.wake_on || self.wake_hold || self.live_wanted || self.live_source.is_some() || self.engine.is_none() || now < self.wake_cooldown_until || now < self.wake_retry_at {
-            return false;
-        }
-        if !keys::mic_allowed() {
-            self.wake_retry_at = now + 5.0;
-            return false;
-        }
-        true
+    // Wake listening starts only once the model is there and no Live call wants the mic. A mic that won't open is retried later.
+    fn wake_allowed(&self, now: f64) -> bool {
+        let taken = self.live_wanted || self.live_source.is_some();
+        self.wake_on && !self.wake_hold && !taken && self.engine.is_some() && now >= self.wake_cooldown_until && now >= self.wake_retry_at
     }
 
     fn start_wake(&mut self, now: f64) {
@@ -752,7 +745,11 @@ impl Voice {
             Err(e) => {
                 log(&format!("wake: couldn't open the mic: {} ({})", e.detail, e.reason));
                 self.stop_wake();
-                self.back_off_wake(now);
+                if e.reason == "blocked" {
+                    self.wake_retry_at = now + 30.0; // no growing wait: it works as soon as it's allowed in Settings
+                } else {
+                    self.back_off_wake(now);
+                }
             }
         }
     }
@@ -893,12 +890,6 @@ impl Voice {
         } else if self.phase != Phase::Idle {
             self.cancel();
         }
-        if self.test_audio.is_none() && !keys::mic_allowed() {
-            log("live mic: permission denied");
-            self.live_wanted = false;
-            emit(live_mic_error(&MicError::new("blocked", "Windows microphone permission is turned off.")));
-            return;
-        }
         let started = match &self.test_audio {
             Some(p) => audio::play_live_file(p).map_err(|e| MicError::new("failed", e)),
             None => {
@@ -1001,15 +992,19 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+fn mic_allowed() -> bool {
+    keys::mic_usable(keys::mic_switched_off(), audio::mic_opens)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--perms") {
-        emit(json!({ "type": "perms", "mic": if keys::mic_allowed() { "granted" } else { "denied" }, "input": audio::has_input() }));
+        emit(json!({ "type": "perms", "mic": if mic_allowed() { "granted" } else { "denied" }, "input": audio::has_input() }));
         return;
     }
     if args.iter().any(|a| a == "--devices") {
         let mut v = audio::devices();
-        v["mic_allowed"] = json!(keys::mic_allowed());
+        v["mic_allowed"] = json!(mic_allowed());
         emit(v);
         return;
     }
@@ -1340,6 +1335,29 @@ mod tests {
             })
             .collect();
         assert_eq!(waits, [5.0, 30.0, 120.0, 600.0, 600.0]);
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn a_mic_that_wont_open_is_tried_again_and_reported_only_once_its_a_talk() {
+        let (mut v, _jobs, wav) = voice();
+        std::fs::remove_file(&wav).expect("no microphone to open");
+        v.tick_keys(1.0, keys::Held { mods: v.chord, altgr: false });
+        assert_eq!(v.phase, Phase::Armed, "it may still be a shortcut: nothing is said yet");
+        assert!(v.source.is_none());
+        v.show_listening("hold", 2.0);
+        assert_eq!(v.phase, Phase::Idle, "a talk: the failure is reported and the take ends");
+        // It opens on the second try: the take goes on.
+        let (mut v, _jobs, wav) = voice();
+        let away = wav.with_extension("away");
+        std::fs::rename(&wav, &away).expect("mic away");
+        v.tick_keys(1.0, keys::Held { mods: v.chord, altgr: false });
+        assert!(v.source.is_none());
+        std::fs::rename(&away, &wav).expect("mic back");
+        v.phase = Phase::Holding;
+        v.show_listening("hold", 2.0);
+        assert_eq!(v.phase, Phase::Holding);
+        assert!(v.source.is_some(), "the microphone is on");
         let _ = std::fs::remove_file(wav);
     }
 
