@@ -195,7 +195,9 @@ const words = (s) => (s.match(/"(?:\\.|[^"])*"|'[^']*'|\S+/g) ?? []).map((w) => 
 const WRAPPERS = { command: '', builtin: '', exec: 'a', nohup: '', time: 'fo', nice: 'n', caffeinate: 'tw', env: 'uCS', xargs: 'IJRnPLsEda', stdbuf: 'oei', timeout: 'sk', gtimeout: 'sk', busybox: '', toybox: '', wsl: 'du' };
 // Skip env assignments and wrappers to find the program that really runs. `assigns`: it sets environment variables
 // for it (PAGER=, MANPAGER=, GIT_EXTERNAL_DIFF= and the like can make a read-only program run another one).
-const wrapperName = (w) => slash(w).split('/').pop().replace(/\.exe$/i, '');
+// Homebrew's GNU tools have a g in front (gmv, gtruncate, gxargs): the same programs.
+const ungnu = (n) => n.replace(/^g(?=(mv|rm|rmdir|unlink|truncate|cp|dd|ln|shred|chmod|chown|find|xargs|env|nice|nohup|stdbuf|timeout)$)/, '');
+const wrapperName = (w) => ungnu(slash(w).split('/').pop().replace(/\.exe$/i, ''));
 function program(ws) {
   let i = 0, assigns = false;
   while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { i++; assigns = true; }
@@ -205,9 +207,32 @@ function program(ws) {
     if (/timeout$/.test(w) && /^[\d.]+[smhd]?$/.test(ws[i] ?? '')) i++;
     while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) { i++; assigns = true; }
   }
-  return { name: slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, ''), args: ws.slice(i + 1), assigns };
+  return { name: ungnu(slash(ws[i] ?? '').split('/').pop().replace(/\.(exe|com|bat|cmd)$/i, '')), args: ws.slice(i + 1), assigns };
 }
-const viaXargs = (ws) => ws.some((w) => wrapperName(w) === 'xargs');
+// The files a program is given one by one: what find starts from or ls lists, as wildcards; what echo prints; else
+// something nobody can tell.
+function fedFrom(text) {
+  const { name, args } = program(argvPosix(text ?? '')), plain = args.filter((a) => !a.startsWith('-')), under = (dirs) => (dirs.length ? dirs : ['.']).map((d) => `${d.replace(/\/$/, '')}/*`);
+  if (name === 'find') { const i = args.findIndex((a, n) => /^[(!]/.test(a) || (/^-/.test(a) && !/^-[HLPEXdsx]+$/.test(a))); return under((i < 0 ? args : args.slice(0, i)).filter((a) => !a.startsWith('-'))); }
+  return name === 'ls' ? under(plain) : name === 'echo' || name === 'printf' ? plain : ['$each/*'];
+}
+// The command that find -exec or xargs runs for the files it's given, with those in their place; null for neither.
+function handedOn(text, feed) {
+  const all = argvPosix(text), put = (run, mark, from) => run.flatMap((a) => (a === mark ? from : a.includes(mark) ? from.map((f) => a.split(mark).join(f)) : [a]));
+  if (program(all).name === 'find') {
+    const from = fedFrom(text), runs = [];
+    for (let i = 0; i < all.length; i++) if (/^-(exec|execdir|ok|okdir)$/.test(all[i])) { const e = all.findIndex((a, n) => n > i && (a === ';' || a === '+')); runs.push(put(all.slice(i + 1, e < 0 ? all.length : e), '{}', from)); }
+    return runs.length ? runs : null;
+  }
+  const at = all.findIndex((a) => wrapperName(a) === 'xargs');
+  if (at < 0 || !viaXargs(all)) return null;
+  const from = fedFrom(feed), p = program(all), run = [p.name, ...p.args.filter((a, i, l) => !/^<$/.test(a) && l[i - 1] !== '<' && !/^<./.test(a))];
+  const flags = all.slice(at + 1, all.length - p.args.length - 1), i = flags.findIndex((f) => /^(-[IJ]|-i|--replace)/.test(f)), m = i < 0 ? null : /^(-[IJ]|-i|--replace=?)(.*)$/.exec(flags[i]);
+  const mark = m && (m[2] || (/^-[IJ]$/.test(m[1]) ? flags[i + 1] : '{}'));
+  return [mark ? put(run, mark, from) : [...run, ...from]];
+}
+// xargs before the program itself, not as some argument.
+const viaXargs = (ws) => { const n = program(ws).args.length; return ws.slice(0, ws.length - n - 1).some((w) => wrapperName(w) === 'xargs'); };
 // "Read-only" programs that still write a file named in their arguments, or run another program they're given.
 // Said why, or null when the arguments are harmless.
 function sideEffect(name, args) {
@@ -311,11 +336,11 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (inner.length !== 1 || inner[0] !== text) return through(inner.filter(Boolean).map((t) => checkSimple(t, pipeIn, home, cwd, opts)));
   const known = opts.cwdKnown === false ? null : cwd, again = (c, more = {}) => classifyCommand(c, home, { cwd: known ?? home, own: opts.own, readOnly: opts.readOnly, cwdKnown: known != null, depth: (opts.depth ?? 0) + 1, ...more });
   // cmd takes switches and paths stuck to the name too: del/s/q, rd/s, rd\\old.
-  if (opts.win) text = text.replace(/^(\S*\bcmd(?:\.exe)?"?)(?=\/[a-z])/i, '$1 ');
+  if (opts.win) text = text.replace(/^(\S*\b(?:cmd|robocopy)(?:\.exe)?"?|move|ren|rename)(?=\/[a-z])/i, '$1 ');
   const builtin = /^(del|erase|rd|rmdir)(?=[^\w.-]|$)/i.exec(text);
   let ws = builtin && (opts.win || /^\S+\//.test(text)) ? argvWin(text.replace(builtin[0], `${builtin[0]} `), true) : opts.win ? argvWin(text) : words(text);
   if (opts.win) ws = ws.map((w) => (/\s/.test(w) ? w : w.replace(/^'|'$/g, ''))); // PowerShell's quotes
-  if (!opts.win && ['rm', 'rmdir', 'unlink', 'trash'].includes(program(ws).name)) ws = argvPosix(text);
+  if (!opts.win && ['rm', 'rmdir', 'unlink', 'trash', 'mv'].includes(program(ws).name)) ws = argvPosix(text);
   const prog = program(ws), args = prog.args;
   // Path checks see relative arguments from the folder a cd moved to.
   const at = (a) => (cwd !== home && !a.startsWith('-') && !/^[~/$]/.test(a) && !/^[a-z]:[\\/]/i.test(a) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(a) ? path.join(cwd, slash(a)) : a);
@@ -400,8 +425,12 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
     if (t.some((x) => { const a = norm(x, home); return a === '/' || a === home || path.dirname(a) === '/'; })) return verdict(BLOCK, `changing permissions on all of ${t.join(' ')} could lock you out of your files.`);
   }
   // Not called a delete, but many files could go at once: always asked, once the key-file check below has passed it.
-  const real = !opts.win && ['mv', 'rsync', 'truncate'].includes(name) ? program(argvPosix(text)).args : args;
-  const loses = massLoss(name, real, home, known, opts.win) || (name === 'truncate' && viaXargs(ws) ? 'This empties every file it is given.' : '');
+  const loop = opts.loop ?? null, runs = opts.win ? null : handedOn(text, opts.feed);
+  const loses = (runs ?? [[name, ...(opts.win ? args : program(argvPosix(text)).args)]]).map((run) => {
+    const p = runs ? program(run) : { name, args: run.slice(1) }, script = runs && POSIX_SHELLS.has(p.name) ? shInner(p.args) : null;
+    if (script != null) { const v = again(script, { win: false, loop: loop ?? {} }); return v.always || v.level === BLOCK ? v.reason || 'It could lose many files at once.' : ''; }
+    return massLoss(p.name, p.args, home, known, opts.win, loop);
+  }).find(Boolean) ?? '';
   if (name === 'mv' && args.filter((a) => !a.startsWith('-')).some((t) => { const a = norm(t, home); return a === home || a === '/' || path.dirname(a) === '/'; })) return verdict(BLOCK, '`mv` of your whole home folder or a system folder would break the Mac.');
   if (name === 'git' && /\bpush\b.*(\s--force\b|\s-f\b|\s\+)/.test(joined)) return verdict(ASK, 'Force-pushing can erase work on the remote.');
   if (name === 'npm' && /\b(publish|unpublish|deprecate|owner|token|adduser|login)\b/.test(joined)) return verdict(ASK);
@@ -420,7 +449,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
       if (v === 'block' && !/\s-(i?name|i?path|i?wholename|i?regex|[acm]time|[acm]min|newer\w*|size|empty|user|perm)\b/.test(' ' + joined)) return verdict(BLOCK, WHOLE_FOLDER);
       if (v === 'unsure' || looksLikeWipe(joined)) return askAlways();
     }
-    if (name === 'find' && /\s-(exec|execdir|ok|okdir)\s+(\S*\/)?truncate\s/.test(' ' + joined)) return askAlways('This empties every file it finds.');
+    if (name === 'find' && loses) return askAlways(loses);
     if (name === 'find' && /\s-(delete|exec|execdir|ok|okdir|fprint\w*)\b/.test(' ' + joined)) return verdict(ASK, '`find` here also changes or runs things.');
   }
   // Any path that looks like a secret, in any command, means no: also where a symlink leads, and every file a
@@ -497,7 +526,7 @@ function unrollLoop(s) {
 }
 
 /** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite). */
-export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], win = isWinHome(home), cwdKnown = true, depth = 0 } = {}) {
+export function classifyCommand(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], win = isWinHome(home), cwdKnown = true, depth = 0, loop = null } = {}) {
   home = slash(home);
   if (depth > 6) return askAlways('That command runs others inside others too deep for me to check.');
   const s0 = String(cmd ?? '').trim();
@@ -510,8 +539,15 @@ export function classifyCommand(cmd, home, { exists, cwd: start = null, own = nu
   let level = SAFE, reason = '', always = false;
   // The folder each part runs in, so relative paths after a cd are checked where they really point. null: unknown.
   let cwd = !cwdKnown ? null : start ? norm(start, home) : home;
+  // What a pipeline starts with, for the xargs further on; and the loops a part is in, with what each one goes over.
+  let feed = null; const loops = loop ? [loop] : [];
   for (const p of parts) {
-    let v = checkSimple(p.text, p.pipeIn, home, cwd ?? home, { own, readOnly, win, cwdKnown: cwd != null, depth });
+    if (!p.pipeIn) feed = p.text;
+    const starts = win ? null : /^(?:(?:do|then|else|[{(!])\s*)*(?:(while|until)\b|(?:for|select)\s+(\w+)(?:\s+in\s+([\s\S]*))?)/.exec(p.text);
+    if (starts) loops.push({ vars: starts[2] && starts[3] ? { [starts[2]]: argvPosix(starts[3]) } : {} });
+    else if (!win && /^done\b/.test(p.text)) loops.pop();
+    const around = loops.length ? { vars: Object.assign({}, ...loops.map((l) => l.vars)) } : null;
+    let v = checkSimple(p.text, p.pipeIn, home, cwd ?? home, { own, readOnly, win, cwdKnown: cwd != null, depth, loop: around, feed: p.pipeIn ? feed : null });
     // Where it runs can't be told (cd into a wildcard or a variable): with read-only folders, nothing that changes.
     if (cwd == null && readOnly?.length && v.level !== SAFE) return verdict(BLOCK, `${READ_ONLY_REASON} I can't tell which folder that runs in, so I won't change anything there.`);
     if (cwd == null && v.level === SAFE) v = verdict(ASK, "I can't tell which folder that runs in.");

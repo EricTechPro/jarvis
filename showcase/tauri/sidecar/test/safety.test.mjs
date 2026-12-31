@@ -878,6 +878,37 @@ console.log('safety (read-only tree) tests: passed');
   // Wrapped over and over: answered at once, and never waved through.
   const t0 = Date.now(), deep = got(classifyCommand('cmd /c "'.repeat(40) + 'rd /s /q x', WH));
   assert.equal(deep, ALWAYS); assert.ok(Date.now() - t0 < 2000, 'deep nesting is quick');
+  // The same ways, behind another command, in a loop, by another name, or with a source that can't be told.
+  table(WH, ALWAYS, [
+    'move/Y C:\\Users\\ken\\Documents D:\\old', 'ren/Y C:\\Users\\ken\\Desktop x', 'robocopy/MIR a b', 'for /f "delims=" %a in (list.txt) do move "%a" D:\\old', 'for %f in (C:\\Users\\ken\\Documents\\*) do move "%f" D:\\old', 'move %SRC%\\* D:\\old',
+    'powershell -c "gci ~\\Documents | % { Move-Item $_ D:\\old }"', 'powershell -c "gci ~\\Documents | ForEach-Object { $n = 1; Move-Item -Path $_.FullName -Destination D:\\old }"', 'powershell -c "gci ~\\Documents | ? { $_.Length } | Move-Item -Destination D:\\old"',
+    'powershell -c "foreach ($f in gci ~\\Documents) { Move-Item $f.FullName D:\\old }"', 'powershell -c "$files | Move-Item -Destination D:\\old"', 'powershell -c "Move-Item $dir\\* D:\\old"',
+    'powershell -c "Clear-Content *"', 'powershell -c "Clear-Content -Path *.log"', 'powershell -c "clc a.txt,b.txt"', 'powershell -c "gci | Clear-Content"', 'powershell -c "gci C:\\x | % { Clear-Content $_ }"',
+    'Move-Item -Destination D:\\old -Path C:\\Users\\ken\\Documents',
+  ]);
+  table(WH, ASK, [
+    'Move-Item -Destination C:\\Users\\ken\\Documents -Path a.txt', 'Move-Item a.txt -Destination:C:\\Users\\ken\\Documents', 'Rename-Item -NewName Documents -Path a.txt', 'powershell -c "Move-Item -Dest ~\\Documents a.txt"', 'powershell -c "Rename-Item -n Documents a.txt"',
+    'powershell -c "gci C:\\x\\in | Move-Item -Destination ~\\Documents"', 'powershell -c "gci C:\\x\\in | % { Move-Item $_ ~\\Documents }"', 'powershell -c "foreach ($f in gci C:\\x\\in) { Move-Item $f ~\\Documents }"',
+    'move/Y a.txt C:\\Users\\ken\\Documents', 'robocopy a b /MIR /L', 'powershell -c "robocopy a b /mir /l"', 'powershell -c "Clear-Content app.log"', 'move "%FILE%" D:\\old',
+  ]);
+  table(HOME, ALWAYS, [
+    'rsync -a --remove-source-files a/ b/', 'rsync -a --delete --exclude -n a b', 'rsync -a --delete -e -n a b',
+    'truncate -r empty.txt *.log', 'truncate --reference=empty.txt *.log', 'truncate --ref empty.txt a b', 'truncate --siz=0 *.log', 'truncate --s 0 *.log', 'truncate -s 0 a.log b.log', 'truncate -s 0 {a,b}.log', 'truncate -r empty.txt -s +0 *.log', 'truncate -s -1K *.bin',
+    'gtruncate -s 0 *', 'gmv ~/Documents /tmp/x', 'gfind ~/Documents -type f -exec gmv -t /tmp/x {} +', 'ls | gxargs gtruncate -s 0',
+    'find ~/Documents -type f -exec mv {} /tmp/x \\;', 'find ~/Documents -name "*.pdf" -exec mv -t /tmp/x {} +', 'find ~/Documents -name "*.pdf" -exec sh -c \'mv "$1" /tmp/x\' _ {} \\;', 'find ~/projects -exec rsync -a --remove-source-files {} host: \\;', 'cd ~/Documents && find . -type f -exec mv {} /tmp/x \\;',
+    'find ~/projects -type f -exec truncate -r empty.txt {} \\;',
+    'find ~/Documents -type f | xargs mv -t /tmp/x', 'ls ~/Documents | xargs -I{} mv {} /tmp/x', 'ls -d ~/Documents | grep x | xargs -I % mv % /tmp/x', 'cat list.txt | xargs mv -t /tmp/x', 'xargs mv -t /tmp/x < list.txt', 'echo ~/Documents | xargs -J % mv % /tmp/x',
+    'for f in ~/Documents/*; do mv "$f" /tmp/x; done', 'for f in *; do mv "$HOME/Documents/$f" /tmp/x; done', 'for d in Documents Desktop; do mv ~/$d /tmp/x; done', 'ls | while read f; do mv "$f" /tmp/x; done', 'for f in *.log; do truncate -s 0 "$f"; done', 'for a in 1 2; do for b in 3; do ls; done; mv "$HOME/Documents/$X" /tmp/x; done',
+    'mv $DIR/* /tmp/x', 'mv "$DIR"/*.pdf /tmp/x', 'mv ~/Documents/*.pdf /tmp/x', 'cd "$X" && mv * /tmp/x',
+  ]);
+  table(HOME, BLOCK, ['grm -rf ~', 'gmv ~ /tmp/x', 'find ~/Documents -print0 | xargs -0 sh -c \'mv "$@" /tmp/x\' _']);
+  table(HOME, ASK, [
+    'rsync -an --delete a b', 'rsync -a --delete --dry-run a b', 'rsync -avn --remove-source-files a b', 'rsync -a --delete -n a b', 'ssh host "rsync -an --delete a b"',
+    'truncate -s +1K a b', 'truncate --size=+1K *.bin', 'truncate -s ">1K" *.bin', 'truncate -r empty.txt app.log', 'find ~/projects -name "*.bin" -exec truncate -s +1K {} +', 'gtruncate -s 0 app.log',
+    'find ~/projects/app -name "*.md" -exec mv {} ~/Documents \\;', 'find ~/projects/app | xargs mv -t ~/Documents', 'ls ~/projects/app | xargs -I{} mv {} ~/Documents', 'echo a.txt | xargs mv -t ~/Documents',
+    'for f in ~/projects/app/*.txt; do mv "$f" "${f%.txt}.md"; done', 'for f in a.txt b.txt; do mv "$f" ~/Documents; done', 'mv "$FILE" ~/Documents', 'for i in 1 2; do ls; done; mv "$FILE" ~/Documents',
+  ]);
+  assert.equal(bad.length, 0, `\n${bad.length} wrong\n${bad.join('\n')}`);
   // Set only when it means something, and a chain keeps it whichever part it came from.
   assert.equal('always' in classifyCommand('rm notes.txt', HOME), false);
   assert.equal(classifyCommand('touch x && rm -rf "$DIR"', HOME).always, true);

@@ -218,21 +218,65 @@ export function winDelete(args) {
 
 // ---------- losing files without a delete ----------
 
-const MOVES = /^(mv|move|ren|rename|move-item|mi|rename-item|rni)$/i, RENAMES = /^(ren|rename|rename-item|rni)$/i;
+const MOVES = /^(mv|move|ren|rename)$/i, RENAMES = /^(ren|rename|rename-item|rni)$/i;
+const PS_MOVE = /^(move-item|mi|rename-item|rni)$/i, PS_MOVES = /^(move-item|mi|mv|move|rename-item|rni|ren)$/i;
+const MOVED = 'This moves a whole folder like your home, Desktop or Documents away.', MIRRORED = 'This deletes everything in the destination that isn\'t in the source.';
+const LOOP_VAR = /[$`]|%~?[a-z]/i;
+// Targets with a loop's variable filled in: loop is { vars: { f: [what it goes over] } }, or null outside one.
+const spread = (targets, loop) => Object.entries(loop?.vars ?? {}).reduce((all, [v, vals]) => all.flatMap((t) => { const re = new RegExp(`\\$(?:\\{${v}\\}|${v}(?!\\w))`, 'g'); return re.test(t) ? vals.slice(0, 50).map((x) => t.replace(re, () => x)) : [t]; }), targets).flatMap((t) => expandBraces(t));
+/** Why taking these away could lose a lot, or '': one is a whole personal folder, or stands for many files (a
+ *  wildcard, a loop's variable) right in one, or for many that can't be told. */
+function takesMuch(targets, home, cwd, cmd, loop) {
+  const all = spread(targets, loop), judged = all.map((t) => judgeDelete(t, home, cwd, cmd));
+  if (judged.includes('block')) return MOVED;
+  const looped = (t) => LOOP_VAR.test(t) && (!!loop || (cmd && /%~?\w*$/.test(t) && !/%[^%]+%/.test(t)));
+  return all.some((t, i) => judged[i] === 'unsure' && (/[*?[]/.test(t) || looped(t))) ? 'This moves many files at once, from a folder like Documents or one I can\'t tell.' : '';
+}
+/** Whether these are more than one file. */
+const several = (targets, loop) => { const all = spread(targets, loop); return all.length > 1 || all.some((t) => /[*?[]/.test(t) || (!!loop && LOOP_VAR.test(t))); };
+
+// rsync's -n and robocopy's /L only say what would happen. A -n that may be another option's value isn't one.
+const dryRsync = (args) => args.some((a, i) => (a === '--dry-run' || /^-[^-efTBM@]*n/.test(a)) && !/^-[^-]*[efTBM@]$|^--(?!del|archive|recursive|verbose|progress|stats|remove-source-files)[^=]*$/.test(args[i - 1] ?? '')) && !args.some((a) => /^--no-(n|dry-run)$/.test(a));
+
+// truncate: { files, grows }; grows: the size only ever makes a file longer. Long options may be cut short (--siz).
+function truncated(args) {
+  const files = [], sizes = []; let like = false;
+  for (let i = 0; i < args.length; i++) {
+    const m = /^(?:-[co]*(s|r)|--(s|r)[a-z]*(?:=|$))(.*)$/s.exec(args[i]);
+    if (!m) { if (!/^-/.test(args[i])) files.push(args[i]); continue; }
+    const v = m[3] || args[++i] || '';
+    if ((m[1] ?? m[2]) === 'r') like = true; else sizes.push(v);
+  }
+  return { files, grows: !like && sizes.every((v) => /^\s*[+>%]/.test(v)) };
+}
+
+// PowerShell's parameters that take a value which isn't the thing acted on.
+const PS_VALUE = /^-(ea|erroraction|wa|warningaction|filter|fi|include|exclude|depth|credential)$/i, PS_TO = /^-(?!debug)(d|n)\w*(:|$)/i;
+/** What a Move-Item or Rename-Item moves: -Destination and -NewName say where to, whatever the order. */
+function psMoved(args) {
+  const what = [];
+  for (let i = 0; i < args.length; i++) {
+    if (PS_VALUE.test(args[i]) || (PS_TO.test(args[i]) && !args[i].includes(':'))) i++;
+    else if (/^-(path|literalpath|lp|pspath):/i.test(args[i])) what.push(args[i].replace(/^[^:]*:/, ''));
+    else if (!/^-/.test(args[i])) what.push(args[i]);
+  }
+  if (!args.some((a) => PS_TO.test(a)) && what.length > 1) what.pop();
+  return what;
+}
+
 /** Why a command that isn't a delete could still lose many files at once, or '': mirroring (robocopy /MIR or /PURGE,
- *  rsync --delete), truncate on a wildcard, and moving or renaming home, Desktop, Documents and the like. */
-export function massLoss(name, args, home, cwd, cmd) {
-  const gone = (targets) => targets.length > 0 && judgeAll(targets.flatMap((t) => expandBraces(t)), home, cwd, cmd) === 'block';
+ *  rsync --delete), rsync removing its sources, truncate on several files, and moving or renaming home, Desktop,
+ *  Documents and the like. loop: see spread. */
+export function massLoss(name, args, home, cwd, cmd, loop = null) {
+  const away = (targets) => takesMuch(targets, home, cwd, cmd, loop);
   if (name === 'robocopy') {
-    if (args.some((a) => /^\/(mir|purge)$/i.test(a))) return 'This deletes everything in the destination that isn\'t in the source.';
-    return args.some((a) => /^\/mov(e)?$/i.test(a)) && gone(args.filter((a) => !/^\/[a-z]+(:.*)?$/i.test(a)).slice(0, 1)) ? 'This moves a whole folder like your home, Desktop or Documents away.' : '';
+    const has = (re) => args.some((a) => re.test(a));
+    if (has(/^\/l$/i)) return '';
+    return has(/^\/(mir|purge)$/i) ? MIRRORED : has(/^\/mov(e)?$/i) ? away(args.filter((a) => !/^\/[a-z]+(:.*)?$/i.test(a)).slice(0, 1)) : '';
   }
-  if (name === 'rsync') return args.some((a) => /^--del(ete(-[a-z-]+)?)?$/.test(a)) ? 'This deletes everything in the destination that isn\'t in the source.' : '';
-  if (name === 'truncate') {
-    const i = args.findIndex((a) => /^(-[a-z]*s|--size)/.test(a)), at = args[i] ?? '', size = at.replace(/^(-[a-z]*s|--size=?)/, '') || args[i + 1] || '';
-    // Only growing the files (+1K, or >1K: at least that) loses nothing.
-    return i >= 0 && !/^[+>]/.test(size) && args.some((a) => /[*?[]/.test(a)) ? 'This empties every file that matches.' : '';
-  }
+  if (name === 'rsync') return dryRsync(args) ? '' : args.some((a) => /^--del(ete(-[a-z-]+)?)?$/.test(a)) ? MIRRORED : args.some((a) => /^--remove-(source|sent)-files$/.test(a)) ? 'This deletes the files it copied from where they were.' : '';
+  if (name === 'truncate') { const t = truncated(args); return !t.grows && several(t.files, loop) ? 'This empties or cuts several files at once.' : ''; }
+  if (PS_MOVE.test(name)) return away(psMoved(args));
   if (!MOVES.test(name)) return '';
   const from = []; let into = false;
   for (let i = 0; i < args.length; i++) {
@@ -241,7 +285,7 @@ export function massLoss(name, args, home, cwd, cmd) {
     else if (!/^-/.test(a) && !/^\/-?y$/i.test(a)) from.push(a);
   }
   if (RENAMES.test(name)) from.splice(1); else if (!into && from.length > 1) from.pop();
-  return gone(from) ? 'This moves a whole folder like your home, Desktop or Documents away.' : '';
+  return away(from);
 }
 
 // ---------- PowerShell ----------
@@ -254,25 +298,31 @@ export function psDeletes(script, home, cwd) {
   const found = [], inner = [];
   // Backticks are escapes; statements end at ; and newlines, and { } ( ) & only group.
   const src = script.replace(/`([\s\S])/g, '$1');
-  const stages = []; let words = [], cur = '', any = false, q = null, piped = false;
+  // inside: in the { } of a stage that something is piped into (gci | % { … }), where $_ is each of those.
+  const stages = [], blocks = []; let words = [], cur = '', any = false, q = null, piped = false;
   const word = () => { if (any) words.push(cur); cur = ''; any = false; };
-  const stage = (pipe) => { word(); if (words.length) { stages.push({ words, piped }); piped = pipe; } else if (!pipe) piped = false; words = []; };
+  const stage = (pipe) => { word(); if (words.length) { stages.push({ words, piped, inside: blocks.includes(true) }); piped = pipe; } else if (!pipe) piped = false; words = []; };
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     if (q) { if (c === q) q = null; else cur += c; continue; }
     if (c === '"' || c === "'") { q = c; any = true; continue; }
     if (c === '$' && src[i + 1] === '{') { const e = src.indexOf('}', i); if (e > 0) { cur += src.slice(i, e + 1); any = true; i = e; continue; } }
     if (c === '|') { stage(true); continue; }
-    if (/[;\n{}()&]/.test(c)) { stage(false); continue; }
+    if (c === '{') { const fed = piped; stage(false); blocks.push(fed); continue; }
+    if (c === '}') { stage(false); piped = blocks.pop() ?? false; continue; }
+    if (/[;\n()&]/.test(c)) { stage(false); continue; }
     if (/[\s,]/.test(c)) { word(); continue; }
     cur += c; any = true;
   }
   stage(false);
   let source = null; // what a pipeline started with
-  for (const { words: [name = '', ...args], piped: fed } of stages) {
+  const each = {}; // foreach ($f in …): what $f goes over
+  // Things named or piped in, with $_ and a foreach's variable as what they stand for.
+  const meant = (targets, inside) => targets.flatMap((t) => { const v = /^\$(\w+)(\.(fullname|pspath|name))?$/i.exec(t)?.[1].toLowerCase(); return (v && (each[v] ?? (inside && /^(_|psitem)$/.test(v) ? source?.targets : null))) || [t]; });
+  for (const { words: [name = '', ...args], piped: fed, inside } of stages) {
     const flags = args.filter((a) => /^-[a-z]/i.test(a)), rest = [];
     for (let i = 0; i < args.length; i++) {
-      if (/^-(ea|erroraction|wa|warningaction|filter|fi|include|exclude|depth)$/i.test(args[i])) { i++; continue; }
+      if (PS_VALUE.test(args[i])) { i++; continue; }
       if (/^-(path|literalpath|lp|pspath):/i.test(args[i])) rest.push(args[i].replace(/^[^:]*:/, ''));
       else if (!/^-[a-z]/i.test(args[i])) rest.push(args[i]);
     }
@@ -285,22 +335,17 @@ export function psDeletes(script, home, cwd) {
       if (v === 'block' || (v === 'unsure' && (from.deep || fed))) found.push(v);
       continue;
     }
-    // Moving things away, by what's named or what's piped in; -Destination says where to, not what.
-    const verb = name.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
-    if (/^(move-item|mi|mv|move|rename-item|rni|ren)$/.test(verb)) {
-      const what = [], to = args.some((a) => /^-(d(e\w*)?|new\w*)(:|$)/i.test(a));
-      for (let i = 0; i < args.length; i++) {
-        if (/^-(d(e\w*)?|new\w*)$/i.test(args[i])) i++;
-        else if (/^-(path|literalpath|lp|pspath):/i.test(args[i])) what.push(args[i].replace(/^[^:]*:/, ''));
-        else if (!/^-/.test(args[i])) what.push(args[i]);
-      }
-      if (fed && source) what.splice(0, what.length, ...source.targets); else if (!to && what.length > 1) what.pop();
-      if (massLoss('ren', what.slice(0, 1), home, cwd) || what.slice(1).some((t) => massLoss('ren', [t], home, cwd))) found.push('unsure');
+    // Moving things away, or emptying files, by what's named or what's piped in.
+    const verb = name.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase(), loop = inside || fed || Object.keys(each).length ? {} : null;
+    if (PS_MOVES.test(verb) || /^(clear-content|clc)$/.test(verb)) {
+      const moves = PS_MOVES.test(verb), what = fed ? source?.targets ?? ['$_'] : meant(moves ? psMoved(args) : rest, inside);
+      if (moves ? takesMuch(what, home, cwd, false, loop) : fed || inside || several(what, loop)) found.push('unsure');
       continue;
     }
+    if (/^\$\w+$/.test(name) && /^in$/i.test(args[0] ?? '')) { const listed = PS_LIST.test(args[1] ?? ''), of = rest.slice(listed ? 2 : 1); each[name.slice(1).toLowerCase()] = of.length ? of : ['.']; continue; }
     if (massLoss(verb, args, home, cwd)) { found.push('unsure'); continue; }
     if (PS_LIST.test(name)) source = { deep, targets: rest.length ? rest : ['.'] };
-    else if (!fed) source = null;
+    else if (!fed && !inside) source = null;
   }
   // [IO.Directory]::Delete('…') and (Get-Item …).Delete(); [IO.File]::Delete is a single file.
   for (const m of src.matchAll(/(\[[\w.]+\]::|\.)delete\(\s*(?:(['"])(.*?)\2)?/gi)) if (!/io\.file\]/i.test(m[1])) found.push(m[3] && judgeDelete(m[3], home, cwd) === 'block' ? 'block' : 'unsure');
@@ -308,4 +353,5 @@ export function psDeletes(script, home, cwd) {
 }
 
 /** Code handed to another program (python -c, node -e, forfiles /c) that looks like it deletes whole folders. */
-export const looksLikeWipe = (s) => /\brm\s+(-\S+\s+)*(-[a-z]*r|--r)|\b(rd|rmdir|del|erase)\b[^&|\n]*\/s\b|\bremove-item\b|\brmtree\b|\brm(dir)?Sync\b|\bfs\.(promises\.)?rm\b|\brimraf\b|\brm_rf?\b|\bremove_tree\b|\bdirectory\]?(::|\.)delete\b|\brsync\b[^;|&\n]*\s--del(ete[\w-]*)?(?![\w-])|\brobocopy\b[^;|&\n]*\s\/(mir|purge)\b/i.test(s);
+export const looksLikeWipe = (s) => /\brm\s+(-\S+\s+)*(-[a-z]*r|--r)|\b(rd|rmdir|del|erase)\b[^&|\n]*\/s\b|\bremove-item\b|\brmtree\b|\brm(dir)?Sync\b|\bfs\.(promises\.)?rm\b|\brimraf\b|\brm_rf?\b|\bremove_tree\b|\bdirectory\]?(::|\.)delete\b/i.test(s)
+  || [...s.matchAll(/\b(rsync|robocopy|truncate)\b([^;|&\n]*)/gi)].some(([, name, args]) => massLoss(name.toLowerCase(), args.split(/[\s"'`()[\]]+/).filter(Boolean), '/', '/'));
