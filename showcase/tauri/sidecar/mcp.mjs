@@ -10,7 +10,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { BLOCK, MCP_NAME, checkMcpServer } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
-import { createSignIns, leaveOutRefused } from './mcpsignin.mjs';
+import { createSignIns, signInRefused, startClean } from './mcpsignin.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
 // The mark saved before the rename: still read as one, so kept keys keep working.
@@ -58,9 +58,9 @@ function callTrouble(e, error) {
 
 // manager: gg's MCPClientManager (a fake in tests). onChange: a call was refused for want of a
 // sign-in, or worked again. signedIn(name): is a sign-in saved for it? callbackPort: where a sign-in waits for the browser. secrets: { get, set, delete } from secrets.mjs.
-export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signedIn = hasSignIn, callbackPort = 41999, noPageMs } = {}) {
+export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signedIn = hasSignIn, callbackPort = 41999 } = {}) {
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey, refused }
-  const logins = new Map(), waits = createSignIns({ port: callbackPort, noPageMs }); // name → its sign-in under way
+  const logins = new Map(), waits = createSignIns({ port: callbackPort }); // name → its sign-in under way
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager());
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
@@ -183,20 +183,26 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const e = read().mcpServers[name];
     if (!e) throw new Error(`No connection called ${name}.`);
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
-    const { cfg } = await resolved(name, e), m = await getManager();
-    const was = live.get(name)?.refused, signIn = (without) => w.attempt((open) => m.login({ ...cfg, oauth: { ...cfg.oauth, callbackPort } }, open), onUrl, { without });
-    let r = await signIn(was === 'login' && !live.get(name)?.maybe); // turned down for good: not tried again
-    if (r.noPage) r = await signIn(true); // the saved one is what kept the page from opening
-    if (!r.ok) throw new Error(plain(r.error) || 'Sign-in didn\'t finish.');
-    const { asked } = r, l = await connect(name, read().mcpServers[name] ?? e), now = read().mcpServers[name];
-    if (!now || now.enabled === false) { // removed or switched off while it connected
-      await m.disconnect(name).catch(() => {});
-      live.delete(name);
+    // The connection as it is after connecting, unless it was stopped, removed or switched off meanwhile.
+    const settled = async (l) => {
+      const now = read().mcpServers[name];
+      if (!now || now.enabled === false) { await mgr?.disconnect(name).catch(() => {}); live.delete(name); }
+      else if (!w.why) return l;
       throw new Error(w.why ?? 'It was switched off.');
+    };
+    // A saved sign-in is tried first, by connecting: what failed may have been temporary. Not one that was turned down
+    // for good. If it doesn't connect, whatever the reason, a fresh one is next: it stays saved until that's done.
+    const old = live.get(name), was = old?.refused, saved = await signedIn(name).catch(() => false);
+    if (saved && !signInRefused(name) && !(was === 'login' && !old.maybe) && !w.why) {
+      const l = await settled(await connect(name, read().mcpServers[name] ?? e));
+      if (l?.ok) return l;
     }
-    // No page opened: a saved sign-in still works (what failed was temporary), or the server lets anyone connect and
-    // still refuses the calls, so nothing has changed.
-    if (was && !asked && !(await signedIn(name).catch(() => false))) {
+    const { cfg } = await resolved(name, e), m = await getManager();
+    const r = await w.wait((open) => m.login({ ...cfg, oauth: { ...cfg.oauth, callbackPort } }, open), onUrl);
+    if (!r.ok) throw new Error(plain(r.error) || 'Sign-in didn\'t finish.');
+    const l = await settled(await connect(name, read().mcpServers[name] ?? e));
+    // It let us in without a sign-in, as before the call it refused: nothing has changed.
+    if (was && !r.asked && !saved) {
       if (l?.ok) await setRefused(name, l, was);
       throw new Error(`${name} didn't ask for a sign-in, so the tools that need one still won't work.`);
     }
@@ -273,7 +279,7 @@ async function hasSignIn(name) {
 // gg's client, loaded only when a connection is first needed.
 async function defaultManager() {
   const { MCPClientManager, McpOAuthProvider } = await import('@kenkaiiii/ggcoder/mcp');
-  leaveOutRefused(McpOAuthProvider);
+  startClean(McpOAuthProvider);
   return new MCPClientManager();
 }
 

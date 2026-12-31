@@ -14,7 +14,8 @@ export const FAKE_TOOLS = [
  *  Starts the server; resolves { url, calls, close }. calls: every JSON-RPC method seen, with its params. */
 export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null, origin = '', guard = () => false, all = false, delay = null, oauth = () => [400, { error: 'invalid_grant' }] } = {}) {
   const calls = [];
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
+    if (delay?.ms) await new Promise((r) => setTimeout(r, delay.ms));
     const reply = (status, o, headers = {}) => res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(o));
     if (lazyAuth && req.url.startsWith('/.well-known/oauth-protected-resource')) return reply(200, { resource: `${origin}/mcp`, authorization_servers: [origin] });
     if (lazyAuth && req.url.startsWith('/.well-known/oauth-authorization-server')) return reply(200, { issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, response_types_supported: ['code'], code_challenge_methods_supported: ['S256'], ...(lazyAuth === 'register' ? { registration_endpoint: `${origin}/register` } : {}) });
@@ -24,8 +25,7 @@ export function startFakeMcp({ tools = FAKE_TOOLS, token = null, lazyAuth = null
     if (token && req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}'); return; }
     let body = '';
     req.on('data', (c) => { body += c; });
-    req.on('end', async () => {
-      if (delay?.ms) await new Promise((r) => setTimeout(r, delay.ms));
+    req.on('end', () => {
       const msgs = [].concat(JSON.parse(body));
       if (lazyAuth && msgs.some((m) => (all || m.method === 'tools/call') && !guard(m.params?.name, (req.headers.authorization ?? '').slice(7)))) return reply(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` });
       const out = [];
