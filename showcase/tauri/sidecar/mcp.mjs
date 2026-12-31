@@ -60,7 +60,7 @@ const isGoogle = (url) => { try { return /(^|\.)googleapis\.com$/.test(new URL(u
 // An entry that can be used: an address or a command, with the rest of it the right shape (the file may be edited by hand).
 const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isServer = (e) => plainObject(e) && [e.url, e.command].some((x) => typeof x === 'string' && x) && [e.url, e.command].every((x) => x == null || typeof x === 'string')
-  && (e.args == null || (Array.isArray(e.args) && e.args.every((a) => typeof a === 'string'))) && [e.env, e.headers].every((x) => x == null || plainObject(x));
+  && (e.args == null || (Array.isArray(e.args) && e.args.every((a) => ['string', 'number', 'boolean'].includes(typeof a)))) && [e.env, e.headers].every((x) => x == null || plainObject(x));
 const CALL_FAILED = /^MCP tool error: /; // gg's words for a call that never got an answer; a tool's own failure has none
 
 // manager: gg's MCPClientManager (a fake in tests). signins: mcpauth.mjs. onChange: a connection stopped working during a call. secrets: { get, set, delete } from secrets.mjs.
@@ -686,7 +686,7 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
           if (!name) return list.length ? `Servers in ${SOURCES[from]}:\n${list.map((s) => `- ${s.name}: ${s.where}${s.env.length + s.headers.length ? ` (keys: ${[...s.env, ...s.headers].join(', ')})` : ''}`).join('\n')}\nAdd one with add_connection, import_from and its name.` : `${SOURCES[from]} has no servers saved.`;
           const s = list.find((x) => x.name === name);
           if (!s) throw new Error(`${SOURCES[from]} has no server called ${name}.`);
-          ({ url, command } = s.entry); args = s.entry.args ?? [];
+          ({ url, command } = s.entry); args = (s.entry.args ?? []).map(String);
           // What the other app kept in env or headers is copied into the secret store, never into Jarvis' file.
           for (const [k, v] of Object.entries(s.entry.env ?? {})) secretEnv[k] = String(v);
           for (const [k, v] of Object.entries(s.entry.headers ?? {})) secretHeaders[k] = String(v);

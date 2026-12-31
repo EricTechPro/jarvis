@@ -190,14 +190,18 @@ assert.equal(importPaths({ home: 'C:\\Users\\ken', platform: 'win32', env: { APP
 {
   const dir = path.join(TMP, 'odd'), file = path.join(dir, 'mcp.json');
   fs.mkdirSync(dir, { recursive: true });
-  const odd = { gone: null, words: 'npx thing', list: ['x'], blank: {}, number: { url: 5 }, badargs: { command: 'npx', args: 'one' }, badenv: { command: 'npx', env: null, headers: null } };
+  const odd = { gone: null, words: 'npx thing', list: ['x'], blank: {}, number: { url: 5 }, badargs: { command: 'npx', args: 'one' }, badenv: { command: 'npx', env: null, headers: null }, objarg: { command: 'npx', args: [{}] } };
   fs.writeFileSync(file, JSON.stringify({ mcpServers: { ...odd, good: { command: 'npx', args: ['good'] } } }));
   fs.mkdirSync(path.dirname(ggFile), { recursive: true });
   const before = fs.existsSync(ggFile) ? fs.readFileSync(ggFile) : null;
-  fs.writeFileSync(ggFile, JSON.stringify({ mcpServers: { gone: null, good: { command: 'npx', args: ['good'] } } }));
+  fs.writeFileSync(ggFile, JSON.stringify({ mcpServers: { gone: null, good: { command: 'npx', args: ['good'] }, port: { command: 'npx', args: ['good', '--port', 3000, true] } } }));
   const m = createMcp({ file, secrets, signins, manager: fake, paths: { gg: ggFile } });
   const names = () => m.status().map((s) => s.name);
   assert.deepEqual(names(), ['badenv', 'good'], 'only the real servers');
+  // Numbers and true/false in args, as people write them by hand, are as good as text.
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { ...odd, good: { command: 'npx', args: ['good', '--port', 3000, true] } } }));
+  assert.deepEqual(names(), ['badenv', 'good']);
+  assert.equal(m.status().find((s) => s.name === 'good').where, 'npx good --port 3000 true');
   await m.ready();
   assert.equal(m.status().find((s) => s.name === 'good').state, 'connected');
   assert.ok(!m.has('gone') && m.entry('words') === null && m.local('badargs') === null);
@@ -207,7 +211,7 @@ assert.equal(importPaths({ home: 'C:\\Users\\ken', platform: 'win32', env: { APP
   const now = JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers;
   assert.equal(now.good.enabled, false);
   assert.deepEqual(Object.fromEntries(Object.keys(odd).filter((k) => k !== 'badenv').map((k) => [k, now[k]])), Object.fromEntries(Object.entries(odd).filter(([k]) => k !== 'badenv')), 'what was in the file for the others is left as it was');
-  assert.deepEqual(m.importable().gg?.map((x) => x.name), ['good'], 'one odd entry does not hide the rest of an app\'s list');
+  assert.deepEqual(m.importable().gg?.map((x) => x.name), ['good', 'port'], 'one odd entry does not hide the rest of an app\'s list');
   for (const mcpServers of [null, [], 'x', 3]) { fs.writeFileSync(file, JSON.stringify({ mcpServers })); assert.deepEqual(names(), []); }
   fs.writeFileSync(file, 'null'); assert.deepEqual(names(), []);
   if (before) fs.writeFileSync(ggFile, before); else fs.rmSync(ggFile);
@@ -338,9 +342,9 @@ console.log('mcp ok');
 
   // One in another app's list is taken over, but shown nowhere: not in the listing, not in the question.
   const theirs = fs.existsSync(claudeFile) ? fs.readFileSync(claudeFile, 'utf8') : null;
-  fs.writeFileSync(claudeFile, JSON.stringify({ mcpServers: { olddb: { command: 'npx', args: ['pg-mcp', 'postgres://u:hunter22@h/db'] } } }));
+  fs.writeFileSync(claudeFile, JSON.stringify({ mcpServers: { olddb: { command: 'npx', args: ['pg-mcp', 'postgres://u:hunter22@h/db', '--port', 5432] } } }));
   const listing = await T.add_connection.execute({ import_from: 'claude-desktop' });
-  assert.match(listing, /olddb: npx pg-mcp •••/);
+  assert.match(listing, /olddb: npx pg-mcp ••• --port 5432/);
   answers = ['yes'];
   await T.add_connection.execute({ import_from: 'claude-desktop', name: 'olddb' });
   assert.ok(!`${listing}${asked.at(-1).placeholder}`.includes('hunter22'));
