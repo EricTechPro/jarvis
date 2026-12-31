@@ -104,7 +104,7 @@ for (const v of [undefined, '', '0']) assert.equal(oldCpu({ JARVIS_OLD_CPU: v })
       await state({ type: 'menu', id: 'voice' }, (s) => s.voice.on);
     });
     assert.equal(told.length, 2, 'said at the start, and again when Voice control was switched on');
-    const again = await start(async (state, send) => { send({ type: 'ui_ready' }); await state({ type: 'panel_open' }, () => true); });
+    const again = await start(async (state, send) => { send({ type: 'voice_ready' }); send({ type: 'ui_ready' }); await state({ type: 'panel_open' }, () => true); });
     assert.deepEqual(again, [], 'not again at the next start');
   } finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }
 }
