@@ -307,8 +307,10 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   assert.equal(mcp.entry('googledrive').oauth.clientId, 'chat-client.apps.googleusercontent.com');
 
   // The browser-less option in chat: a temporary token for a Google app.
-  asked = []; answers = ['yes'];
-  const tokenOut = await T.add_connection.execute({ app: 'gdocs', access_token: 'ya29.chat' });
+  asked = []; answers = ['yes', 'ya29.chat'];
+  const tokenOut = await T.add_connection.execute({ app: 'gdocs', token_sign_in: true });
+  assert.equal(asked[1].mask, true, 'the token is asked for in a hidden input');
+  assert.ok(!tokenOut.includes('ya29.chat'));
   assert.match(tokenOut, /^Connected gdocs:/);
   assert.deepEqual(probed.at(-1).headers, { Authorization: 'Bearer ya29.chat' });
   assert.ok(mcp.has('gdocs'));
@@ -317,7 +319,7 @@ const mcp = createMcp({ secrets, paths: { gg: path.join(TMP, 'none-gg.json'), 'c
   asked = []; answers = ['yes', TMP];
   const local = await T.add_connection.execute({ app: 'filesystem' });
   assert.match(local, /^Connected filesystem:/);
-  assert.equal(asked[1].mask, true, 'the path is asked in the masked input');
+  assert.ok(!asked[1].mask, "a folder isn't a secret: they can see what they type");
   assert.ok(mcp.has('filesystem'));
   await flushWrites();
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.filesystem.args, ['-y', '@modelcontextprotocol/server-filesystem', TMP]);

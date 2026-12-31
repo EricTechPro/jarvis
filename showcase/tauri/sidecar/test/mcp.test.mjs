@@ -220,6 +220,44 @@ console.log('mcp ok');
   assert.match(asked.at(-1).prompt, /Paste the NOTES_TOKEN for notes3/);
   assert.ok(!added.includes('tok-999') && [...kept.values()].includes('tok-999'), 'kept in the store, not in the reply');
 
+  // Nothing secret can be given in the call itself, where it would be part of the conversation.
+  const params = Object.keys(T.add_connection.parameters.shape);
+  assert.deepEqual(params.filter((k) => /secret|token|password|key/.test(k)), ['env_keys', 'header_keys', 'needs_client_secret', 'token_sign_in']);
+  const P = T.add_connection.parameters.shape;
+  assert.ok(P.needs_client_secret.safeParse(true).success && !P.needs_client_secret.safeParse('cs').success && !P.token_sign_in.safeParse('ya29').success, 'yes or no, never the value');
+  asked.length = 0;
+  for (const bad of [{ command: 'npx', args: ['pg-mcp', 'postgres://u:hunter22@h/db'] }, { command: 'npx', args: ['x', '--api-key', 'abc'] }, { command: 'npx', args: ['x', `ghp_${'a1'.repeat(18)}`] }, { url: 'https://mcp.example.com/mcp?api_key=abc' }]) {
+    const e = await T.add_connection.execute({ name: 'leaky', ...bad }).then(() => null, (x) => x);
+    assert.match(e?.message ?? '', /Write \{\{NAME\}\} in its place/, JSON.stringify(bad));
+    assert.ok(!/hunter22|abc|ghp_/.test(e.message), "the refusal doesn't repeat it");
+  }
+  assert.equal(asked.length, 0);
+  // As {{NAME}} it's asked for in a hidden input.
+  answers = ['yes', 'postgres://u:hunter22@h/db'];
+  const db = await T.add_connection.execute({ name: 'db', command: 'npx', args: ['pg-mcp', '{{DATABASE_URL}}'] });
+  assert.match(asked.at(-1).prompt, /Paste the DATABASE_URL for db/);
+  assert.equal(asked.at(-1).mask, true);
+  await flushWrites();
+  assert.ok(!db.includes('hunter22') && !fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('hunter22'));
+  assert.deepEqual(m.entry('db').secretArgs, ['DATABASE_URL']);
+  answers = ['yes', 'cs-1'];
+  await T.add_connection.execute({ name: 'own', url: 'https://mcp.example.com/mcp', oauth_client_id: 'id-1', needs_client_secret: true });
+  assert.equal(asked.at(-1).mask, true);
+  assert.equal(await m.clientSecret('own'), 'cs-1');
+  await m.remove('db'); await m.remove('own');
+
+  // One in another app's list is taken over, but shown nowhere: not in the listing, not in the question.
+  const theirs = fs.existsSync(claudeFile) ? fs.readFileSync(claudeFile, 'utf8') : null;
+  fs.writeFileSync(claudeFile, JSON.stringify({ mcpServers: { olddb: { command: 'npx', args: ['pg-mcp', 'postgres://u:hunter22@h/db'] } } }));
+  const listing = await T.add_connection.execute({ import_from: 'claude-desktop' });
+  assert.match(listing, /olddb: npx pg-mcp •••/);
+  answers = ['yes'];
+  await T.add_connection.execute({ import_from: 'claude-desktop', name: 'olddb' });
+  assert.ok(!`${listing}${asked.at(-1).placeholder}`.includes('hunter22'));
+  assert.ok([...kept.values()].includes('postgres://u:hunter22@h/db'));
+  await m.remove('olddb');
+  if (theirs === null) fs.rmSync(claudeFile); else fs.writeFileSync(claudeFile, theirs);
+
   // No key given: not added.
   answers = ['yes', ''];
   await assert.rejects(T.add_connection.execute({ name: 'notes4', command: 'npx', args: ['x'], env_keys: ['K'] }), /didn't give the K/);

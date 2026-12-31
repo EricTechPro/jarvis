@@ -493,14 +493,14 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
   };
   // A library app connects through the same code as the panel's Connect button: one safety check, a probe,
   // provider-level client id/secret reuse, and a forced browser sign-in. Only the chat-specific asking is here.
-  const connectFromCatalog = async (e, { accessToken, oauthClientId, oauthSecret }, ctx) => {
+  const connectFromCatalog = async (e, { tokenSignIn, oauthClientId }, ctx) => {
     const v = checkMcpServer({ name: e.id, url: e.url, command: e.command, args: e.args });
     if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
     if (e.command && !allowActions()) throw new Error(`A server that runs on this computer is a command, and commands are switched off. Tell ${userName} to turn on "Allow File Edits & Commands" if they want it, or use the service's remote address if it has one.`);
     if (!(await confirm(`Connect ${e.name}? ${v.reason}`, ctx, true))) throw new Error(`${userName} said no, so ${e.name} wasn't added.`);
-    const method = accessToken && e.tokenAuth ? 'token' : 'browser';
+    const method = tokenSignIn && e.tokenAuth ? 'token' : 'browser';
     const values = {};
-    if (method === 'token') values.accessToken = String(accessToken).trim();
+    if (method === 'token') values.accessToken = await askKey('temporary access token', e.name, ctx);
     else for (const k of e.keys ?? []) {
       if (k.kind === 'oauth') {
         // Only servers that refuse dynamic registration need this, and once one Google client is known it is
@@ -512,15 +512,16 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         if (!String(id ?? '').trim()) throw new Error(`${userName} didn't give the ${k.label}, so ${e.name} wasn't added. See its Docs page to create one.`);
         values.clientId = String(id).trim().slice(0, 500);
       } else if (k.kind === 'oauthsecret') {
-        const given = String(oauthSecret ?? '').trim();
-        if (given) { values.clientSecret = given; continue; }
         // One Google secret already saved serves every Google app: don't ask again.
         const known = catalog.knownSecret ? await catalog.knownSecret(e.id).catch(() => false) : false;
         if (known) continue;
         const s = await ask({ prompt: `OAuth client secret for ${e.name} (leave empty for a Desktop app client)`, placeholder: 'Client secret, or leave empty', mask: true }, ctx?.signal);
         if (String(s ?? '').trim()) values.clientSecret = String(s).trim();
       } else if (k.required !== false) {
-        values[k.field] = await askKey(k.label, e.name, ctx);
+        if (k.kind !== 'arg' || k.secret) { values[k.field] = await askKey(k.label, e.name, ctx); continue; }
+        const v = await ask({ prompt: `${k.label} for ${e.name}`, placeholder: k.placeholder ?? k.label }, ctx?.signal); // a folder: not a secret
+        if (!String(v ?? '').trim()) throw new Error(`${userName} didn't give the ${k.label}, so ${e.name} wasn't added.`);
+        values[k.field] = String(v).trim();
       }
     }
     const r = await catalog.connect(e.id, values, { method });
@@ -543,26 +544,24 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
     },
     {
       name: 'add_connection',
-      description: `Connect an app or service through its MCP server, when ${userName} asks ("connect my Linear", "hook up Notion"). Prefer "app": an id from connection_catalog (like linear, notion, github, slack, figma, context7); Jarvis knows its official address, command and keys, and fills them in for you. Without an app, first find the server yourself: search the web for "<service> MCP server", prefer the service's own remote https address over a package run on this computer, and use what its docs say. name: a short id (letters, digits, - or _). url: a remote server's address; or command + args for one that runs here (like npx -y @scope/server, uvx, docker). env_keys: names of keys or tokens it needs as environment variables (like NOTION_TOKEN); header_keys: headers it needs (like Authorization, with bearer: true to send "Bearer <key>"); oauth_client_id: for servers that refuse automatic client registration (Google Workspace especially), the ID of a pre-registered OAuth client with the right scopes and redirect http://localhost:41999/oauth/callback; oauth_client_secret is only for Web-application clients that require it (kept in the key store). For an app from the library, this is asked in chat when needed; access_token is the alternative for Google Workspace when the user has a temporary bearer token instead of a browser sign-in. Never ask for a key in your reply or put one in the call: this tool asks ${userName} for each in the chat input, and keeps it safely. It always asks them before connecting, shows the exact command or address, tests the server, and opens a browser sign-in when the server needs one. import_from: "gg" or "claude-desktop" lists the servers saved in GG Coder or Claude Desktop (leave name out); with name, it copies that one.`,
+      description: `Connect an app or service through its MCP server, when ${userName} asks ("connect my Linear", "hook up Notion"). Prefer "app": an id from connection_catalog (like linear, notion, github, slack, figma, context7); Jarvis knows its official address, command and keys, and fills them in for you. Without an app, first find the server yourself: search the web for "<service> MCP server", prefer the service's own remote https address over a package run on this computer, and use what its docs say. name: a short id (letters, digits, - or _). url: a remote server's address; or command + args for one that runs here (like npx -y @scope/server, uvx, docker). env_keys: names of keys or tokens it needs as environment variables (like NOTION_TOKEN); header_keys: headers it needs (like Authorization, with bearer: true to send "Bearer <key>"); oauth_client_id: for servers that refuse automatic client registration (Google Workspace especially), the ID of a pre-registered OAuth client with the right scopes and redirect http://localhost:41999/oauth/callback; needs_client_secret: true when that client also has a secret. token_sign_in: true for a Google Workspace app when they have a temporary access token to use instead of the browser. A key or password inside args or the url (a database address, ?api_key=) is written as {{NAME}}, like {{DATABASE_URL}}. Never ask for a key in your reply or put one in the call: this tool asks ${userName} for each in a hidden input, and keeps it safely. It always asks them before connecting, shows the exact command or address, tests the server, and opens a browser sign-in when the server needs one. import_from: "gg" or "claude-desktop" lists the servers saved in GG Coder or Claude Desktop (leave name out); with name, it copies that one.`,
       parameters: z.object({
         app: z.string().max(32).optional(),
         name: z.string().max(32).optional(), url: z.string().max(500).optional(), command: z.string().max(200).optional(), args: z.array(z.string().max(500)).max(30).optional(),
         env_keys: z.array(z.string().max(60)).max(8).optional(), header_keys: z.array(z.string().max(60)).max(4).optional(), bearer: z.boolean().optional(),
         oauth_client_id: z.string().max(500).optional(),
-        oauth_client_secret: z.string().max(2000).optional(),
-        access_token: z.string().max(2000).optional(),
+        needs_client_secret: z.boolean().optional(), token_sign_in: z.boolean().optional(),
         import_from: z.enum(['gg', 'claude-desktop']).optional(),
       }),
       timeoutMs: 6 * 60_000, executionMode: 'sequential',
-      execute: async ({ app, name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, oauth_client_id: oauthClientId, oauth_client_secret: oauthSecret, access_token: accessToken, import_from: from }, ctx) => {
-        const secretEnv = {}, secretHeaders = {}, argKeys = [], oauthKeys = [];
-        let oauth = oauthClientId ? { clientId: oauthClientId } : null, appEntry = null;
+      execute: async ({ app, name, url, command, args = [], env_keys: envKeys = [], header_keys: headerKeys = [], bearer = false, oauth_client_id: oauthClientId, needs_client_secret: needsSecret = false, token_sign_in: tokenSignIn = false, import_from: from }, ctx) => {
+        const secretEnv = {}, secretHeaders = {};
+        const oauth = oauthClientId ? { clientId: oauthClientId } : null;
         if (app) {
           if (!catalog) throw new Error('The connection library is not available right now. Give a url or command instead.');
           const e = catalog.get(app);
-          appEntry = e;
           if (!e) throw new Error(`I don't know an app called ${app}. Call connection_catalog to see the library.`);
-          return await connectFromCatalog(e, { accessToken, oauthClientId, oauthSecret }, ctx);
+          return await connectFromCatalog(e, { tokenSignIn, oauthClientId }, ctx);
         }
         if (from) {
           const list = mcp.importable()[from];
@@ -577,32 +576,29 @@ export function createMcpTools({ mcp, catalog = null, ask, isYes, allowActions =
         }
         if (!name) throw new Error('Give the connection a name.');
         if (mcp.has(name)) throw new Error(`There's already a connection called ${name}. Remove it first, or pick another name.`);
-        const v = checkMcpServer({ name, command, args, url });
-        if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
+        const raw = checkMcpServer({ name, command, args, url });
+        if (raw.level === BLOCK) throw new Error(`Blocked for safety: ${raw.reason}`);
+        // A key written into the call would be in the conversation: it's asked for instead. One in another app's list
+        // never was, so it's taken over, and left out of the question.
+        const clean = splitSecrets({ args, url });
+        if (!from && (Object.keys(clean.secrets).length || [...args, url ?? ''].some((a) => redactKeys(a) !== a))) throw new Error(`There's a key or password in the ${url ? 'url' : 'args'}. Write {{NAME}} in its place, like {{API_KEY}}, and call this again: ${userName} is asked for it in a hidden input. Don't repeat the key.`);
+        args = clean.args; url = clean.url;
+        const secretArgs = clean.secrets, v = checkMcpServer({ name, command, args, url });
         if (command && !allowActions()) throw new Error(`A server that runs on this computer is a command, and commands are switched off. Tell ${userName} to turn on "Allow File Edits & Commands" if they want it, or use the service's remote address if it has one.`);
         // Always asked, even with Allow prompts skipped: a server runs code or reaches a service for them from now on.
         if (!(await confirm(`Connect ${name}? ${v.reason}`, ctx, true))) throw new Error(`${userName} said no, so ${name} wasn't added.`);
-        if (argKeys.length) {
-          const values = {};
-          for (const k of argKeys) values[k.field] = await askKey(k.label, name, ctx);
-          args = args.map((a) => String(a).replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, f) => values[f] ?? ''));
-        }
-        for (const k of oauthKeys) if (!oauth) {
-          // A client ID is public configuration, so ask in the open (not masked) and show the redirect URI.
-          const id = await ask({ prompt: `${k.label} for ${name} (its sign-in needs a pre-registered client)`, placeholder: k.placeholder ?? 'OAuth client ID' }, ctx?.signal);
-          if (!String(id ?? '').trim()) throw new Error(`${userName} didn't give the ${k.label}, so ${name} wasn't added. See its Docs page to create one.`);
-          oauth = { clientId: String(id).trim().slice(0, 500) };
-        }
+        for (const k of new Set([...args, url ?? ''].flatMap((a) => [...a.matchAll(FILL)].map((x) => x[1])))) if (!(k in secretArgs)) secretArgs[k] = await askKey(k, name, ctx);
+        const oauthSecret = oauth && needsSecret ? await askKey('OAuth client secret', name, ctx) : null;
         for (const k of envKeys) if (!(k in secretEnv)) secretEnv[k] = await askKey(k, name, ctx);
         for (const k of headerKeys) if (!(k in secretHeaders)) { const key = await askKey(k === 'Authorization' ? 'key or token' : k, name, ctx); secretHeaders[k] = bearer && !/^bearer\s/i.test(key) ? `Bearer ${key}` : key; }
-        const p = await mcp.probe({ name, command, args, url, oauth, env: secretEnv, headers: secretHeaders });
+        const p = await mcp.probe({ name, command, args, url, oauth, env: secretEnv, headers: secretHeaders, secretArgs });
         if (!p.ok && !p.requiresAuth) {
-          const hint = /dynamic client registration/i.test(String(p.error ?? '')) && oauthKeys.length
+          const hint = /dynamic client registration/i.test(String(p.error ?? '')) && oauth
             ? ` ${name} doesn't allow automatic registration: check that the client ID is an "AI-powered agent" client with the right scopes and the redirect ${catalog?.redirectUrl ?? 'http://localhost:41999/oauth/callback'}.`
             : ' Check the server\'s docs and try again.';
           throw new Error(`Couldn't connect to ${name}: ${p.error ?? 'no answer'}. Nothing was saved.${hint}`);
         }
-        let r = await mcp.add({ name, command, args, url, oauth, oauthSecret, auth: appEntry?.auth ?? null, secretEnv, secretHeaders });
+        let r = await mcp.add({ name, command, args, url, oauth, oauthSecret, secretEnv, secretHeaders, secretArgs });
         if (r?.requiresAuth) {
           r = await mcp.login(name, (u) => openUrl(u), { force: true }).catch((e) => { throw new Error(`${name} is saved, but its sign-in didn't finish (${e.message}). ${userName} can use “Authorize” on the Abilities page's Connections tab.`); });
         }

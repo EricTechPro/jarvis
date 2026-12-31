@@ -14,14 +14,15 @@ connecting one is a click — in the panel or in a sentence.
 4. On a card, press **Connect**:
    - **Browser sign-in** (OAuth): Jarvis saves the server and opens your browser to sign in. If the service refuses
      automatic client registration, the card asks for an **OAuth client ID** first (see below).
-   - **Needs a key**: a small form asks for a token, path or client ID. Tokens/paths go straight into the secret
-     store (Keychain on macOS, keyring on Linux, Windows key store); a client ID is public configuration and is
-     stored in the connection entry, never in chat.
+   - **Needs a key**: a small form asks for a token, folder or client ID. Tokens go straight into the secret
+     store (Keychain on macOS, keyring on Linux, Windows key store); a folder or client ID isn't a secret and is
+     stored in the connection entry.
    - **No key needed**: it connects straight away.
    - **Docs** opens the service's own MCP documentation.
 5. The service appears in the connected list below, where you can switch it off, sign in again or remove it
-   (removing also deletes its saved tokens). A connection saved before it needed a client ID shows *Needs a key
-   (OAuth client ID)*; press **Reconnect** on its card to replace it.
+   (removing also deletes the keys and sign-in Jarvis saved for it). A connection saved before it needed a client
+   ID shows *Needs a key (OAuth client ID)*; press **Reconnect** on its card. A new key or sign-in is tried first and
+   replaces the saved one only once it works, so a mistake never costs you a working connection.
 
 Local servers (`npx`, `uvx`) run a program on your computer, so they need **Allow File Edits & Commands** on the
 General page. Remote servers only need an https address and work with that setting off.
@@ -30,7 +31,7 @@ General page. Remote servers only need an https address and work with that setti
 
 Jarvis's MCP client can register an OAuth client automatically (DCR). Many providers do not allow that. For those,
 the catalog accepts a **pre-registered OAuth client ID**: the client is created in the provider's console, and
-Jarvis uses it with PKCE (no client secret needed) at this fixed redirect URI:
+Jarvis uses it with PKCE at this fixed redirect URI:
 
 ```
 http://localhost:41999/oauth/callback
@@ -53,7 +54,7 @@ does not support dynamic client registration”. Google Workspace entries requir
 
 **One client for the whole suite.** The same agentic client works for every card below: enable the MCP services
 and APIs you need once, add all their scopes to the consent screen, then paste that one client ID and secret into
-the first Google card. Jarvis remembers both and fills them in for every other Google card, and silently repairs
+the first Google card. Once they worked, Jarvis remembers both and fills them in for every other Google card, and silently repairs
 older Google connections (endpoint and client ID) at startup. The catalog uses Google's `/mcp/v1self` toolset for
 the nine servers that support it, so calls don't depend on form elicitation; People and Classroom keep `/mcp/v1`.
 
@@ -90,22 +91,21 @@ from the card's **Docs** button.
 the client ID and secret, then complete the flow in your browser — recommended) and **Access token** (paste a
 temporary bearer token, e.g. from `gcloud auth print-access-token`; it expires after about an hour). The form also
 has a **Create OAuth client** link that opens the project's Google Cloud credentials page.
-Every connected remote app has an **Authorize** button in the Connections list, so you can sign in again at any time
-to refresh an expired token or grant new scopes; a server that needs sign-in shows **Sign in** instead. Pressing it
-clears gg's saved OAuth record first, so a stale token cannot silently skip the browser and leave a connection that
-looks fine but fails on every call. It also sends an intentionally invalid bearer for the initial challenge: Google
+Every connected library app has a **Reauthorize** button in the Connections list, so you can sign in again at any time
+to refresh an expired token or grant new scopes; a server that needs sign-in shows **Sign in** instead. It is always a
+fresh sign-in, so a stale token cannot silently skip the browser and leave a connection that looks fine but fails on
+every call; the old sign-in stays in use until the new one is done. It sends an intentionally invalid bearer for the initial challenge: Google
 answers 401 and the MCP SDK runs its normal authorization redirect, instead of short-circuiting because tools can be
-listed anonymously. Once the code is exchanged, the real token replaces the challenge header. The real authorization URL is logged (`mcp_auth_url`) and, while the panel is
-open, shown as an **Open sign-in page** link at the bottom: if Windows doesn't launch the browser, use that link
-(or copy the URL from the log) to complete the flow. Google can list its tools without a token, so Jarvis now checks the token store
+listed anonymously. Once the code is exchanged, the real token replaces the challenge header. While the panel is open, the authorization URL is
+shown as an **Open sign-in page** link at the bottom: if the browser doesn't open, use that link. The log only has its
+address, without the one-time values. Google can list its tools without a token, so Jarvis now checks the token store
 and shows **Needs sign-in** until the browser flow has actually completed — tool count alone is never reported as
-"connected". A fresh OAuth connection from the panel or chat always opens the browser. The access token is stored in
+"connected". A fresh OAuth connection from the panel or chat always opens the browser. Tokens are stored in
 the OS key store, never in `mcp.json`, and repairs never overwrite a token-auth connection.
 
 **Client secret (Web application clients).** Your existing **Web application** client is supported: paste its
-**Client secret** in the card's *OAuth client secret* field, or use **Client secret** on the connection's row in the
-list. It is kept in the OS key store, seeded into gg's OAuth client info only for the token exchange (as
-`client_secret_post`), and never written to `mcp.json` or shown in the panel state. If Google says
+**Client secret** in the card's *OAuth client secret* field. It is kept in the OS key store, sent only to the service's token
+endpoint (as `client_secret_post`), and never written to `mcp.json` or shown in the panel state. If Google says
 `invalid client secret missing`, this is the fix. The secret is remembered once per provider, so after entering it
 on one Google card it is reused by all the others. A **Desktop app** client remains a valid alternative: it uses
 PKCE and needs no secret. Only one sign-in per connection runs at a time: pressing *Sign in* twice while the browser
@@ -120,9 +120,9 @@ now says so explicitly:
    AI-powered agent**. Clients not marked agentic are rejected by Google Workspace MCP servers (since 12 Nov 2026).
 
 If the flag cannot be enabled on an existing client, create a new one with the flag and update both the Client ID
-and secret in Jarvis with the **Client ID** / **Client secret** actions. If Google answers `invalid_client: The provided client secret is
-invalid`, the ID and secret came from different OAuth clients: use **Client ID** and **Client secret** on the
-connection's row to paste both from the same client in Google Auth Platform → Clients. The panel explains this
+and secret in the connection's setup (**Reauthorize** or **Sign in** on its row). If Google answers `invalid_client: The provided client secret is
+invalid`, the ID and secret came from different OAuth clients: open the
+connection's setup and paste both from the same client in Google Auth Platform → Clients. The panel explains this
 inline after the error.
 
 **GitHub** does not support DCR either and each host must register its own OAuth App. Its catalog card therefore
@@ -148,9 +148,11 @@ Docs: `docs.composio.dev/docs/composio-connect`.
 
 - “what can you connect to?” → `connection_catalog` lists the library, with an `id` for each app.
 - “connect my Linear”, “hook up Notion”, “add Context7” → `add_connection` with `app: linear` fills in the official
-  server, asks before connecting, asks for keys in the chat input (masked), tests the server and opens a browser
+  server, asks before connecting, asks for keys in a hidden input (they never become part of the conversation), tests the server and opens a browser
   sign-in when needed. For Google and other DCR-less servers it asks for the OAuth client ID in the open, or you
-  can pass `oauth_client_id` directly.
+  can pass `oauth_client_id` directly. No tool takes a key, token or client secret as an argument; a key inside a
+  command's arguments or an address is written as `{{NAME}}`, and Jarvis asks you for it. If you type a key into the
+  chat yourself, it is in the conversation: use the panel or the hidden input instead.
 - `add_connection` still accepts a hand-written `url` / `command` + `args`, and
   `import_from: 'gg' | 'claude-desktop'` copies servers already saved in GG Coder or Claude Desktop.
 
@@ -159,6 +161,21 @@ by `@jarvis-secret` markers. Connected apps' tools are also published as **first
 `mcp_<app>_<tool>` (for example `mcp_googledrive_search_files`), so Jarvis calls them directly instead of hunting
 through local files or shell commands. `connection_tools` and `use_connection` remain available for dynamic use;
 read-only tools run straight away, the rest ask first. The live state in each prompt names the tools that are ready.
+
+## Where secrets are kept
+
+- Keys, tokens, client secrets and OAuth sign-ins (access and refresh tokens) are in the OS key store. A long sign-in
+  takes more than one item (`mcp-auth-…`). `mcp.json` only says that there is one: a `@jarvis-secret` marker, or
+  `{{NAME}}` where a password or key sits inside a command's arguments or an address (`secretArgs`).
+- gg's MCP client normally keeps sign-ins unencrypted in `~/.gg/mcp-auth.json`, which GG Coder also uses. Jarvis replaces
+  that storage in its own process (`mcpauth.mjs`) and never reads, changes or deletes that file. A connection signed in
+  to before this needs **one new sign-in**; what an older Jarvis wrote in that file stays there until you remove it.
+- If the key store refuses to save a sign-in, it works until Jarvis quits, and the log says so (without the token).
+- A local server gets its key when it starts, as an environment variable or an argument. An **argument** can be seen by
+  other programs you run, in the list of processes, as long as the server runs: prefer servers that take an environment
+  variable. What a server does with its key, and what it writes to disk itself, is up to that server.
+- Recognising a key inside arguments or an address goes by how it looks (`--token …`, `?api_key=`,
+  `scheme://user:password@host`, known token formats). One in an unusual place, like the path of an address, isn't noticed.
 
 ## Safety
 
@@ -192,7 +209,8 @@ A key is `K(field, label, kind, into, extra)`:
 
 - `kind: 'env'` → secret store, passed as an environment variable.
 - `kind: 'header'` → secret store, sent as an HTTP header; `bearer: true` adds `Bearer `.
-- `kind: 'arg'` → replaces `{{INTO}}` in `args` (a path/address; an argument in `mcp.json`, not a secret).
+- `kind: 'arg'` → replaces `{{INTO}}` in `args` (a folder; an argument in `mcp.json`). With `secret: true` its value goes
+  to the secret store and only `{{INTO}}` is in the file.
 - `kind: 'oauth'` → a pre-registered client ID saved in the entry's `oauth` block (public, not a secret).
 - `required: false` makes the field optional (Context7's anonymous tier; optional OAuth IDs for DCR-capable servers).
 
