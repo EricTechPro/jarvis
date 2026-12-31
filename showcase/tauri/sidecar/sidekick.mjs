@@ -125,8 +125,9 @@ const FAST = { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', gemini: 'gem
 const DEFAULT_KEYS = process.platform === 'win32'
   ? { talk: ['control', 'option'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA', list: 'Control+Shift+KeyL' }
   : { talk: ['control', 'option'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA', list: 'Control+Alt+KeyL', ...(process.platform === 'darwin' ? { highlight: ['control', 'command'] } : {}) };
-// The look a fresh install starts with (sidekick LOOKS below).
+// The look and colour theme a fresh install starts with (LOOKS and THEMES below).
 const DEFAULT_LOOK = 'jarvis';
+const DEFAULT_THEME = 'teal';
 const DEFAULTS = {
   provider: null, model: null, sound: true, allowActions: false, skipAllow: false, voice: true,
   secondBrain: null, // the user's second brain (secondbrain.mjs): { root, raw, context, research, projects, agents }, '' = found in root; null = off
@@ -141,7 +142,7 @@ const DEFAULTS = {
   panelLarge: false, // the panel opens big, centred and resizable (the tray menu's Large Panel) instead of under the icon
   followCursor: true, // beside the cursor, it goes where the cursor goes; off, it stays where it popped up (tray menu)
   notch: 'off', // where I appear: 'off' (beside the cursor, default), 'drop' (the capsule) or 'spread' (a Mac's notch; see notchMode)
-  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: DEFAULT_LOOK, introDone: false,
+  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: DEFAULT_LOOK, introDone: false, theme: DEFAULT_THEME,
   voiceMode: DEFAULT_VOICE_MODE, // how I talk: 'classic' (speech to text, the brain, text to speech) or 'live' (a Gemini Live call)
   liveVoice: null, // the Gemini Live voice (a prebuilt one); null follows the look's Gemini voice
   liveModel: DEFAULT_LIVE_MODEL, // the Gemini Live model
@@ -166,6 +167,27 @@ const HOTKEYS_OK = hasHotkeys(process.platform, SESSION);
 // Cursor size follows the pointer, which a Wayland session can't see over other apps.
 const SIZES = [['default', 'Default'], ['small', 'Small'], ...(POINTER_OK ? [['cursor', 'Cursor']] : [])];
 const sizeNow = () => (SIZES.some(([s]) => s === config.size) ? config.size : 'default');
+// Colour presets shared with showcase/jarvis/theme.js (tested in test/themes.test.mjs).
+const THEMES = [
+  ['teal', 'Teal'],
+  ['gold', 'Stark Gold'],
+  ['blue', 'Arc Blue'],
+  ['crimson', 'Crimson'],
+  ['green', 'Phosphor'],
+  ['violet', 'Violet'],
+  ['mono', 'Mono'],
+];
+// The native listening pill's bars, frame and glass in each theme (teal is built into it): the same values as theme.js.
+const PILL_COLORS = {
+  teal: ['#78ffe2', '#4fbfa9', '#051214'],
+  gold: ['#ffd25c', '#c99438', '#140e04'],
+  blue: ['#78d0ff', '#4e9ce0', '#050c16'],
+  crimson: ['#ff7e86', '#d4505e', '#160608'],
+  green: ['#86ff98', '#50bf64', '#051208'],
+  violet: ['#ca9eff', '#9c6be0', '#0e0818'],
+  mono: ['#e0e5ec', '#9aa2b0', '#0c0d0f'],
+};
+const themeNow = () => (THEMES.some(([id]) => id === config.theme) ? config.theme : DEFAULT_THEME);
 // What the sidekick looks like: JARVIS (a globe of light with a HUD reticle at cursor size, the default) or one of
 // the characters, each with its own Fish Audio voice. The voice comes from the look; a saved fishVoice is no longer
 // read. (With Gemini as the voice, it's the one Gemini voice the user picked, whatever the look.)
@@ -212,10 +234,11 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
 {
   const saved = readJson(CONFIG_PATH, { backup: true }); // an unreadable file is set aside, never overwritten
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) config = { ...DEFAULTS, ...saved };
-  // A look that's gone (the old blob or the anime girl) is JARVIS now.
+  // A look or theme that's gone falls back to the default.
   if (!LOOKS.some(([id]) => id === config.look)) config.look = DEFAULT_LOOK;
   config.replySecs = replySecs(config.replySecs);
   config.panelSecs = panelSecs(config.panelSecs);
+  if (!THEMES.some(([id]) => id === config.theme)) config.theme = DEFAULT_THEME;
   // Before voices were per look: the one picked becomes the current look's.
   for (const [one, each] of [['geminiVoice', 'geminiVoices'], ['studioVoice', 'studioVoices']]) {
     if (!(one in config)) continue;
@@ -1838,6 +1861,15 @@ function setLook(l) {
   }
 }
 
+function setTheme(t) {
+  if (!THEMES.some(([id]) => id === t)) return;
+  config.theme = t; saveConfig();
+  ui({ kind: 'theme', theme: t });
+  if (onboarding) ob({ kind: 'theme', theme: t });
+  pillUi();
+  menu();
+}
+
 async function setReplies(mode) {
   await voiceKeysLoaded;
   if (mode === 'voice' && !speech.on) return voiceKeyLogin({ thenVoice: true });
@@ -2347,6 +2379,7 @@ function panelState() {
     size: sizeNow(), sizes: SIZES,
     replySecs: config.replySecs, replySecsMax: REPLY_SECS_MAX,
     panelSecs: config.panelSecs, panelSecsMax: PANEL_SECS_MAX,
+    theme: themeNow(), themes: THEMES,
     voiceMode: voiceModeOf(config), replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
@@ -2377,9 +2410,10 @@ let langInfo = null; // what the voice helper settled on for it: { id, engine, o
 const liveTalk = () => MAC && voiceModeOf(config) === 'live';
 const voiceConfig = () => {
   send({ type: 'voice_config', enabled: VOICE_OK && (liveTalk() || (config.voice && voiceReady())), mute: config.muteWhileTalking !== false, sound: !!config.sound, wake: WAKE_OK && !!config.wakeWord, wakeName: config.wakeName || '', lang: MAC ? speechLangId() : 'auto', live: voiceModeOf(config) === 'live', ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) });
-  // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
-  send({ type: 'pill', on: notchMode() === 'off' });
+  pillUi();
 };
+// The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
+const pillUi = () => send({ type: 'pill', on: notchMode() === 'off', colors: PILL_COLORS[themeNow()] });
 
 // Progress goes to the setup guide often and to the tray menu now and then.
 let modelShownAt = 0, modelMenuAt = 0;
@@ -2607,6 +2641,7 @@ async function onMenu(id, via) {
   else if (id.startsWith('local:remove:')) removeServer(id.slice(13));
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
+  else if (id.startsWith('theme:')) setTheme(id.slice(6));
   else if (/^voicemode_(classic|live)$/.test(id)) switchVoiceMode(id.slice(10));
   else if (id === 'replies:text') setReplies('text');
   else if (id === 'replies:voice') setReplies('voice');
@@ -2889,6 +2924,7 @@ function obState() {
     filesAsked: config.filesAsked,
     look: config.look ?? DEFAULT_LOOK,
     size: sizeNow(),
+    theme: themeNow(),
     replies: VOICE_ON() ? 'voice' : 'text', // voice only when it can really speak: a service picked without its key yet shows as text
     tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
@@ -3013,6 +3049,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     panelUi();
     ui({ kind: 'size', size: sizeNow() });
     ui({ kind: 'look', look: config.look ?? DEFAULT_LOOK });
+    ui({ kind: 'theme', theme: themeNow() });
     if (config.onboarded) ui({ kind: 'greet' });
     agents.sync();
   } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login' || m.type === 'keybind_error') onGuide(m).catch((e) => console.error('guide', e));

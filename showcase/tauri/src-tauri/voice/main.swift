@@ -1752,7 +1752,10 @@ Thread.detachNewThread {
         case "watch_clicks": let on = msg["on"] as? Bool == true; DispatchQueue.main.async { voice.watchClicks = on }
         case "sound": if let on = msg["on"] as? Bool { DispatchQueue.main.async { SnapCue.soundOn = on } }
         // The listening pill beside the cursor: off while the notch capsule shows it instead.
-        case "pill": if let on = msg["on"] as? Bool { DispatchQueue.main.async { voice.wave.off = !on; if !on { voice.wave.hide() } } }
+        // colors: the theme's bars, frame and glass, as #rrggbb.
+        case "pill":
+            if let colors = msg["colors"] as? [String] { DispatchQueue.main.async { voice.wave.setColors(colors) } }
+            if let on = msg["on"] as? Bool { DispatchQueue.main.async { voice.wave.off = !on; if !on { voice.wave.hide() } } }
         case "wake": if let on = msg["on"] as? Bool { DispatchQueue.main.async { voice.setWake(on) } }
         // The name after "Hey" (empty: Jarvis). Only whether it's custom is logged, never the word.
         case "wake_name":

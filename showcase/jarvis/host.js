@@ -537,6 +537,12 @@
     // Follow the Cursor (tray menu): off, it stays where it popped up instead of trailing the cursor (agent.js).
     if (m.kind === 'follow') { Jarvis.followCursor = m.on !== false; return; }
     if (m.kind === 'size') { for (const t of Jarvis.tiles ?? []) t.creature.setForm?.(m.size); return; }
+    if (m.kind === 'theme') {
+      const th = Jarvis.setTheme?.(m.theme);
+      if (th) for (const t of Jarvis.tiles ?? []) t.creature.setPalette?.(th.pal);
+      Jarvis.buddy?.hide();
+      return;
+    }
     if (m.kind === 'look') {
       for (const t of Jarvis.tiles ?? []) t.creature.setLook?.(m.look);
       field.setAttribute('aria-label', `Message for ${NAMES[m.look] ?? NAMES.jarvis}`);
