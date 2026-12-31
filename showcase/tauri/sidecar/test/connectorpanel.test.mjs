@@ -74,6 +74,7 @@ await type('#conn-q', 'filesystem');
 await click('[data-k="conn-filesystem"]');
 const field = $('.catkeys input');
 assert.ok(field, 'the key form opened');
+assert.equal(field.type, 'text', "a folder isn't a secret, so it can be read while typing");
 field.value = 'C:\\Users\\me\\Docs';
 field.dispatchEvent(new page.Event('input'));
 await tick(10);

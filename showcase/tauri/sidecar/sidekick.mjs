@@ -1849,7 +1849,10 @@ function openUrl(url) {
  *  silently on Windows and a flow with no callback leaves the connection stuck at "needs sign-in". */
 function openAuthUrl(name, url) {
   const u = String(url);
-  logLine('mcp_auth_url', { name, url: u.slice(0, 1500) });
+  // The address comes from the server: only a web page is opened. Its query holds the sign-in's one-time values.
+  const v = checkLink(u);
+  if (v.level !== SAFE) throw new Error(`${name}'s sign-in address isn't a web page: ${v.reason}`);
+  logLine('mcp_auth_url', { name, url: `${new URL(u).origin}${new URL(u).pathname}` });
   say(`Opening ${name}'s sign-in in your browser. If nothing opens, the link is in the panel.`, 'happy');
   if (panelOpen) send({ type: 'panel', msg: { kind: 'auth_url', name, url: u } });
   try {
@@ -1868,7 +1871,7 @@ async function mcpRefusal(name) {
       Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
     }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
     const body = (await r.text()).slice(0, 600);
-    logLine('mcp_diagnostic', { name, status: r.status, body });
+    logLine('mcp_diagnostic', { name, status: r.status });
     return { status: r.status, body };
   } catch (err) { logLine('mcp_diagnostic', { name, error: String(err?.message ?? err).slice(0, 200) }); return null; }
 }

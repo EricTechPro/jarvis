@@ -11,6 +11,7 @@ const { SECRET_MARK, isSecretMark, createMcp, importPaths, toConfig, whereOf } =
 // A key saved before the rename is marked '@roamies-secret': still a kept secret.
 assert.ok(isSecretMark(SECRET_MARK) && isSecretMark('@roamies-secret') && !isSecretMark('tok-123456'));
 const { DIR, flushWrites } = await import('../store.mjs');
+const { createSignins } = await import('../mcpauth.mjs');
 
 // A fake gg client: "notes" has two tools, "linear" needs sign-in until login, "broken" never connects.
 const calls = [];
@@ -33,7 +34,8 @@ const fake = {
 const kept = new Map();
 const secrets = { get: async (k) => kept.get(k) ?? null, set: async (k, v) => { kept.set(k, v); }, delete: async (k) => { kept.delete(k); } };
 const ggFile = path.join(TMP, '.gg', 'mcp.json'), claudeFile = path.join(TMP, 'claude.json');
-const mcp = createMcp({ secrets, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
+const signins = createSignins({ secrets });
+const mcp = createMcp({ secrets, signins, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
 
 assert.deepEqual(mcp.status(), [], 'nothing saved yet');
 assert.equal(mcp.liveText(), '');
@@ -71,11 +73,10 @@ await mcp.login('linear', (u) => { opened = u; }, { force: true });
 assert.equal(loginConfig.headers.Authorization, 'Bearer jarvis-force-auth', 'forced login forces an auth challenge');
 await assert.rejects(mcp.login('notes', () => {}), /runs on this computer/);
 
-// A confidential (Web application) OAuth client keeps its secret in the OS key store and gg's client info.
+// A confidential (Web application) OAuth client keeps its secret in the key store only.
 await mcp.add({ name: 'gdocs', url: 'https://docsmcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'web-id' }, oauthSecret: 'web-secret' });
 await mcp.login('gdocs', () => {}, { force: true });
-const authFile = path.join(TMP, '.gg', 'mcp-auth.json');
-const seeded = JSON.parse(fs.readFileSync(authFile, 'utf8')).servers.gdocs.clientInformation;
+const seeded = (await signins.get('gdocs')).clientInformation;
 assert.equal(seeded.client_secret, 'web-secret', 'the token exchange can use the secret');
 assert.equal(seeded.token_endpoint_auth_method, 'client_secret_post', 'client id and secret go in the token request body');
 assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('web-secret'), 'the secret never reaches mcp.json');
@@ -85,7 +86,7 @@ await mcp.setProviderSecret('google', 'provider-secret');
 for (const k of kept.keys()) assert.match(k, /^[a-z0-9-]{1,40}$/, `valid key-store name: ${k}`);
 await mcp.add({ name: 'googledrive', url: 'https://drivemcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'web-id' } });
 await mcp.login('googledrive', () => {}, { force: true });
-assert.equal(JSON.parse(fs.readFileSync(authFile, 'utf8')).servers.googledrive.clientInformation.client_secret, 'provider-secret', 'provider secret is reused');
+assert.equal((await signins.get('googledrive')).clientInformation.client_secret, 'provider-secret', 'provider secret is reused');
 const p1 = mcp.login('gdocs', () => {}, { force: true }), p2 = mcp.login('gdocs', () => {}, { force: true });
 assert.equal(p1, p2, 'concurrent sign-in clicks share one flow');
 await p1;
@@ -93,26 +94,23 @@ await p1;
 // Reauthorizing throws away the old grant but keeps the registered client, so the browser flow does not need
 // the app registered again. Removing the connection deletes the grant and its client secret too.
 {
-  const store = JSON.parse(fs.readFileSync(authFile, 'utf8'));
-  store.servers.gdocs.tokens = { access_token: 'old-token', refresh_token: 'old-refresh' };
-  fs.writeFileSync(authFile, JSON.stringify(store));
+  await signins.patch('gdocs', { tokens: { access_token: 'old-token', refresh_token: 'old-refresh' } });
   await mcp.clearToken('gdocs');
-  const servers = () => JSON.parse(fs.readFileSync(authFile, 'utf8')).servers;
-  assert.ok(!servers().gdocs.tokens, 'the old grant is gone');
-  assert.equal(servers().gdocs.clientInformation.client_id, 'web-id', 'the registered client survives for the next sign-in');
+  assert.ok(!(await signins.get('gdocs')).tokens, 'the old grant is gone');
+  assert.equal((await signins.get('gdocs')).clientInformation.client_id, 'web-id', 'the registered client survives for the next sign-in');
   await mcp.remove('googledrive');
-  assert.equal(servers().googledrive, undefined, 'removing a connection forgets its OAuth record');
+  assert.deepEqual(await signins.get('googledrive'), {}, 'removing a connection forgets its OAuth record');
   assert.equal(await mcp.clientSecret('googledrive'), null, 'and its client secret');
 }
 
 // A browser flow can store a token while the panel is open: status must reflect it without a reconnect.
-const liveMcp = createMcp({ secrets, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
+const liveMcp = createMcp({ secrets, signins, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
 await liveMcp.add({ name: 'live', url: 'https://drivemcp.googleapis.com/mcp/v1self', auth: 'oauth' });
 assert.equal(liveMcp.status().find((s) => s.name === 'live').state, 'needs-login');
-const store = JSON.parse(fs.readFileSync(authFile, 'utf8'));
-store.servers.live = { tokens: { access_token: 'ya29.live', token_type: 'Bearer' } };
-fs.writeFileSync(authFile, JSON.stringify(store));
+await signins.patch('live', { tokens: { access_token: 'ya29.live', token_type: 'Bearer' } });
 assert.equal(liveMcp.status().find((s) => s.name === 'live').state, 'connected', 'a token saved after connect flips the panel state');
+
+assert.ok(!fs.existsSync(path.join(TMP, '.gg', 'mcp-auth.json')), 'nothing goes to the file GG Coder uses');
 
 // Probing reports a failure without saving anything; unsafe servers are refused before anything runs.
 assert.deepEqual(await mcp.probe({ name: 'broken', command: 'broken-mcp' }), { ok: false, toolCount: 0, error: 'spawn ENOENT', requiresAuth: false });
@@ -133,9 +131,9 @@ await mcp.setEnabled('notes', false);
 assert.equal(mcp.status().find((s) => s.name === 'notes').state, 'off');
 assert.ok(calls.some((c) => c[0] === 'disconnect' && c[1] === 'notes'));
 await mcp.add({ name: 'gh', url: 'https://api.example.com/mcp', secretHeaders: { Authorization: 'Bearer abc' } });
-assert.equal(kept.size, 1);
+assert.ok([...kept.values()].includes('Bearer abc'));
 assert.ok(await mcp.remove('gh'));
-assert.equal(kept.size, 0, 'its secrets went too');
+assert.ok(![...kept.values()].includes('Bearer abc'), 'its secrets went too');
 assert.equal(mcp.has('gh'), false);
 assert.equal(await mcp.remove('gh'), false);
 
@@ -147,6 +145,28 @@ fs.writeFileSync(claudeFile, JSON.stringify({ mcpServers: { files: { command: 'n
 const imp = mcp.importable();
 assert.deepEqual(imp.gg.map((s) => [s.name, s.where, s.headers]), [['github', 'https://api.githubcopilot.com/mcp/', ['Authorization']]]);
 assert.deepEqual(imp['claude-desktop'].map((s) => s.name), ['files'], 'names that would break tool names are left out');
+
+// A password or key inside an argument or address: kept in the store, filled in only to connect, and nowhere else.
+{
+  const file = () => fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8');
+  const seen = [], logged = [];
+  const spy = { ...fake, probe: async (c) => { seen.push(c); return { ok: false, error: `cannot reach ${c.args?.at(-1)}` }; }, connectAllDetailed: async (cfgs) => cfgs.map((c) => { seen.push(c); return { name: c.name, ok: false, tools: [], error: `cannot reach ${c.args?.at(-1) ?? c.url}` }; }) };
+  const m = createMcp({ secrets, manager: spy, paths: {}, log: (k, d) => logged.push(JSON.stringify(d)) });
+  const dsn = 'postgresql://ken:hunter22@localhost:5432/db';
+  await m.add({ name: 'pg', command: 'npx', args: ['-y', 'pg-mcp', '{{DSN}}'], secretArgs: { DSN: dsn } });
+  assert.equal(seen.at(-1).args[2], dsn, 'the server gets the real address');
+  await m.add({ name: 'copied', command: 'npx', args: ['-y', 'x-mcp', '--api-key', 'abc-123456', dsn] }); // as another app's list has it
+  assert.deepEqual(seen.at(-1).args.slice(2), ['--api-key', 'abc-123456', dsn]);
+  await m.add({ name: 'inurl', url: 'https://mcp.example.com/mcp?apiKey=abc%2B9876&x=1' });
+  assert.equal(seen.at(-1).url, 'https://mcp.example.com/mcp?apiKey=abc%2B9876&x=1');
+  await flushWrites();
+  assert.deepEqual(JSON.parse(file()).mcpServers.copied.args, ['-y', 'x-mcp', '--api-key', '{{ARG3}}', '{{ARG4}}']);
+  const shown = `${file()}${JSON.stringify(m.status())}${m.liveText()}${logged.join()}${JSON.stringify(await m.probe({ name: 'pg2', command: 'npx', args: ['{{DSN}}'], secretArgs: { DSN: dsn } }))}`;
+  for (const v of ['hunter22', 'abc-123456', 'abc%2B9876', 'abc+9876']) assert.ok(!shown.includes(v), `${v} isn't in the file, the panel, the live state or the log`);
+  assert.equal(whereOf({ command: 'npx', args: ['pg', dsn] }), 'npx pg •••', "another app's list is shown without it");
+  for (const n of ['pg', 'copied', 'inurl']) await m.remove(n);
+  assert.ok(![...kept.values()].some((v) => v.includes('hunter22') || v.includes('abc-123456')), 'removed with the connection');
+}
 
 // Helpers.
 assert.deepEqual(toConfig('x', { type: 'sse', url: 'https://a.test/sse', enabled: false }), { name: 'x', url: 'https://a.test/sse', transport: 'sse', enabled: false });

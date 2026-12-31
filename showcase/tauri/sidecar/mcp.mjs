@@ -1,16 +1,17 @@
 // MCP connections: other apps and services Jarvis can use through their MCP servers (a remote address, or a
 // program on this computer). The list is ~/Jarvis/Data/mcp.json in the Claude-compatible { mcpServers } shape; keys
 // and tokens in env or headers live in the secret store (secrets.mjs), never in the file. The client is gg's
-// (@kenkaiiii/ggcoder/mcp), which also screens tool descriptions (McpToolGuard) and handles OAuth sign-in.
+// (@kenkaiiii/ggcoder/mcp), which also screens tool descriptions (McpToolGuard) and handles OAuth sign-in; what a
+// sign-in gives (tokens, a client secret) goes to the secret store too (mcpauth.mjs), not to gg's file.
 // Every call still goes through safety.mjs (checkMcpServer to add, checkMcpCall to use) in tools.mjs.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { getAppPaths } from '@kenkaiiii/gg-core';
-import { BLOCK, MCP_NAME, checkMcpServer, describeMcpCall } from './safety.mjs';
+import { redactKeys } from './diagnostics.mjs';
+import { createSignins, keepSignins } from './mcpauth.mjs';
+import { BLOCK, MCP_NAME, checkMcpServer, describeMcpCall, splitSecrets } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
 
 export const SECRET_MARK = '@jarvis-secret'; // an env or header value kept in the secret store
@@ -38,8 +39,15 @@ export function toConfig(name, e = {}) {
   };
 }
 
-/** One line for a server's command or address, as the user would read it. */
-export const whereOf = (e) => (e.url ? e.url : [e.command, ...(e.args ?? [])].join(' '));
+// A secret inside an argument or address is kept in the store, with {{NAME}} in its place (the entry's secretArgs).
+const FILL = /\{\{([A-Z0-9_]+)\}\}/g;
+const fill = (text, values, how = String) => String(text).replace(FILL, (all, k) => (k in values ? how(values[k]) : all));
+
+/** One line for a server's command or address, as the user would read it, with any password or key in it left out. */
+export const whereOf = (e) => {
+  const c = splitSecrets(e);
+  return fill(c.url ? c.url : [e.command, ...c.args].join(' '), Object.fromEntries(Object.keys(c.secrets).map((k) => [k, '•••'])));
+};
 
 // Sign-in trouble, told from an error: 'register' (its sign-in service only takes apps registered with it beforehand,
 // like Google's: it needs the user's own OAuth client id, which the app library asks for), 'login' (it needs the
@@ -50,61 +58,50 @@ const authTrouble = (error) => (/does not support dynamic client registration/i.
 const plain = (error) => (error && authTrouble(String(error)) === 'register' ? NO_REGISTER : error);
 const CALL_FAILED = /^MCP tool error: /; // gg's words for a call that never got an answer; a tool's own failure has none
 
-// manager: gg's MCPClientManager (a fake in tests). onChange: a connection stopped working during a call. secrets: { get, set, delete } from secrets.mjs.
-export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, hasToken: hasTokenOpt = null } = {}) {
+// manager: gg's MCPClientManager (a fake in tests). signins: mcpauth.mjs. onChange: a connection stopped working during a call. secrets: { get, set, delete } from secrets.mjs.
+export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onChange = () => {}, signins = createSignins({ secrets, log }), hasToken: hasTokenOpt = null } = {}) {
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey }
   const logins = new Map(); // name → in-flight sign-in, so a second click can't clear the first one's PKCE state
   let mgr = manager, started = null;
-  const getManager = async () => (mgr ??= await loadManager());
+  const getManager = async () => (mgr ??= await loadManager(signins));
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
   const write = (j) => writeJson(file, j, { backup: true });
   const secretName = (server, key) => `mcp-${createHash('sha256').update(`${server}\0${key}`).digest('hex').slice(0, 16)}`;
   // The OS key store only accepts [a-z0-9-], so provider-wide keys are hashed like per-server keys.
   const providerSecretName = (provider) => secretName(`provider-${String(provider).slice(0, 40)}`, 'oauth-client-secret');
-  // gg stores MCP OAuth tokens in ~/.gg/mcp-auth.json. Several servers (Google among them) list their tools
-  // even without a valid token, so "tools listed" is NOT proof of authorization: check the token store too.
-  const authFile = () => { try { return getAppPaths().mcpAuthFile; } catch { return path.join(os.homedir(), '.gg', 'mcp-auth.json'); } };
-  const authAll = () => { try { return JSON.parse(readFileSync(authFile(), 'utf8')); } catch { return { servers: {} }; } };
-  // The atomic temp+rename used for mcp.json hits EPERM on this Windows file (it is held open by gg);
-  // a direct write is what gg's own OAuth store uses and works reliably here.
-  const writeAuth = async (j) => {
-    await fs.mkdir(path.dirname(authFile()), { recursive: true, mode: 0o700 });
-    await fs.writeFile(authFile(), JSON.stringify(j, null, 2), { mode: 0o600 });
-  };
-  const tokenCache = new Set();
-  const tokenInFile = (name) => !!authAll().servers?.[name]?.tokens?.access_token;
-  // With an injected hasToken (tests), the cache is the only sync source. In the app, read the store: a token
-  // can be gained or lost by gg outside this process, and a cache would leave the panel lying about it.
-  const hasTokenSync = (name) => (hasTokenOpt ? tokenCache.has(name) : tokenInFile(name));
+  // Several servers (Google among them) list their tools even without a valid token, so "tools listed" is NOT proof of
+  // authorization: whether there's a sign-in is checked too.
+  const tokenCache = new Set(); // only with an injected hasToken (tests)
+  const hasTokenSync = (name) => (hasTokenOpt ? tokenCache.has(name) : signins.signedIn(name));
   async function hasToken(name) {
-    const v = hasTokenOpt ? !!(await hasTokenOpt(name)) : tokenInFile(name);
+    if (!hasTokenOpt) return signins.hasTokens(name);
+    const v = !!(await hasTokenOpt(name));
     if (v) tokenCache.add(name); else tokenCache.delete(name);
     return v;
   }
-  async function clearToken(name) {
-    const j = authAll();
-    if (!j.servers?.[name]) { tokenCache.delete(name); return false; }
-    // Keep the registered client (id/secret/issuer): only the old grant and the old PKCE attempt go away.
-    // Deleting the whole record used to race with gg writing a new code verifier and break sign-in.
-    delete j.servers[name].tokens;
-    delete j.servers[name].state;
-    delete j.servers[name].codeVerifier;
-    await writeAuth(j);
-    tokenCache.delete(name);
-    return true;
-  }
+  /** Forgets the sign-in but keeps the registered app, so signing in again doesn't need it set up afresh. */
+  const clearToken = (name) => signins.patch(name, { tokens: undefined, state: undefined, codeVerifier: undefined });
+  // An error as it may be shown and logged: without the connection's own keys, or anything that looks like one.
+  const scrub = (error, values = []) => (error == null ? null : redactKeys(values.reduce((t, v) => (String(v ?? '').length > 3 ? t.replaceAll(String(v), '•••') : t), String(error))));
 
   // The entry with its kept secrets filled in; `missing` names the ones the store doesn't have.
   async function resolved(name, entry) {
-    const cfg = toConfig(name, entry), missing = [];
+    const cfg = toConfig(name, entry), missing = [], values = [];
     for (const field of ['env', 'headers']) {
       for (const [k, v] of Object.entries(cfg[field] ?? {})) {
         if (!isSecretMark(v)) continue;
         const s = await secrets.get(secretName(name, `${field}:${k}`)).catch(() => null);
-        if (s) cfg[field][k] = s; else missing.push(k);
+        if (s) { cfg[field][k] = s; values.push(s, s.replace(/^bearer\s+/i, '')); } else missing.push(k);
       }
     }
-    return { cfg, missing };
+    const inArgs = {};
+    for (const k of entry.secretArgs ?? []) {
+      const s = await secrets.get(secretName(name, `arg:${k}`)).catch(() => null);
+      if (s) { inArgs[k] = s; values.push(s); } else missing.push(k);
+    }
+    if (cfg.args) cfg.args = cfg.args.map((a) => fill(a, inArgs));
+    if (cfg.url) cfg.url = fill(cfg.url, inArgs, encodeURIComponent);
+    return { cfg, missing, values };
   }
   // Some servers (Google's) let anyone connect and list their tools and only refuse the calls, so a connection that
   // looked fine turns out to need a sign-in. Kept with the entry, or it would look connected again after a restart,
@@ -122,14 +119,14 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (live.has(name)) await m.disconnect(name).catch(() => {});
     if (entry.enabled === false) { live.delete(name); return null; }
     if (entry.authFailed) { live.set(name, refused(entry.authFailed)); return live.get(name); }
-    const { cfg, missing } = await resolved(name, entry);
+    const { cfg, missing, values } = await resolved(name, entry);
     if (missing.length) { live.set(name, { ok: false, tools: [], needsKey: missing, error: `needs ${missing.join(', ')}` }); return live.get(name); }
     const [r] = await m.connectAllDetailed([cfg]);
     // An OAuth server that allows anonymous tools/list still needs a browser sign-in before calls work.
     const hasAuth = !!entry.url && (await hasToken(name));
     const needsAuth = entry.auth === 'oauth' && !hasAuth;
-    live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: plain(r?.error) ?? null, requiresAuth: !!r?.requiresAuth || needsAuth });
-    log('mcp_connect', { name, ok: !!r?.ok, tools: r?.toolCount ?? 0, error: r?.error ? String(r.error).slice(0, 160) : null });
+    live.set(name, { ok: !!r?.ok, tools: r?.tools ?? [], error: scrub(plain(r?.error), values), requiresAuth: !!r?.requiresAuth || needsAuth });
+    log('mcp_connect', { name, ok: !!r?.ok, tools: r?.toolCount ?? 0, error: scrub(r?.error, values)?.slice(0, 160) ?? null });
     return live.get(name);
   }
   /** Connects every enabled server once (the first time a connection is needed); later calls wait for that. */
@@ -142,19 +139,24 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   }
 
   /** Checks a new server works (and lists its tools) without keeping it: { ok, toolCount, error, requiresAuth }. */
-  async function probe({ name, command, args, url, oauth = null, env = {}, headers = {} }) {
-    const v = checkMcpServer({ name, command, args, url });
+  async function probe({ name, command, args, url, oauth = null, env = {}, headers = {}, secretArgs = {} }) {
+    const real = { command, args: args?.map((a) => fill(a, secretArgs)), url: url && fill(url, secretArgs, encodeURIComponent) };
+    const v = checkMcpServer({ name, ...real });
     if (v.level === BLOCK) throw new Error(v.reason);
     const m = await getManager();
-    const r = await m.probe(toConfig(name, { command, args, url, oauth, env, headers }));
-    return { ok: !!r.ok, toolCount: r.toolCount ?? 0, error: plain(r.error) ?? null, requiresAuth: !!r.requiresAuth };
+    const r = await m.probe(toConfig(name, { ...real, oauth, env, headers }));
+    return { ok: !!r.ok, toolCount: r.toolCount ?? 0, error: scrub(plain(r.error), [...Object.values(env), ...Object.values(headers), ...Object.values(secretArgs)]), requiresAuth: !!r.requiresAuth };
   }
 
-  /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret. */
-  async function add({ name, command, args = [], url, oauth = null, oauthSecret = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, transport }) {
-    const v = checkMcpServer({ name, command, args, url });
+  /** Saves a server (its secret values to the store) and connects it. secretEnv / secretHeaders: values to keep secret;
+   *  secretArgs: the values for the {{NAME}}s in args or url. A password or key written straight into args or url (a list
+   *  copied from another app) is taken out and kept the same way. */
+  async function add({ name, command, args = [], url, oauth = null, oauthSecret = null, auth = null, env = {}, headers = {}, secretEnv = {}, secretHeaders = {}, secretArgs = {}, transport }) {
+    const clean = splitSecrets({ args, url }), inArgs = { ...secretArgs, ...clean.secrets };
+    const v = checkMcpServer({ name, command, args: clean.args.map((a) => fill(a, inArgs)), url: clean.url && fill(clean.url, inArgs, encodeURIComponent) });
     if (v.level === BLOCK) throw new Error(v.reason);
-    const entry = { ...(url ? { url, ...(transport ? { type: transport } : {}) } : { command, args: args.map(String) }), enabled: true };
+    const entry = { ...(url ? { url: clean.url, ...(transport ? { type: transport } : {}) } : { command, args: clean.args }), enabled: true };
+    if (Object.keys(inArgs).length) entry.secretArgs = Object.keys(inArgs);
     // A pre-registered OAuth client id (public, not a secret) lets servers that refuse dynamic registration work.
     if (oauth?.clientId) entry.oauth = { clientId: String(oauth.clientId).slice(0, 500) };
     // Remember how this connection authenticates: a remote OAuth server can list tools without a token, and that
@@ -166,6 +168,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const e = { ...env }, h = { ...headers };
     for (const [k, val] of Object.entries(secretEnv)) { await secrets.set(secretName(name, `env:${k}`), String(val)); e[k] = SECRET_MARK; }
     for (const [k, val] of Object.entries(secretHeaders)) { await secrets.set(secretName(name, `headers:${k}`), String(val)); h[k] = SECRET_MARK; }
+    for (const [k, val] of Object.entries(inArgs)) await secrets.set(secretName(name, `arg:${k}`), String(val));
     if (Object.keys(e).length) entry.env = e;
     if (Object.keys(h).length) entry.headers = h;
     const j = read();
@@ -205,10 +208,10 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     live.delete(name);
     tokenCache.delete(name);
     for (const field of ['env', 'headers']) for (const [k, v] of Object.entries(e[field] ?? {})) if (isSecretMark(v)) await secrets.delete(secretName(name, `${field}:${k}`)).catch(() => {});
-    // Removing a connection removes everything it was granted: the saved token (and the registered client) in
-    // gg's OAuth store and this connection's client secret. A re-add therefore always starts from a clean sign-in.
-    const a = authAll();
-    if (a.servers?.[name]) { delete a.servers[name]; await writeAuth(a).catch(() => {}); }
+    for (const k of e.secretArgs ?? []) await secrets.delete(secretName(name, `arg:${k}`)).catch(() => {});
+    // Its sign-in and client secret go too, so adding it again starts from a clean sign-in. Only what Jarvis kept:
+    // GG Coder may have a connection of the same name, and the sign-in in GG Coder's own file isn't ours to delete.
+    await signins.clear(name).catch((err) => log('mcp_signin', { name, error: `not deleted: ${String(err?.message ?? err).slice(0, 100)}` }));
     await secrets.delete(secretName(name, 'oauth:clientSecret')).catch(() => {});
     delete j.mcpServers[name];
     await write(j);
@@ -240,19 +243,15 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     if (!e.url) throw new Error(`${name} runs on this computer, so it has no sign-in.`);
     force ||= !!e.authFailed; // its token was refused in a call: only a fresh sign-in helps
     if (force) await clearToken(name);
-    const { cfg } = await resolved(name, e);
-    // A Web-application OAuth client is confidential: seed gg's store with its secret so the token exchange
+    const { cfg, values } = await resolved(name, e);
+    // A Web-application OAuth client is confidential: give the sign-in its secret so the token exchange
     // uses client_secret_basic/post instead of PKCE alone (Google answers "invalid client secret missing").
     const google = (() => { try { return new URL(e.url).hostname.endsWith('googleapis.com'); } catch { return false; } })();
     const clientSecret = (await secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null))
       || (google ? await secrets.get(providerSecretName('google')).catch(() => null) : null);
     if (clientSecret && cfg.oauth?.clientId) {
-      const j = authAll();
-      j.servers[name] = { ...(j.servers[name] ?? {}),
-        clientInformation: { ...(j.servers[name]?.clientInformation ?? {}), client_id: cfg.oauth.clientId, client_secret: clientSecret,
-          // Google could not determine the client ID when the SDK chose Basic auth; post puts id + secret in the body.
-          token_endpoint_auth_method: 'client_secret_post' } };
-      await writeAuth(j);
+      // Google could not determine the client ID when the SDK chose Basic auth; post puts id + secret in the body.
+      await signins.patch(name, { clientInformation: { ...(await signins.get(name)).clientInformation, client_id: cfg.oauth.clientId, client_secret: clientSecret, token_endpoint_auth_method: 'client_secret_post' } });
     }
     // Google and similar servers happily list tools with no token, so gg's login can finish without ever
     // challenging for auth. An intentionally invalid bearer makes the server answer 401, which drives the
@@ -260,11 +259,11 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const loginCfg = force ? { ...cfg, headers: { ...(cfg.headers ?? {}), Authorization: 'Bearer jarvis-force-auth' } } : cfg;
     let asked = false;
     const r = await (await getManager()).login(loginCfg, (u) => { asked = true; return onUrl(u); });
-    if (!r.ok) throw new Error(plain(r.error) || 'Sign-in didn\'t finish.');
+    if (!r.ok) throw new Error(scrub(plain(r.error), [...values, clientSecret]) || 'Sign-in didn\'t finish.');
     // It let us in without a sign-in, as before the call it refused: nothing has changed.
     if (e.authFailed && !asked) throw new Error(`${name} didn't ask for a sign-in, so its tools still won't work.`);
     // The user may have removed the connection while the browser was open: don't resurrect it.
-    if (!read().mcpServers[name]) return null;
+    if (!read().mcpServers[name]) { await signins.clear(name).catch(() => {}); return null; }
     await setAuthFailed(name, null);
     return connect(name, read().mcpServers[name]);
   }
@@ -369,13 +368,14 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     setClientSecret, setProviderSecret, hasToken, clearToken,
     clientSecret: async (name) => secrets.get(secretName(name, 'oauth:clientSecret')).catch(() => null),
     providerSecret: async (provider) => (provider ? secrets.get(providerSecretName(provider)).catch(() => null) : null),
-    accessToken: async (name) => authAll().servers?.[name]?.tokens?.access_token ?? null,
+    accessToken: async (name) => (await signins.get(name)).tokens?.access_token ?? null,
     dispose: async () => { await mgr?.dispose?.().catch(() => {}); } };
 }
 
 // gg's client, loaded only when a connection is first needed.
-async function defaultManager() {
-  const { MCPClientManager } = await import('@kenkaiiii/ggcoder/mcp');
+async function defaultManager(signins) {
+  const { MCPClientManager, McpOAuthStore } = await import('@kenkaiiii/ggcoder/mcp');
+  keepSignins(McpOAuthStore, signins);
   return new MCPClientManager();
 }
 

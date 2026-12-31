@@ -626,6 +626,32 @@ export function checkMcpServer({ name, command, args = [], url } = {}) {
   return verdict(ASK, `Run ${all.join(' ').slice(0, 300)}`);
 }
 
+const SECRET_WORD = '(?:key|token|secret|password|passwd|pwd|authorization|auth(?![a-z]))';
+const SECRET_ARG = new RegExp(`^-{0,2}[\\w.-]*${SECRET_WORD}[\\w.-]*[=:].+|://[^\\s/@:]*:[^\\s/@]+@|\\b(?:bearer|basic)\\s+\\S{6,}`, 'i');
+const SECRET_FLAG = new RegExp(`^--?[\\w-]*${SECRET_WORD}$`, 'i');
+const SECRET_QUERY = new RegExp(`([?&][^=&#]*${SECRET_WORD}[^=&#]*=)([^&#]+)`, 'gi');
+const PLACEHOLDER = /\{\{[A-Z0-9_]+\}\}/;
+
+/** Takes passwords and keys out of a server's arguments (--token x, TOKEN=x, postgres://user:x@host) and address
+ *  (?api_key=x), leaving {{NAME}}s: { args, url, secrets: { NAME: value } }. What's a {{NAME}} already stays. */
+export function splitSecrets({ args = [], url } = {}) {
+  const secrets = {};
+  const list = (Array.isArray(args) ? args : []).map(String);
+  const out = list.map((a, i) => {
+    if (PLACEHOLDER.test(a) || !(SECRET_ARG.test(a) || (SECRET_FLAG.test(list[i - 1] ?? '') && !a.startsWith('-')))) return a;
+    secrets[`ARG${i}`] = a;
+    return `{{ARG${i}}}`;
+  });
+  let n = 0;
+  const address = url && String(url).replace(SECRET_QUERY, (all, k, v) => {
+    if (PLACEHOLDER.test(v)) return all;
+    const id = `URL${n++}`;
+    try { secrets[id] = decodeURIComponent(v); } catch { secrets[id] = v; }
+    return `${k}{{${id}}}`;
+  });
+  return { args: out, url: address, secrets };
+}
+
 // Verbs that act on the world: a tool named like this always asks, whatever the server says about it.
 const MCP_RISKY = /(?:^|_)(send|delete|remove|destroy|erase|wipe|drop|purge|truncate|pay|purchase|buy|charge|transfer|withdraw|refund|publish|post|tweet|reply|forward|invite|share|cancel|revoke|unsubscribe|deploy|kill|terminate)(?:_|$)/;
 const snake = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^a-z0-9]+/gi, '_').toLowerCase();

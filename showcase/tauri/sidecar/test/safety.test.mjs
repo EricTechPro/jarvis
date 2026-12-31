@@ -604,7 +604,19 @@ console.log('safety loophole tests: passed');
     assert.equal(classifyCommand('cd $DIR && rm x', H, { cwd: B }).level, ASK, 'no read-only folders: unknown folder still asks');
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
-  // The Allow question for a connection's tool: who it goes to and what it says are always in it, in that order.
+  // Passwords and keys inside a server's arguments or address are found, whatever way they're written; the rest is left alone.
+{
+  const { splitSecrets } = await import('../safety.mjs');
+  for (const a of ['postgres://u:pw@h/db', '--dsn=mysql://u:pw@h/db', '--api-key=abc', 'GITHUB_TOKEN=abc', '--client-secret=x', 'Authorization: Bearer abcdef', 'Bearer abcdefgh']) {
+    const r = splitSecrets({ args: ['x', a] });
+    assert.deepEqual([r.args, r.secrets], [['x', '{{ARG1}}'], { ARG1: a }], a);
+  }
+  assert.deepEqual(splitSecrets({ args: ['--token', 'abc'] }).args, ['--token', '{{ARG1}}']);
+  const plain = ['-y', '@scope/server-auth@1.2.3', '--repository', '/Users/me/key notes', 'https://example.com/a?b=1', '--author=sam', '--token', '--port=80', '{{TOKEN}}'];
+  assert.deepEqual(splitSecrets({ args: plain }), { args: plain, url: undefined, secrets: {} });
+  assert.deepEqual(splitSecrets({ url: 'https://a.test/mcp?x=1&api_key=s%20k#f' }), { args: [], url: 'https://a.test/mcp?x=1&api_key={{URL0}}#f', secrets: { URL0: 's k' } });
+}
+// The Allow question for a connection's tool: who it goes to and what it says are always in it, in that order.
 {
   const q = describeMcpCall({ server: 'gmail', name: 'send_message', args: { body: 'Hi Sam,\nthe invoice is attached.', labels: ['x'], subject: 'Invoice', to: ['sam@example.com', 'ana@example.com'], bcc: 'eve@example.com' } });
   assert.deepEqual(q.split('\n'), ['gmail: send_message', 'to: sam@example.com, ana@example.com', 'bcc: eve@example.com', 'body: Hi Sam, / the invoice is attached.', 'subject: Invoice', 'labels: x']);

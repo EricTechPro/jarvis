@@ -1002,7 +1002,7 @@
     const method = e.tokenAuth ? (ui.conn.methods[e.id] ?? 'browser') : 'browser';
     const field = (k, label = k.label) => el('label', { className: 'catfield' },
       el('span', {}, label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
-      el('input', { className: 'px field', type: k.kind === 'oauth' ? 'text' : 'password', value: values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
+      el('input', { className: 'px field', type: (k.mask ?? !['oauth', 'arg'].includes(k.kind)) ? 'password' : 'text', value: values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
         'aria-label': label, on: { input: (ev) => { values[k.field] = ev.target.value; } } }));
     return el('div', { className: 'catkeys' },
       e.tokenAuth ? el('div', { className: 'catbar', role: 'group', 'aria-label': 'Authorization method' },

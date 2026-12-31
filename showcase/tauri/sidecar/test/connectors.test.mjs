@@ -76,6 +76,12 @@ const { DIR, flushWrites } = await import('../store.mjs');
   assert.throws(() => configFor('filesystem', {}), /needs Folder it may access/);
   assert.throws(() => configFor('nope', {}), /isn't in the catalog/);
 
+  // An argument that is itself a secret stays out of args: only its {{NAME}} is there.
+  const pg = { id: 'pg', name: 'PG', command: 'npx', args: ['pg-mcp@1.0.0', '{{URL}}'], keys: [{ field: 'URL', label: 'Address', kind: 'arg', into: 'URL', secret: true }] };
+  assert.deepEqual(configFor(pg, { URL: 'postgresql://u:pw@h/db' }), { name: 'pg', command: 'npx', args: ['pg-mcp@1.0.0', '{{URL}}'], secretEnv: {}, secretHeaders: {}, secretArgs: { URL: 'postgresql://u:pw@h/db' } });
+  assert.equal(publicEntry(pg).keys[0].mask, true);
+  assert.equal(publicEntry(get('filesystem')).keys[0].mask, false, "a folder isn't a secret");
+
   // Google's OAuth client id is public config, not a secret: gg uses it instead of dynamic registration.
   assert.equal(OAUTH_REDIRECT, 'http://localhost:41999/oauth/callback');
   const drive = configFor('googledrive', { clientId: 'client-123.apps.googleusercontent.com' });

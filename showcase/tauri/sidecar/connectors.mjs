@@ -6,7 +6,8 @@
 // Entries are plain data. To add one, append to CATALOG below; see docs/MCP_CONNECTORS.md.
 import { BLOCK, checkMcpServer } from './safety.mjs';
 
-// kind: 'env' (environment variable), 'header' (HTTP header), 'arg' (a {PLACEHOLDER} in args) or 'oauth'
+// kind: 'env' (environment variable), 'header' (HTTP header), 'arg' (a {{PLACEHOLDER}} in args; with
+// secret: true its value is kept in the secret store) or 'oauth'
 // (a pre-registered OAuth client id, saved in the connection's `oauth` block, NOT a secret).
 // `into` is the actual env name / header name / placeholder; `field` is the form field id sent by the panel.
 const K = (field, label, kind, into = field, extra = {}) => ({ field, label, kind, into, ...extra });
@@ -127,7 +128,7 @@ export const CATALOG = Object.freeze([
     keys: [K('URL', 'Connection address', 'arg', 'URL', { placeholder: 'postgresql://user:password@localhost:5432/db' })] },
 ]);
 
-const publicKey = (k) => ({ field: k.field, label: k.label, kind: k.kind, required: k.required !== false, placeholder: k.placeholder ?? '', bearer: !!k.bearer });
+const publicKey = (k) => ({ field: k.field, label: k.label, kind: k.kind, required: k.required !== false, mask: k.kind === 'arg' ? !!k.secret : k.kind !== 'oauth', placeholder: k.placeholder ?? '', bearer: !!k.bearer });
 /** The shape sent to the panel: no secrets, only what's needed to draw a card. */
 export function publicEntry(e, s = {}) {
   return { id: e.id, name: e.name, mark: e.mark, category: e.category, blurb: e.blurb, auth: e.auth, local: !e.url,
@@ -177,12 +178,13 @@ export function configFor(entry, values = {}) {
   if (!e) throw new Error(`That app isn't in the catalog.`);
   const v = cleanValues(values);
   const cfg = { name: e.id };
+  const secretArg = (f) => keysOf(e).some((k) => k.kind === 'arg' && k.into === f && k.secret);
   if (e.url) { cfg.url = e.url; if (e.transport) cfg.transport = e.transport; }
   else {
     cfg.command = e.command;
-    cfg.args = (e.args ?? []).map((a) => String(a).replace(/\{\{([A-Z0-9_]+)\}\}/g, (_, f) => v[f] ?? ''));
+    cfg.args = (e.args ?? []).map((a) => String(a).replace(/\{\{([A-Z0-9_]+)\}\}/g, (all, f) => (secretArg(f) ? all : v[f] ?? '')));
   }
-  const secretEnv = {}, secretHeaders = {};
+  const secretEnv = {}, secretHeaders = {}, secretArgs = {};
   let oauth = null, oauthSecret = null;
   for (const k of keysOf(e)) {
     const val = v[k.field] ?? '';
@@ -193,9 +195,10 @@ export function configFor(entry, values = {}) {
     // provider instead of trying dynamic client registration.
     else if (k.kind === 'oauth') oauth = { clientId: val };
     else if (k.kind === 'oauthsecret') oauthSecret = val;
-    // 'arg' placeholders were filled above; the value is not kept as a secret (it's a path or an address in args).
+    else if (k.kind === 'arg' && k.secret) secretArgs[k.into] = val;
+    // Any other 'arg' was filled in above and isn't a secret (a folder's path).
   }
-  return { ...cfg, ...(oauth ? { oauth } : {}), ...(oauthSecret ? { oauthSecret } : {}), secretEnv, secretHeaders };
+  return { ...cfg, ...(oauth ? { oauth } : {}), ...(oauthSecret ? { oauthSecret } : {}), secretEnv, secretHeaders, ...(Object.keys(secretArgs).length ? { secretArgs } : {}) };
 }
 
 /**
@@ -253,7 +256,7 @@ export function createConnectors({ mcp, checkServer = checkMcpServer, allowActio
     const v = checkServer({ name: cfg.name, url: cfg.url, command: cfg.command, args: cfg.args });
     if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
     if (!cfg.url && !allowActions()) throw new Error(`${e.name} runs as a command on this computer. Turn on “Allow File Edits & Commands” on the General page, or connect a remote service instead.`);
-    const probe = await mcp.probe({ name: cfg.name, command: cfg.command, args: cfg.args, url: cfg.url, oauth: cfg.oauth, env: cfg.secretEnv, headers: cfg.secretHeaders });
+    const probe = await mcp.probe({ name: cfg.name, command: cfg.command, args: cfg.args, url: cfg.url, oauth: cfg.oauth, env: cfg.secretEnv, headers: cfg.secretHeaders, secretArgs: cfg.secretArgs });
     if (!probe.ok && !probe.requiresAuth) {
       // An OAuth server whose SDK flow fails during the probe (Figma answers the fallback with an SSE 405) is
       // not unreachable: let it reach the browser step, which reports the real reason (client registration,
