@@ -186,6 +186,33 @@ assert.deepEqual(toConfig('x', { type: 'sse', url: 'https://a.test/sse', enabled
 assert.equal(whereOf({ command: 'uvx', args: ['mcp-server-time'] }), 'uvx mcp-server-time');
 assert.match(importPaths({ home: '/Users/ken', platform: 'darwin' })['claude-desktop'].replaceAll('\\', '/'), /Library\/Application Support\/Claude\/claude_desktop_config\.json$/);
 assert.equal(importPaths({ home: 'C:\\Users\\ken', platform: 'win32', env: { APPDATA: 'C:\\Users\\ken\\AppData\\Roaming' } })['claude-desktop'], path.join('C:\\Users\\ken\\AppData\\Roaming', 'Claude', 'claude_desktop_config.json'));
+// ---------- a mcp.json edited by hand: entries that aren't servers are skipped, and the good ones still work ----------
+{
+  const dir = path.join(TMP, 'odd'), file = path.join(dir, 'mcp.json');
+  fs.mkdirSync(dir, { recursive: true });
+  const odd = { gone: null, words: 'npx thing', list: ['x'], blank: {}, number: { url: 5 }, badargs: { command: 'npx', args: 'one' }, badenv: { command: 'npx', env: null, headers: null } };
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { ...odd, good: { command: 'npx', args: ['good'] } } }));
+  fs.mkdirSync(path.dirname(ggFile), { recursive: true });
+  const before = fs.existsSync(ggFile) ? fs.readFileSync(ggFile) : null;
+  fs.writeFileSync(ggFile, JSON.stringify({ mcpServers: { gone: null, good: { command: 'npx', args: ['good'] } } }));
+  const m = createMcp({ file, secrets, signins, manager: fake, paths: { gg: ggFile } });
+  const names = () => m.status().map((s) => s.name);
+  assert.deepEqual(names(), ['badenv', 'good'], 'only the real servers');
+  await m.ready();
+  assert.equal(m.status().find((s) => s.name === 'good').state, 'connected');
+  assert.ok(!m.has('gone') && m.entry('words') === null && m.local('badargs') === null);
+  assert.match(m.liveText(), /- good: connected/);
+  assert.equal((await m.tools('good')).length, 1);
+  await m.setEnabled('good', false); await flushWrites();
+  const now = JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers;
+  assert.equal(now.good.enabled, false);
+  assert.deepEqual(Object.fromEntries(Object.keys(odd).filter((k) => k !== 'badenv').map((k) => [k, now[k]])), Object.fromEntries(Object.entries(odd).filter(([k]) => k !== 'badenv')), 'what was in the file for the others is left as it was');
+  assert.deepEqual(m.importable().gg?.map((x) => x.name), ['good'], 'one odd entry does not hide the rest of an app\'s list');
+  for (const mcpServers of [null, [], 'x', 3]) { fs.writeFileSync(file, JSON.stringify({ mcpServers })); assert.deepEqual(names(), []); }
+  fs.writeFileSync(file, 'null'); assert.deepEqual(names(), []);
+  if (before) fs.writeFileSync(ggFile, before); else fs.rmSync(ggFile);
+}
+
 // ---------- keys an older version (or a hand) left in mcp.json move to the key store, and none is ever lost ----------
 {
   const file = path.join(TMP, 'plain', 'mcp.json'), bak = `${file}.bak`, disk = (f = file) => JSON.parse(fs.readFileSync(f, 'utf8')).mcpServers;

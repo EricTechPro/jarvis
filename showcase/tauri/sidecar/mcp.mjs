@@ -57,6 +57,10 @@ const NEEDS_LOGIN = 'Requires login.';
 const authTrouble = (error) => (/does not support dynamic client registration/i.test(error) ? 'register' : /\bunauthorized\b|\b401\b|invalid_(?:token|grant|client)/i.test(error) ? 'login' : null);
 const plain = (error) => (error && authTrouble(String(error)) === 'register' ? NO_REGISTER : error);
 const isGoogle = (url) => { try { return /(^|\.)googleapis\.com$/.test(new URL(url).hostname); } catch { return false; } };
+// An entry that can be used: an address or a command, with the rest of it the right shape (the file may be edited by hand).
+const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isServer = (e) => plainObject(e) && [e.url, e.command].some((x) => typeof x === 'string' && x) && [e.url, e.command].every((x) => x == null || typeof x === 'string')
+  && (e.args == null || (Array.isArray(e.args) && e.args.every((a) => typeof a === 'string'))) && [e.env, e.headers].every((x) => x == null || plainObject(x));
 const CALL_FAILED = /^MCP tool error: /; // gg's words for a call that never got an answer; a tool's own failure has none
 
 // manager: gg's MCPClientManager (a fake in tests). signins: mcpauth.mjs. onChange: a connection stopped working during a call. secrets: { get, set, delete } from secrets.mjs.
@@ -65,13 +69,16 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   const logins = new Map(); // name → in-flight sign-in, so a second click can't clear the first one's PKCE state
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager(signins));
-  const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
+  const readAll = () => { const j = readJson(file, { backup: true }); return plainObject(j?.mcpServers) ? j : { mcpServers: {} }; };
+  const pick = (all, want) => Object.fromEntries(Object.entries(all).filter(([, e]) => isServer(e) === want));
+  // Only the entries that are servers; the others stay in the file as they are (change) and are otherwise as if not there.
+  const read = () => { const j = readAll(); return { ...j, mcpServers: pick(j.mcpServers, true) }; };
   const write = (j) => writeJson(file, j, { backup: true });
   // Every change of the file, one after another, each made to what the last one left: two at once can't undo each other.
   // fn changes the list in place; false: nothing to save.
   let turn = Promise.resolve();
   const change = (fn) => {
-    const p = turn.then(async () => { const j = read(), r = fn(j.mcpServers); if (r !== false) await write(j); return r; });
+    const p = turn.then(async () => { const j = readAll(), odd = pick(j.mcpServers, false), all = pick(j.mcpServers, true), r = fn(all); if (r !== false) await write({ ...j, mcpServers: { ...odd, ...all } }); return r; });
     turn = p.catch(() => {});
     return p;
   };
@@ -502,7 +509,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     const out = {};
     for (const [from, p] of Object.entries(paths)) {
       if (!existsSync(p)) continue;
-      try { const j = JSON.parse(readFileSync(p, 'utf8')); out[from] = Object.entries(j.mcpServers ?? {}).filter(([n]) => MCP_NAME.test(n)).map(([name, e]) => ({ name, where: whereOf(e), env: Object.keys(e.env ?? {}), headers: Object.keys(e.headers ?? {}), entry: e })); } catch {}
+      try { const j = JSON.parse(readFileSync(p, 'utf8')); out[from] = Object.entries(j.mcpServers ?? {}).filter(([n, e]) => MCP_NAME.test(n) && isServer(e)).map(([name, e]) => ({ name, where: whereOf(e), env: Object.keys(e.env ?? {}), headers: Object.keys(e.headers ?? {}), entry: e })); } catch {}
     }
     return out;
   }
