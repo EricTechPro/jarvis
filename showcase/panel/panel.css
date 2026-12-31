@@ -212,8 +212,8 @@ html, body { height: 100%; background: transparent; }
 .sub { margin: 0; font: 700 var(--t-small)/1.3 var(--mono); font-stretch: 87.5%; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 
 /* Buttons here are a size down from the guide's; mini ones (header, footer, row ends) a size down again. */
-.body .btn, .head .btn { padding: 8px 12px; font-size: var(--t-small); line-height: 1.25; white-space: nowrap; }
-.body .btn.mini, .head .btn.mini { padding: 5px 9px; }
+.body .btn, .head .btn, .connsetup .btn { padding: 8px 12px; font-size: var(--t-small); line-height: 1.25; white-space: nowrap; }
+.body .btn.mini, .head .btn.mini, .connsetup .btn.mini { padding: 5px 9px; }
 .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .actions .btn { width: 100%; }
 .actions .btn.wide { grid-column: 1 / -1; }
@@ -304,13 +304,13 @@ html, body { height: 100%; background: transparent; }
 .picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .picks .chord { padding: 4px; }
 .picks .cap { height: 26px; min-width: 0; padding: 0 9px 2px; font-size: var(--t-small); }
-.body .field { flex: 1; }
+.body .field, .connsetup .field { flex: 1; }
 .body .field.select { flex: 1 1 auto; }
 .duration { display: flex; align-items: center; gap: 6px; }
 .duration > .field { flex: 0 0 5.5em; width: 5.5em; }
 .duration input { text-align: center; }
 /* Same size as the buttons beside them. Desktop webviews only, so the iOS zoom-on-focus rule doesn't apply. */
-.body select, .body input { font-size: var(--t-small); padding: 8px 10px; line-height: 1.25; }
+.body select, .body input, .connsetup input { font-size: var(--t-small); padding: 8px 10px; line-height: 1.25; }
 /* The pixel-chevron dropdown (setup no longer has one, so it lives here). */
 .body select {
   appearance: none; min-width: 0; flex: 1; border: 0; color: var(--ink); padding-inline-end: 30px;
@@ -419,7 +419,7 @@ html, body { height: 100%; background: transparent; }
 .note[hidden] { display: none; }
 
 /* The connection setup strip: outside the paged list, so its inputs and buttons are never clipped. */
-.connsetup { flex: none; max-height: 42vh; overflow-y: auto; padding: 10px 0; border-top: 1px solid var(--line); }
+.connsetup { flex: none; max-height: 42vh; overflow-y: auto; padding: 10px var(--gut); border-top: 1px solid var(--line); }
 .connsetup[hidden] { display: none; }
 .setuphead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .setuphead > span { min-width: 0; font: 700 var(--t-body)/1.3 var(--mono); }

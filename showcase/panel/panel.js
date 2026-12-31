@@ -452,7 +452,7 @@
   const ABILITY_TABS = [['skills', 'Skills'], ['connections', 'Connections'], ['routines', 'Routines']];
   function abilitiesPage() {
     const t = pageTab('abilities', ABILITY_TABS);
-    const head = el('div', { className: 'mhead' }, tabRow('Abilities', 'ab-panel', ABILITY_TABS, t, (id) => { ui.tabs.abilities = id; }));
+    const head = el('div', { className: 'mhead' }, tabRow('Abilities', 'ab-panel', ABILITY_TABS, t, (id) => { ui.tabs.abilities = id; closeConnSetup(); }));
     const { body, foot: end } = t === 'connections' ? connectionsTab() : t === 'routines' ? routinesTab() : skillList();
     return [head, tabPanel('ab-panel', t, ...body), end];
   }
@@ -1157,8 +1157,8 @@
     const method = e.tokenAuth ? (ui.conn.methods[e.id] ?? 'browser') : 'browser';
     const field = (k, label = k.label) => el('label', { className: 'catfield' },
       el('span', {}, label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
-      el('input', { className: 'px field', type: (k.mask ?? !['oauth', 'arg'].includes(k.kind)) ? 'password' : 'text', value: values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
-        'aria-label': label, on: { input: (ev) => { values[k.field] = ev.target.value; } } }));
+      el('span', { className: 'px field' }, el('input', { type: (k.mask ?? !['oauth', 'arg'].includes(k.kind)) ? 'password' : 'text', value: values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
+        'aria-label': label, on: { input: (ev) => { values[k.field] = ev.target.value; } } })));
     return el('div', { className: 'catkeys' },
       e.tokenAuth ? el('div', { className: 'catbar', role: 'group', 'aria-label': 'Authorization method' },
         el('button', { className: `px btn mini${method === 'browser' ? ' on' : ''}`, type: 'button', textContent: 'Browser sign-in', 'aria-pressed': String(method === 'browser'), 'data-k': `authbrowser-${tag}`,
@@ -1170,7 +1170,7 @@
       method === 'browser' && e.authorizeUrl ? link('Create OAuth client', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `oauthsetup-${tag}`, aria: `Open the ${e.name} OAuth client setup` }) : null,
       el('div', { className: 'row-btns' },
         btn(reconnect ? 'Save and authorize' : (e.auth === 'oauth' && method === 'browser' ? 'Authorize in browser' : 'Connect'), () => sendConn(e.id, values, reconnect, method), { kind: 'primary mini', k: `conngo-${tag}` }),
-        link('Cancel', () => { ui.conn.keyFor = null; ui.conn.setupFor = null; refreshConn(); }, { k: `conncancel-${tag}` })));
+        link('Cancel', () => { ui.conn.keyFor = null; closeConnSetup(); refreshConn(); }, { k: `conncancel-${tag}` })));
   }
   // The setup form lives outside the paged list: a tall form inside a paged row gets clipped and its button
   // becomes unreachable. This strip sits above the footer and is always in view.
@@ -1180,9 +1180,14 @@
     const entry = ui.conn.setupFor ? (state.connectorCatalog ?? []).find((e) => e.id === ui.conn.setupFor) : null;
     if (!entry) { box.hidden = true; box.replaceChildren(); return; }
     box.replaceChildren(el('div', { className: 'setuphead' }, el('span', { textContent: `Set up ${entry.name}` }),
-      link('Close', () => { ui.conn.setupFor = null; renderConnSetup(); }, { k: 'setup-close' })),
+      link('Close', () => { closeConnSetup(); render(`setup:${entry.id}`); }, { k: 'setup-close' })),
       connKeyForm(entry, true, ui.conn.setupValues));
     box.hidden = false;
+  }
+  // Closes the strip and forgets what was typed in it (a client secret, say): it goes with its page.
+  function closeConnSetup() {
+    ui.conn.setupFor = null; ui.conn.setupValues = {};
+    renderConnSetup();
   }
   function connCard(e) {
     const open = ui.conn.keyFor === e.id;
@@ -1230,7 +1235,12 @@
   // Redraw only the library, so typing in its search or key fields keeps the caret and focus.
   function refreshConn() {
     const old = $('conn-catalog');
-    if (!old) return render('conn-browse');
+    if (!old) {
+      // The library is closed, so this came from the setup strip: its buttons keep the focus.
+      const k = document.activeElement?.dataset?.k;
+      renderConnSetup(); render('conn-browse');
+      return $('connsetup').querySelector(`[data-k="${CSS.escape(k ?? '')}"]`)?.focus();
+    }
     const a = document.activeElement, focus = a?.id ? { id: a.id, start: a.selectionStart, end: a.selectionEnd } : null;
     old.replaceWith(catalogBrowser());
     if (focus) {
@@ -1511,9 +1521,10 @@
   const navi = (t) => $(`nav-${t}`);
   function show(name, focus = false) {
     // Pages that became Abilities tabs (and Memory's old Skills tab) open that tab.
-    if (ABILITY_TABS.some(([id]) => id === name)) { ui.tabs.abilities = name; name = 'abilities'; }
+    if (ABILITY_TABS.some(([id]) => id === name)) { if (name !== 'connections') closeConnSetup(); ui.tabs.abilities = name; name = 'abilities'; }
     if (!PANES[name]) name = name === 'settings' ? 'model' : 'home';
     const changed = name !== tab;
+    if (changed) closeConnSetup();
     if (!changed && !focus) return;
     tab = name;
     disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null;
@@ -1596,7 +1607,7 @@
     render(null, true);
   };
   window.__panelShut = () => {
-    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null; unarmQuit();
+    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null; unarmQuit(); closeConnSetup();
     body.classList.remove('opening');
     if (REDUCED.matches) { body.classList.add('shut'); return; }
     body.classList.add('shutting');
@@ -1615,7 +1626,8 @@
       const first = !state; state = m.state;
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
-      renderConnSetup();
+      // Not under someone using it: a rebuild would take the focus and the caret from the field they're in.
+      if (!$('connsetup').contains(document.activeElement)) renderConnSetup();
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
@@ -1675,6 +1687,7 @@
         { slug: 'weekly-invoice', name: 'Weekly invoice', description: 'When making the Friday invoice in Numbers from the hours sheet.' }], learnSkills: true,
       connections: [{ name: 'linear', remote: true, where: 'https://mcp.linear.app/mcp', enabled: true, state: 'connected', toolCount: 23, error: null },
         { name: 'notion', remote: true, where: 'https://mcp.notion.com/mcp', enabled: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
+        { name: 'googledrive', remote: true, where: 'https://drivemcp.googleapis.com/mcp/v1', enabled: true, state: 'needs-key', toolCount: 0, error: 'needs OAuth client ID' },
         { name: 'everything', remote: false, where: 'npx -y @modelcontextprotocol/server-everything', enabled: true, state: 'error', toolCount: 0, error: 'spawn npx ENOENT' },
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       // The library cards in the Connections tab (the sidecar sends the full list; these are preview samples).

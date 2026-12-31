@@ -44,7 +44,49 @@ assert.ok($('[data-k="setup:notion"]'), 'a saved connection has one Setup button
 await click('[data-k="setup:notion"]');
 assert.ok($('[data-k="conngo-notion"]'), 'Setup opens one form with all the authorization fields');
 await click('[data-k="conncancel-notion"]');
+assert.ok($('#connsetup').hidden, 'Cancel closes the setup strip');
 assert.ok(!$('.catcard'), 'the library starts closed');
+
+// The strip goes with its page: another tab or page, or the panel closing, closes it and forgets what was typed.
+const openSetup = async () => {
+  await click('[data-k="setup:googledrive"]');
+  assert.equal($('#connsetup').hidden, false, 'the strip is open');
+  const secret = $('#connsetup input');
+  secret.value = 'half-typed'; secret.dispatchEvent(new page.Event('input'));
+};
+const leaves = [
+  ['another tab', () => click('[data-k="tab-skills"]')],
+  ['another page', () => click('#nav-general')],
+  ['the panel closing', async () => { page.__panelShut(); await tick(20); page.__panelOpen(); }],
+];
+for (const [what, leave] of leaves) {
+  await openSetup();
+  await leave();
+  assert.ok($('#connsetup').hidden && !$('#connsetup input'), `${what} closes the setup strip`);
+  await click('#nav-abilities');
+  if (what === 'another tab') await click('[data-k="tab-connections"]');
+  await click('[data-k="setup:googledrive"]');
+  assert.ok($$('#connsetup input').every((n) => !n.value), `${what} forgets the typed values`);
+  await click('[data-k="setup-close"]');
+}
+
+// State messages come at any time: the strip isn't rebuilt under someone typing in it, and is once they've left.
+await click('[data-k="setup:googledrive"]');
+let focused = $('#connsetup input');
+Object.defineProperty(w.document, 'activeElement', { configurable: true, get: () => focused });
+await click('[data-k="mcp:allow:linear"]'); await tick(150);
+assert.equal($('#connsetup input'), focused, 'the field being typed in stays');
+focused = null;
+await click('[data-k="mcp:allow:linear"]'); await tick(150);
+assert.ok($('#connsetup input'), 'still open');
+// Its own buttons redraw it while the library is closed.
+await click('#connsetup [data-k="authtoken-googledrive"]');
+assert.equal($$('#connsetup input').length, 1, 'picking the access token shows its one field');
+await click('#connsetup [data-k="authbrowser-googledrive"]');
+await click('[data-k="setup-close"]');
+assert.ok($('#connsetup').hidden, 'Close closes it');
+delete w.document.activeElement;
+sent.length = 0;
 
 // "Always allow" is a switch on each connection: off at first, on with a click, and off again with another.
 const allow = () => $('[data-k="mcp:allow:linear"]');
