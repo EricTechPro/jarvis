@@ -20,6 +20,19 @@ const slow = {
   'a loop with many lines': `for f in a b; do echo $f > $f${'\n done x'.repeat(2000)}`,
   'the start of a fork bomb, many times': ':(){'.repeat(3000) + ':|:'.repeat(3000),
 };
+// Shells in shells: each level is judged once, however many ways it's reached.
+const wrap = (list, n, end) => { let s = end; for (let i = 0; i < n; i++) s = `${list[i % list.length]} '${s.replace(/'/g, "'\\''")}'`; return s; };
+const mixed = ['env bash -c', 'nohup sh -c', 'env -S bash -c', 'nice zsh -c', 'env -C /tmp sh -c', 'exec sh -c'];
+Object.assign(slow, {
+  'env bash -c, 20 deep': `${'env bash -c '.repeat(20)}ls`,
+  'nohup bash -c, 20 deep': `${'nohup bash -c '.repeat(20)}ls`,
+  'bash -c, 20 deep, around env': `${'bash -c '.repeat(20)}env`,
+  'env -S bash -c, 16 deep': `${'env -S bash -c '.repeat(16)}ls`,
+  'env bash -c, 100 deep': `${'env bash -c '.repeat(100)}ls`,
+  'many wrappers mixed, 100 deep': `${mixed.join(' ')} `.repeat(17) + 'ls',
+  'many wrappers mixed, quoted at each level': wrap(mixed, 9, 'ls'),
+  'shells in substitutions': `${'env bash -c "$(nohup sh -c '.repeat(8)}ls`,
+});
 const time = (c) => { const t = performance.now(); classifyCommand(c, '/Users/ken'); return Math.round(performance.now() - t); };
 
 // All of them in a process of its own first: a pattern that hangs can't be stopped from inside.
@@ -44,4 +57,10 @@ for (const [c, want] of [
   ['bash -c "sudo \\\n ls"', BLOCK], ['bash -c "rm -rf \\\n ~"', BLOCK], ['"rm\\\n" -rf Documents', ASK], ['cat "/Users/ken/a b\\\n/fake.jks"', BLOCK],
   [':(){ :|:& };:', BLOCK], [': ( ) { : | : & } ; :', BLOCK], ['grep "a \\"b\\" c" notes.txt', SAFE],
 ]) assert.equal(classifyCommand(c, '/Users/ken', fresh).level, want, c);
+// However deep, what's refused stays refused, and one command's answers don't stand in for another's.
+for (const w of ['env bash -c ', 'nohup bash -c ', 'bash -c env ']) for (const n of [1, 3]) assert.equal(classifyCommand(`${w.repeat(n)}sudo ls`, '/Users/ken').level, BLOCK, `${w}x${n}`);
+assert.notEqual(classifyCommand(`${'env bash -c '.repeat(20)}ls`, '/Users/ken').level, SAFE);
+assert.equal(classifyCommand("env sh -c 'touch _raw/x'", '/Users/ken', { readOnly: ['/Users/ken/_raw'] }).level, BLOCK);
+assert.equal(classifyCommand("env sh -c 'touch _raw/x'", '/Users/ken').level, ASK);
+assert.equal(classifyCommand("env sh -c 'cat id_rsa'; cd ~/.ssh && env sh -c 'cat id_rsa'", '/Users/ken').level, BLOCK, 'the same text in another folder');
 console.log('safety speed ok');
