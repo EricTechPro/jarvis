@@ -784,8 +784,10 @@
     const shared = tts === 'gemini' && hasKey && !!state.geminiShared;
     return [
       group('Voice mode', 'How I talk with you.', null,
-        picks('Voice mode', [['classic', 'Classic'], ['live', 'Live']], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
-          { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' })),
+        picks('Voice mode', [['classic', 'Classic'], ...(state.liveOk === false ? [] : [['live', 'Live']])], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
+          { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' }),
+        // Where Live can't run it isn't offered; one picked on another computer (or before this) says why it's Classic.
+        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveSaved ? "You picked Live, but it only runs on a Mac for now, so I'm using Classic." : 'Live, a hands-free call, only runs on a Mac for now.' }) : null),
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
           if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
@@ -1369,6 +1371,8 @@
         { name: 'everything', remote: false, where: 'npx -y @modelcontextprotocol/server-everything', enabled: true, state: 'error', toolCount: 0, error: 'spawn npx ENOENT' },
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
+      // ?nolive: a computer that can't run Live, with Live saved.
+      liveOk: !q.has('nolive'), liveSaved: q.has('nolive'),
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?tts=gemini: Gemini as the voice, its key saved.

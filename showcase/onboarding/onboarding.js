@@ -382,6 +382,7 @@
         b.onclick = () => ai.pickVersion(id);
         return b;
       }));
+      $('ai-version').hidden = state?.liveOk === false; // Live can't run here: nothing to pick, Classic it is
       if (kept) $('ai-version').querySelector('[aria-checked="true"]')?.focus();
       $('ai-lead').textContent = live ? (ai.geminiOn() ? "Live talks through Gemini. Your Gemini key is connected, you're set." : 'Live talks through Gemini. Paste a Gemini API key, it is free to get.')
         : ai.mode === 'key' ? 'Pick where your key is from, then paste it.' : "Sign in with an AI account you have. Using GG Coder? You're already in.";
@@ -496,10 +497,10 @@
     },
     enter() {
       ai.render();
-      setTimeout(() => at('ai') && quip(ai.ready() ? 'Already connected!' : 'Classic or Live?'), 700);
+      setTimeout(() => at('ai') && quip(ai.ready() ? 'Already connected!' : state?.liveOk === false ? 'Pick one you have!' : 'Classic or Live?'), 700);
       if (ai.ready()) setTimeout(() => at('ai') && act('hype'), 900);
       else poseFn = POSE.point(1.7, 0.05);
-      aim($('ai-version'));
+      aim($(state?.liveOk === false ? 'providers' : 'ai-version'));
     },
     // A sign-in carries on after leaving the step; it's only cancelled by the card or the timeout.
     leave() { if (!ai.busy) poseFn = null; },
@@ -1476,7 +1477,7 @@
       replies: q.get('replies') === 'voice' ? 'voice' : 'text', fishKey: q.get('fish') === '1',
       bind: q.get('session') === 'wayland' ? Object.fromEntries(['summon', 'talk', 'ask', 'list', 'panel'].map((k) => [k, `'/home/sam/Apps/Jarvis 0.1.33.AppImage' --${k}`])) : null,
       // &voicemode=live: Live picked in an earlier run (the Gemini key field shows straight away).
-      voiceMode: q.get('voicemode') === 'live' ? 'live' : 'classic',
+      voiceMode: q.get('voicemode') === 'live' ? 'live' : 'classic', liveOk: (q.get('platform') || 'darwin') === 'darwin',
       tts: q.get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: q.get('gemini') === '1', geminiVoice: 'Kore', liveVoice: 'Kore',
       geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
       keys: q.get('platform') === 'win32' ? { talk: ['control', 'option'], write: ['control', 'shift'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA' } : { talk: ['control', 'option'], write: win ? ['control', 'shift'] : ['option', 'command'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA' }, connected: null,

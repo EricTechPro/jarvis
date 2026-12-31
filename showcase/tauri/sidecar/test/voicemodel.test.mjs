@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { downloadModel, isReady, totalBytes } from '../voicemodel.mjs';
+import { downloadModel, downloadProblem, isReady, totalBytes } from '../voicemodel.mjs';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-model-test-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -73,10 +73,29 @@ await downloadModel(dir2, opts);
 fs.truncateSync(path.join(dir2, 'vocab.txt'), 3);
 assert.equal(isReady(dir2, model), false);
 
-// Stopping reports 'aborted'; a missing file is a network error after retries.
+// Stopping reports 'aborted'.
 const ac = new AbortController(); ac.abort();
 await assert.rejects(downloadModel(path.join(TMP, 'd'), { ...opts, signal: ac.signal }), (e) => e.code === 'aborted');
-await assert.rejects(downloadModel(path.join(TMP, 'e'), { ...opts, model: { ...model, files: [{ name: 'missing.bin', size: 5, sha256: 'x' }] }, retries: 1 }), (e) => e.code === 'network');
+
+// The server answered, but not with the file: that's the server, never "check your internet" (#84).
+const failing = async (over) => { try { await downloadModel(fs.mkdtempSync(path.join(TMP, 'f-')), { ...opts, retries: 1, ...over }); } catch (e) { return e; } assert.fail('should have failed'); };
+requests = [];
+const gone = await failing({ model: { ...model, files: [{ name: 'missing.bin', size: 5, sha256: 'x' }] } });
+assert.deepEqual([gone.code, gone.status], ['http', 404]);
+assert.equal(requests.length, 1, "a missing file isn't asked for again");
+assert.match(downloadProblem(gone), /missing/);
+let asked = 0;
+const down = await failing({ fetchImpl: async () => { asked++; return new Response('', { status: 503 }); } });
+assert.deepEqual([down.code, down.status, asked], ['http', 503, 2], 'a server having trouble is tried again');
+assert.match(downloadProblem(down), /HTTP 503/);
+for (const e of [gone, down]) assert.doesNotMatch(downloadProblem(e), /internet/i);
+// No answer at all is still the internet; the others keep their own words.
+const offline = await failing({ fetchImpl: async () => { throw new TypeError('fetch failed'); } });
+assert.equal(offline.code, 'network');
+assert.equal(downloadProblem(offline), 'Download failed. Check your internet.');
+assert.match(downloadProblem({ code: 'disk' }), /^Not enough disk space/);
+assert.match(downloadProblem({ code: 'checksum' }), /damaged/);
+assert.match(fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), /voiceModel\.error = downloadProblem\(e\);/);
 
 server.close();
 console.log('voice model download tests: passed');
