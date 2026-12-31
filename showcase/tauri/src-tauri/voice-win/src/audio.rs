@@ -687,4 +687,22 @@ mod tests {
         assert_eq!(msg["type"], "pcm");
         assert_eq!(msg["data"].as_str().map(str::len), Some(first.len().div_ceil(3) * 4));
     }
+
+    #[test]
+    fn one_second_of_any_mic_rate_goes_out_as_one_second_at_16k() {
+        for (rate, channels) in [(16_000, 1), (44_100, 2), (48_000, 1), (48_000, 2)] {
+            let (tx, rx) = mpsc::sync_channel(200);
+            let mut sink = LiveSink::new(tx);
+            sink.start(rate, channels);
+            // 10 ms callbacks, as a real mic delivers them.
+            for _ in 0..100 {
+                sink.feed(&vec![0.5; rate as usize / 100 * channels]);
+            }
+            let frames: Vec<Vec<u8>> = rx.try_iter().collect();
+            assert!((49..=50).contains(&frames.len()), "{rate} Hz x{channels}: {} frames of 20 ms", frames.len());
+            assert!(frames.iter().all(|f| f.len() == LIVE_FRAME_BYTES));
+            // The level survives the mix and the resampling.
+            assert!(frames.concat().chunks_exact(2).all(|b| (16_380..=16_388).contains(&i16::from_le_bytes([b[0], b[1]]))), "{rate} Hz x{channels}");
+        }
+    }
 }
