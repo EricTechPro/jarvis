@@ -16,7 +16,9 @@
   let state = null, tab = 'home', deferred = false;
   // What's open in the panel itself: a key field (provider id, 'fish' or 'gemini'), the row action waiting for its
   // Confirm, each long list's page (pg) and how many rows fit on one (per, measured), Memory's tab and its search.
-  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set() };
+  const ui = { key: null, kind: {}, arm: null, add: { label: '', url: '', key: '', images: false }, addSent: null, pg: {}, per: {}, base: {}, rec: null, edit: null, draft: null, mtab: 'facts', tabs: {}, q: '', bindShown: new Set(),
+    // The Connections tab's app library (a Composio-like directory of official MCP servers).
+    conn: { open: false, q: '', cat: 'All', keyFor: null, values: {}, methods: {}, setupFor: null, setupValues: {} } };
   let armTimer = 0;
   const disarm = () => { clearTimeout(armTimer); if (ui.arm) { ui.arm = null; return true; } return false; };
 
@@ -268,6 +270,7 @@
   // only while the panel is up and each canvas is on screen.
   const LED = [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]];
   const live = new Set();
+  window.Jarvis?.onTheme?.((t) => { for (const { me } of live) me.setPalette(t.pal); });
   let pointer = null; // the cursor in page px, for their eyes
   addEventListener('pointermove', (e) => { pointer = [e.clientX, e.clientY]; }, { passive: true });
   document.addEventListener('mouseleave', () => { pointer = null; });
@@ -295,13 +298,14 @@
     const me = {
       pose: null, look, form,
       kit: Jarvis.ditherKit({
-        id: 'panel', label: 'Panel', matrix: true, pixel: 1.3, glow: 0.55, speed: 80, pal: LED,
+        id: 'panel', label: 'Panel', matrix: true, pixel: 1.3, glow: 0.55, speed: 80, pal: window.Jarvis?.theme?.pal ?? LED,
         // busy: no acts of its own; pose: whatever's going on, except while it's acting something out.
         plugin: (kit) => { K = kit; return { busy: () => true, pose: () => (clock < actUntil ? null : POSES[me.pose]?.(clock) ?? null) }; },
       }).create(env),
       act(name) { if (!K || REDUCED.matches) return; K.startAct(name); actUntil = clock + (ACT_SECS[name] ?? 3); },
       setLook(l) { if (l === me.look) return; me.look = l; me.kit.setLook(l); },
       setForm(f) { if (f === me.form) return; me.form = f; me.kit.setForm(f); },
+      setPalette(pal) { me.kit.setPalette?.(pal); },
       appear(v = 'materialize') { me.kit.appear(REDUCED.matches ? 'crt' : v, w / 2, h * y); },
       step(dt) {
         clock += dt; env.t += dt; env.reduced = REDUCED.matches;
@@ -334,7 +338,7 @@
   // The same size and detail as the look tiles (fewer dots than that and the faces turn to noise).
   const avatar = liveJarvis($('avatar'), 100, 74, { y: 0.55 });
   const QUIPS = { jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?' };
-  let quipTimer = 0, seen = { look: null, update: null, opened: 0 };
+  let quipTimer = 0, seen = { look: null, theme: null, update: null, opened: 0 };
   function quip(text, secs = 2.6) {
     const q = $('saying'), n = $('by');
     clearTimeout(quipTimer);
@@ -342,13 +346,15 @@
     quipTimer = setTimeout(() => { q.classList.remove('on'); n.classList.remove('quiet'); }, secs * 1000);
   }
   function react() {
+    if (state.theme) window.Jarvis?.setTheme?.(state.theme);
     if (!avatar) return;
     avatar.pose = state.busy ? 'think' : state.status.state === 'off' ? 'concerned' : null;
     if (seen.look && state.look !== seen.look) { avatar.setLook(state.look); avatar.act('wave'); quip(QUIPS[state.look] ?? 'Hi!'); }
     else avatar.setLook(state.look);
+    if (seen.theme && state.theme && state.theme !== seen.theme) avatar.act('wave');
     avatar.setForm(state.size);
     if (state.update.available && state.update.available !== seen.update && seen.look) { avatar.act('hype'); quip(`Jarvis ${state.update.available} is here!`); }
-    seen.look = state.look; seen.update = state.update.available;
+    seen.look = state.look; seen.theme = state.theme ?? seen.theme; seen.update = state.update.available;
   }
 
   // ---------------------------------------------------------------- Home
@@ -446,7 +452,7 @@
   const ABILITY_TABS = [['skills', 'Skills'], ['connections', 'Connections'], ['routines', 'Routines']];
   function abilitiesPage() {
     const t = pageTab('abilities', ABILITY_TABS);
-    const head = el('div', { className: 'mhead' }, tabRow('Abilities', 'ab-panel', ABILITY_TABS, t, (id) => { ui.tabs.abilities = id; }));
+    const head = el('div', { className: 'mhead' }, tabRow('Abilities', 'ab-panel', ABILITY_TABS, t, (id) => { ui.tabs.abilities = id; dropConnForms(); }));
     const { body, foot: end } = t === 'connections' ? connectionsTab() : t === 'routines' ? routinesTab() : skillList();
     return [head, tabPanel('ab-panel', t, ...body), end];
   }
@@ -499,7 +505,7 @@
   const refresh = (focusKey) => (tab === 'memory' && ui.mtab === 'facts' && document.activeElement?.id === 'find-facts' ? refreshFacts() : render(focusKey));
 
   // ---------------------------------------------------------------- Settings
-  // A masked key field that opens in place. id: a provider, or a voice service ('fish', 'gemini'). kinds: the kinds of key it takes
+  // A masked key field that opens in place. id: a provider, or a voice service ('fish', 'gemini', 'elevenlabs'). kinds: the kinds of key it takes
   // (Kimi and Xiaomi: a plan key or a pay-per-token key), picked above the field; onsave gets the kind's id.
   function keyForm(id, label, onsave, kinds = null) {
     const kind = kinds?.find((x) => x.id === ui.kind[id]) ?? kinds?.[0];
@@ -722,11 +728,38 @@
         toggle('Its models can see images', 'Most servers don\'t say, so tell me.', a.images, () => { a.images = !a.images; render(`img:${ADD}`); }, `img:${ADD}`)) : null);
   }
   function appearancePage() {
-    const tabs = [['look', 'Look'], ['size', 'Size']], t = pageTab('appearance', tabs);
+    const tabs = [['look', 'Look'], ['size', 'Size'], ['theme', 'Theme']], t = pageTab('appearance', tabs);
     const head = el('div', { className: 'mhead' }, tabRow('Appearance', 'look-panel', tabs, t, (id) => { ui.tabs.appearance = id; }));
-    return [head, tabPanel('look-panel', t, t === 'look'
+    const body = t === 'look'
       ? group(null, 'Each look has its own name and voice.', null, lookTiles())
-      : group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS)))];
+      : t === 'size'
+        ? group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS))
+        : group(null, 'The colour of my glow, panel and drawings.', null, themeTiles());
+    return [head, tabPanel('look-panel', t, body)];
+  }
+  // Colour theme presets as pixel tiles showing each preset's five LED levels.
+  function themeTiles() {
+    const list = state.themes ?? (window.Jarvis?.THEMES ?? []).map((x) => [x.id, x.label]);
+    const current = state.theme ?? window.Jarvis?.DEFAULT_THEME ?? 'teal';
+    return el('div', { className: 'themes', role: 'radiogroup', 'aria-label': 'Theme' }, list.map(([id, name]) => {
+      const def = window.Jarvis?.themes?.[id];
+      const on = current === id;
+      const bar = el('span', { className: 'swatches', 'aria-hidden': 'true' }, ...(def?.led ?? []).map((hex, i) => {
+        const s = el('span', { className: `swatch${i >= 3 ? ' glow' : ''}` });
+        s.style.setProperty('--sw', hex);
+        return s;
+      }));
+      if (def) {
+        bar.style.setProperty('--t-bg', def.bg);
+        bar.style.setProperty('--t-line', def.css['--line-hi']);
+      }
+      const b = el('button', {
+        className: 'px themetile', type: 'button', role: 'radio', 'aria-checked': String(on), tabIndex: on ? 0 : -1,
+        'data-k': `theme:${id}`, 'data-tip': on ? `Using ${name}.` : (def?.tip ?? `Switch to ${name}.`),
+        on: { click: () => { if (current !== id) { window.Jarvis?.setTheme?.(id); act(`theme:${id}`); } } },
+      }, bar, el('span', { className: 'name', textContent: name }));
+      return b;
+    }));
   }
   // The looks as live tiles: each one's character, playing, at the size picked below. Kept between renders (a state update mustn't restart
   // them); hovering or focusing one makes it wave; picking it makes it cheer.
@@ -775,11 +808,12 @@
       ) : null,
     ];
   }
-  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
+  const LIVE_WHY = { 'gemini-3.8-live': 'The one I use unless you pick another.', 'gemini-4-live': "Google's newer Live model, in its fast mode.", 'gemini-live-1': "Google's latest Live model." };
+  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', elevenlabs: 'ElevenLabs', voicestudio: 'VoiceStudio', pyttsx3: 'Offline' };
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
-    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio', hasKey = local || !!state[`${tts}Key`];
+    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio', offline = tts === 'pyttsx3', hasKey = local || !!state[`${tts}Key`];
     // Gemini can speak with the key the AI already has (the Model page), until the voice gets one of its own.
     const shared = tts === 'gemini' && hasKey && !!state.geminiShared;
     return [
@@ -787,18 +821,22 @@
         picks('Voice mode', [['classic', 'Classic'], ...(state.liveOk === false ? [] : [['live', 'Live']])], state.voiceMode ?? 'classic', (x) => act(`voicemode_${x}`), 'voicemode',
           { classic: 'I listen, think, then speak, one sentence at a time.', live: 'A hands-free Gemini Live call: talk over me any time.' }),
         // Where Live can't run it isn't offered; one picked on another computer (or before this) says why it's Classic.
-        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveSaved ? "You picked Live, but it only runs on a Mac for now, so I'm using Classic." : 'Live, a hands-free call, only runs on a Mac for now.' }) : null),
+        state.liveOk === false ? el('p', { className: 'why wrap', textContent: state.liveWhy ? state.liveWhy : state.liveSaved ? "You picked Live, but it only runs on Mac and Windows for now, so I'm using Classic." : 'Live, a hands-free call, only runs on Mac and Windows for now.' }) : null,
+        state.voiceMode === 'live' && state.liveModels?.length ? el('div', { className: 'reveal', 'data-anim': 'live-model' },
+          el('p', { className: 'sub', textContent: 'Live model' }),
+          picks('Live model', state.liveModels.map((c) => [c.id, c.name]), state.liveModel, (x) => act(`livemodel:${x}`), 'livemodel', LIVE_WHY),
+          el('p', { className: 'why wrap', textContent: state.liveModels.some((c) => c.custom && c.id === state.liveModel) ? 'Set in your settings file. Picking another replaces it.' : 'Used from your next call.' })) : null),
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
-          if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
+          if (x === 'voice' && !hasKey && !offline) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
           act(`replies:${x}`);
-        }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs a ${T} key`}.` }),
+        }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey || offline ? '' : `. Needs your ${T} key`}.` }),
         state.voiceProblem && !(local && state.studio && !state.studio.ok && !state.studio.checking) ? el('p', { className: 'why wrap late', role: 'status', textContent: state.voiceProblem }) : null,
         el('p', { className: 'sub', textContent: 'Voice provider' }),
-        picks('Voice provider', Object.entries(TTS_NAMES), tts, (x) => {
-          if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
+        picks('Voice provider', Object.entries(TTS_NAMES).filter(([x]) => x !== 'pyttsx3' || state.pyttsx3Key || tts === x), tts, (x) => {
+          if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add your ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
           act(`tts:${x}`);
-        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
+        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", elevenlabs: 'The voices in your ElevenLabs account. Billed to it.', voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.', pyttsx3: "This computer's own voices, through Python's pyttsx3. Plain, but free and offline." }),
         local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
         local ? el('div', { className: 'reveal', 'data-anim': 'studio-speak' },
           el('p', { className: 'sub', textContent: 'How much it speaks' }),
@@ -816,18 +854,32 @@
             Object.fromEntries(state.geminiModels.map((c) => [c.id, `${GEMINI_WHY_LONG[c.id] ?? ''} ${geminiPrice(c)}`.trim()]))),
           el('p', { className: 'why', textContent: GEMINI_WHY[state.geminiModel] ?? '' }),
         ) : null,
+        tts === 'elevenlabs' && hasKey ? el('div', { className: 'reveal', 'data-anim': 'eleven-voice' },
+          el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+          state.elevenVoices?.length ? el('span', { className: 'px field select' },
+            el('select', { 'aria-label': 'ElevenLabs voice', 'data-k': 'elevenvoice', on: { change: (e) => act(`elevenvoice:${e.target.value}`) } },
+              state.elevenVoices.map((v) => el('option', { value: v.id, textContent: v.name, selected: v.id === state.elevenVoice }))))
+            : el('p', { className: 'why', textContent: "I haven't got your voice list from ElevenLabs yet." }),
+          el('p', { className: 'sub', textContent: 'Voice model' }),
+          picks('Voice model', (state.elevenModels ?? []).map((c) => [c.id, c.name]), state.elevenModel, (x) => act(`elevenmodel:${x}`), 'elevenmodel',
+            Object.fromEntries((state.elevenModels ?? []).map((c) => [c.id, `$${c.perK} per 1,000 characters through the API, billed to your ElevenLabs account.`]))),
+          el('p', { className: 'why', textContent: state.elevenModel === 'eleven_flash_v2_5' ? 'Quickest, and half the price.' : 'Richer. Slower, and costs more.' }),
+        ) : null,
         tts === 'fish' && state.replies === 'voice' && state.fishModels?.length ? el('div', { className: 'reveal', 'data-anim': 'fish-model' },
           el('p', { className: 'sub', textContent: 'Voice model' }),
           picks('Voice model', state.fishModels.map((c) => [c.id, c.name]), state.fishModel, (x) => act(`fishmodel:${x}`), 'fishmodel',
             Object.fromEntries(state.fishModels.map((c) => [c.id, `${WHY_LONG[c.id] ?? ''} ${price(c)}`.trim()]))),
           el('p', { className: `why${state.fishFree ? ' late' : ''}`, textContent: state.fishFree ? "No credit left, so it's on Fish's free tier" : WHY[state.fishModel] ?? '' }),
         ) : null,
-        local ? null : el('div', { className: 'setting' },
+        offline ? el('div', { className: 'setting' },
+          el('span', {}, 'Offline voice', el('small', { className: hasKey ? '' : 'bad', textContent: hasKey ? 'Ready. Nothing leaves your computer.' : 'Python with pyttsx3 isn\'t working here' })),
+          hasKey ? null : el('span', { className: 'row-btns' }, link('Check again', () => act('pyttsx3_check'), { k: 'pyttsx3_check', aria: 'Check the offline voice again' }))) : null,
+        local || offline ? null : el('div', { className: 'setting' },
           el('span', {}, `${T} key`, el('small', { textContent: shared ? 'Shared with the Model page' : hasKey ? `Saved in ${where()}` : 'Needed for spoken replies' })),
           el('span', { className: 'row-btns' },
             link(ui.key === tts ? 'Cancel' : shared ? 'Use another' : hasKey ? 'Change' : 'Add', () => toggleKey(tts), { k: `addkey:${tts}`, aria: hasKey ? `Change the ${T} key` : `Add a ${T} key` }),
             hasKey && !shared && ui.key !== tts ? armed('Remove', 'Confirm', `${tts}key-remove`, `${tts}key_remove`, `Remove the ${T} key`) : null)),
-        local ? null : keyForm(tts, T, (key) => send({ type: `panel_${tts}key`, key }))),
+        local || offline ? null : keyForm(tts, T, (key) => send({ type: `panel_${tts}key`, key }))),
     ];
   }
   // Which mic I listen on (from #59, by overspend1): automatic (the system's default, or on a Mac the built-in mic while
@@ -863,7 +915,7 @@
   }
   // Wayland: the commands to bind to keys in the desktop's settings (no app may hold its own shortcuts there).
   // A command shows only after copying it failed, so it can be copied by hand.
-  const BIND_ROWS = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'This panel']];
+  const BIND_ROWS = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['new', 'New chat'], ['list', 'Your list'], ['panel', 'This panel']];
   // Talking to me, and when the mic opens without a key.
   function listeningPage() {
     const v = state.voice;
@@ -874,9 +926,9 @@
     return [head, tabPanel('listen-panel', t, t === 'talking'
       ? group(null, 'Speak instead of typing.', null,
         toggle('Voice control', v.download
-          ? (v.download.status === 'downloading' ? `Downloading the voice model… ${v.download.pct}%` : v.download.status === 'error' ? 'The download failed' : `Needs a ${v.download.size} download`)
-          : v.keys ? `Hold ${v.keys} to talk` : 'Press your talk shortcut to talk', v.on, () => act('voice'), 'voice'),
-        v.download && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry the download' : `Download (${v.download.size})`, () => act('voicedl'), { k: 'voicedl' })) : null,
+          ? (v.download.why ? v.download.why : v.download.status === 'downloading' ? `Downloading the voice model… ${v.download.pct}%` : v.download.status === 'error' ? 'The download failed' : `Needs a ${v.download.size} download`)
+          : v.keys ? `Hold ${v.keys} to talk` : state.shortcuts ? 'The talk shortcut is off' : 'Press your talk shortcut to talk', v.on, () => act('voice'), 'voice'),
+        v.download && !v.download.why && v.download.status !== 'downloading' ? el('div', { className: 'links' }, link(v.download.status === 'error' ? 'Retry the download' : `Download (${v.download.size})`, () => act('voicedl'), { k: 'voicedl' })) : null,
         micPicker(v),
         v.mac ? toggle('Mute Mac while talking', 'Other sounds go quiet while you talk', v.mute, () => act('mutetalk'), 'mutetalk') : null,
         v.mac && v.on ? speakPicker(v) : null)
@@ -893,8 +945,117 @@
   }
   // The keys that work from anywhere. On Wayland no app may hold its own, so it lists the commands to bind instead.
   const SHORTCUT_LABELS = { summon: 'Show or hide me', snap: 'Ask about an area', list: 'Your list' };
+  const SC_FN_STANDALONE = new Set(['F8', 'F9', 'F10']);
+  const SC_MOD_ORDER = ['Control', 'Alt', 'Shift', 'Command'];
+  const SC_MODS = () => {
+    // No Win key on Windows: Windows keeps all its shortcuts.
+    const mac = state?.os === 'mac', win = state?.os === 'win';
+    return [['Control', mac ? 'Control' : 'Ctrl'], ['Alt', mac ? 'Option' : 'Alt'], ['Shift', 'Shift'], ...(win ? [] : [['Command', mac ? 'Command' : 'Super']])];
+  };
+  const SC_KEYS = [
+    ['Space', 'Space'],
+    ...Array.from({ length: 26 }, (_, i) => { const c = String.fromCharCode(65 + i); return [`Key${c}`, c]; }),
+    ...Array.from({ length: 10 }, (_, i) => [`Digit${i}`, String(i)]),
+    ...Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`]),
+    ['Backquote', '` (Backtick)'], ['Minus', '- (Minus)'], ['Equal', '= (Equals)'],
+    ['BracketLeft', '[ (Left bracket)'], ['BracketRight', '] (Right bracket)'], ['Backslash', '\\ (Backslash)'],
+    ['Semicolon', '; (Semicolon)'], ['Quote', "' (Quote)"], ['Comma', ', (Comma)'],
+    ['Period', '. (Period)'], ['Slash', '/ (Slash)'],
+  ];
+  const SC_VALID_KEYS = new Set(SC_KEYS.map(([k]) => k));
+  const parseAccelDraft = (item) => {
+    if (item.mode === 'hotkey' && typeof item.value === 'string') {
+      const parts = item.value.split('+').filter(Boolean);
+      const key = parts.pop();
+      if (SC_VALID_KEYS.has(key)) return { mods: new Set(parts.filter((m) => SC_MOD_ORDER.includes(m))), key };
+    }
+    const defKey = item.id === 'summon' ? 'KeyS' : item.id === 'snap' ? 'KeyA' : item.id === 'list' ? 'KeyL' : item.id === 'talk' ? 'KeyT' : 'KeyW';
+    // Not Ctrl+Alt on Windows: that's AltGr on many keyboards.
+    return { mods: new Set(['Control', state?.os === 'win' ? 'Shift' : 'Alt']), key: defKey };
+  };
+  const draftAccel = () => {
+    if (!ui.draft) return null;
+    const mods = SC_MOD_ORDER.filter((m) => ui.draft.mods.has(m));
+    const hasPrimary = mods.some((m) => m !== 'Shift');
+    if (!hasPrimary && !(mods.length === 0 && SC_FN_STANDALONE.has(ui.draft.key))) return null;
+    return [...mods, ui.draft.key].join('+');
+  };
+  const needsMod = () => `Add ${state?.os === 'mac' ? 'Control, Option or Command' : 'Ctrl or Alt'}, or use F8, F9 or F10 on their own.`;
+  function toggleEdit(item) {
+    const prev = ui.edit;
+    if (prev === item.id) return closeEdit();
+    const open = () => { ui.edit = item.id; ui.rec = null; ui.draft = parseAccelDraft(item); render(`edit-${item.id}`); act(`shortcut_free:${item.id}`); };
+    return prev ? shutBlock(`sc-edit-${prev}`, open) : open();
+  }
+  function closeEdit() {
+    const id = ui.edit;
+    if (!id) return;
+    shutBlock(`sc-edit-${id}`, () => { if (ui.edit === id) { ui.edit = null; ui.draft = null; render(`edit-${id}`); } });
+  }
+  function shortcutItem(item, { label, pairKind } = {}) {
+    const rec = ui.rec === item.id, editing = ui.edit === item.id, isOff = item.mode === 'off' || item.value === 'off';
+    const c = item.conflict;
+    const row = el('div', { className: `setting${rec ? ' recording' : ''}` },
+      el('span', {}, label, el('small', { textContent: rec ? 'Press the new keys… (Esc cancels)' : item.words, 'aria-live': rec ? 'polite' : null })),
+      el('span', { className: 'row-btns' },
+        link(rec ? 'Cancel' : 'Record', () => { ui.edit = null; ui.draft = null; ui.rec = rec ? null : item.id; render(`rec-${item.id}`); },
+          { k: `rec-${item.id}`, aria: rec ? `Stop recording ${label.toLowerCase()}` : `Record ${label.toLowerCase()}` }),
+        link(editing ? 'Close' : 'Edit', () => toggleEdit(item),
+          { k: `edit-${item.id}`, aria: editing ? `Close editor for ${label.toLowerCase()}` : `Edit ${label.toLowerCase()}` }),
+        !isOff ? link('Turn off', () => { if (ui.edit === item.id) { ui.edit = null; ui.draft = null; } ui.rec = null; act(`shortcut:${item.id}:off`); },
+          { k: `off-${item.id}`, danger: true, aria: `Turn off ${label.toLowerCase()}` }) : null));
+    const alert = c ? el('div', { className: 'px sc-alert', role: 'alert' },
+      el('p', { className: 'sc-alert-msg', textContent: `${c.why} ${!c.kept ? 'It won’t work until that app lets go of it, or you pick another.' : isOff ? 'Kept it off.' : `Kept ${item.words}.`}` }),
+      el('div', { className: 'sc-chips' },
+        ...(c.suggestions ?? []).map((s) => btn(`Use ${s.words}`, () => act(`shortcut:${item.id}:${s.accel}`), { kind: 'ghost mini', k: `sc-fix-${item.id}-${s.accel}` })),
+        link('Dismiss', () => act(`shortcut_dismiss:${item.id}`), { k: `sc-dismiss-${item.id}`, aria: `Dismiss conflict for ${label.toLowerCase()}` }))) : null;
+    const warn = item.warn && !rec ? el('p', { className: 'sub sc-warn', textContent: item.warn }) : null;
+    const draft = editing ? (ui.draft ?? (ui.draft = parseAccelDraft(item))) : null;
+    const accel = editing ? draftAccel() : null;
+    const verb = pairKind === 'hold' ? 'Hold' : 'Tap';
+    const freeLabel = state?.os === 'mac' ? 'Available on your Mac right now' : 'Available on your PC right now';
+    const editor = el('div', { className: 'px sc-editor', hidden: !editing, 'data-anim': `sc-edit-${item.id}` },
+      editing ? [
+        el('p', { className: 'sub sc-sub', textContent: 'Custom shortcut' }),
+        el('div', { className: 'sc-custom' },
+          el('div', { className: 'sc-mods', role: 'group', 'aria-label': `Modifiers for ${label}` },
+            SC_MODS().map(([m, text]) => el('button', {
+              className: 'px btn ghost mini sc-mod', type: 'button', 'aria-pressed': String(draft.mods.has(m)),
+              'data-k': `sc-mod-${item.id}-${m}`,
+              on: { click: () => { if (draft.mods.has(m)) draft.mods.delete(m); else draft.mods.add(m); render(`sc-mod-${item.id}-${m}`); } },
+            }, text))),
+          el('span', { className: 'px field select sc-key' },
+            el('select', { 'aria-label': `Key for ${label}`, 'data-k': `sc-key-${item.id}`,
+              on: { change: (e) => { draft.key = e.target.value; render(`sc-key-${item.id}`); } } },
+              SC_KEYS.map(([code, name]) => el('option', { value: code, textContent: name, selected: code === draft.key })))),
+          btn('Apply', () => {
+            if (!accel) { note(needsMod(), true); return; }
+            ui.edit = null; ui.draft = null;
+            act(`shortcut:${item.id}:${accel}`);
+          }, { kind: 'primary mini', k: `sc-apply-${item.id}`, disabled: !accel })),
+        ...(item.free?.length ? [
+          el('p', { className: 'sub sc-sub', textContent: freeLabel }),
+          el('div', { className: 'sc-chips' },
+            item.free.map((f) => btn(f.words, () => { ui.edit = null; ui.draft = null; act(`shortcut:${item.id}:${f.accel}`); },
+              { kind: 'ghost mini', k: `sc-free-${item.id}-${f.accel}` }))),
+        ] : []),
+        ...(item.pairs?.length ? [
+          el('p', { className: 'sub sc-sub', textContent: `${verb} a pair` }),
+          el('div', { className: 'sc-chips' },
+            item.pairs.map(([id, words]) => {
+              const on = item.mode === 'pair' && item.value === id;
+              return el('button', {
+                className: 'px chord sc-pair', type: 'button', 'aria-pressed': String(on),
+                'data-k': `sc-pair-${item.id}-${id}`,
+                on: { click: () => { ui.edit = null; ui.draft = null; act(`shortcut:${item.id}:pair:${id}`); } },
+              }, el('span', { className: 'px cap', textContent: `${verb} ${words}` }));
+            })),
+        ] : []),
+      ] : null);
+    return el('div', { className: 'sc-item' }, row, alert, warn, editor);
+  }
   function shortcutsPage() {
-    const b = state.bind, sc = state.shortcuts, w = state.writeKeys;
+    const b = state.bind, sc = state.shortcuts;
     if (b) {
       return [group('Shortcuts', 'Add these as custom shortcuts in your keyboard settings, with any keys you like.', null,
         BIND_ROWS.filter(([k]) => b[k]).map(([k, label]) => el('div', { className: 'setting' },
@@ -903,23 +1064,15 @@
     }
     if (!sc) return [group('Shortcuts', 'This computer doesn’t allow shortcuts that work from anywhere.', null)];
     return [
-      sc.talk ? group('Talk', 'Hold two keys to talk. Tap them to talk hands-free.', null,
-        picks('Talk keys', sc.talk.pairs, sc.talk.value, (x) => act(`talk:${x}`), 'talk',
-          Object.fromEntries(sc.talk.pairs.map(([id, keys]) => [id, `Hold ${keys} to talk. If they’re your typing keys, the two swap.`])))) : null,
+      sc.talk ? group('Talk', 'Hold to talk, or tap to talk hands-free.', null,
+        shortcutItem(sc.talk, { label: 'Talk', pairKind: 'hold' })) : null,
       sc.highlight ? group('Highlight', 'Hold two keys and move the cursor round something to show me.', null,
         el('div', { className: 'setting' }, el('span', {}, sc.highlight.words ?? 'Off',
           el('small', { className: 'wrap', textContent: sc.highlight.note })))) : null,
-      w ? group('Type to me', 'Tap two keys together to open a text box by the cursor.', null,
-        picks('Type-to-ask keys', [...w.pairs, ['off', 'Off']], w.value, (x) => act(`write:${x}`), 'write',
-          Object.fromEntries([...w.pairs.map(([id, keys]) => [id, `Tap ${keys} together, anywhere, to type to me.`]),
-            ['off', 'No tap opens the text box, so the keys stay free for other apps. The Ask button on Home still opens it.']]))) : null,
-      group('Other keys', 'Press Change, then the new keys. Esc cancels.', null,
-        sc.keys.map(({ id, words }) => {
-          const rec = ui.rec === id, label = SHORTCUT_LABELS[id] ?? id;
-          return el('div', { className: `setting${rec ? ' recording' : ''}` },
-            el('span', {}, label, el('small', { textContent: rec ? 'Press the new keys…' : words, 'aria-live': rec ? 'polite' : null })),
-            link(rec ? 'Cancel' : 'Change', () => { ui.rec = rec ? null : id; render(`rec-${id}`); }, { k: `rec-${id}`, aria: rec ? `Stop changing the keys for ${label.toLowerCase()}` : `Change the keys for ${label.toLowerCase()}` }));
-        })),
+      sc.write ? group('Type to me', 'Open a text box beside your cursor from anywhere.', null,
+        shortcutItem(sc.write, { label: 'Type to me', pairKind: 'tap' })) : null,
+      group('Other keys', 'Record, edit, pick a free combo, or turn any shortcut off.', null,
+        sc.keys.map((k) => shortcutItem(k, { label: SHORTCUT_LABELS[k.id] ?? k.id }))),
     ];
   }
   // Things I do on my own through the day.
@@ -949,27 +1102,197 @@
           link(j.paused ? 'Resume' : 'Pause', () => act(`job:${j.paused ? 'resume' : 'pause'}:${j.id}`), { k: `job:pause:${j.id}`, aria: `${j.paused ? 'Resume' : 'Pause'} ${j.title}` }),
           armed('Remove', 'Confirm', `job:remove:${j.id}`, `job:remove:${j.id}`, `Remove ${j.title}`))))) : el('p', { className: 'empty', textContent: 'No scheduled jobs yet.' }));
   }
-  // Apps and services I use through their MCP servers. They're added by asking me (I find the server, ask before
-  // connecting, and take any key in the chat input); here they're switched off, signed in to or removed.
-  const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`, 'needs-login': () => 'Needs sign-in', 'needs-key': (x) => `Needs a key${x.error ? ` (${x.error.replace(/^needs /, '')})` : ''}`,
-    error: (x) => `Not working: ${x.error ?? 'no answer'}`, off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
+  // Apps and services I use through their MCP servers. The library above is a small Composio-like directory:
+  // pick an app, sign in or paste its key, and it joins the list below, where it can be switched off or removed.
+  const CONN_STATE = { connected: (x) => `Connected · ${x.toolCount} tool${x.toolCount === 1 ? '' : 's'}`,
+    'needs-login': () => 'Needs sign-in', 'needs-key': () => 'Needs a key', error: () => 'Not working',
+    off: () => 'Off', connecting: () => 'Connecting…', idle: () => 'Not connected yet' };
   function connectionsTab() {
     const list = state.connections ?? [];
     const { box, nav } = paged('connections', list, (x) => {
       const bad = x.state === 'error' || x.state === 'needs-key' || x.state === 'needs-login';
-      return el('li', { className: 'acct' }, el('div', { className: 'setting' },
-        el('span', { id: `lbl-mcp-${x.name}` }, el('span', { className: 'acct-name' }, x.name, x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
-          el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where })),
-        el('span', { className: 'row-btns' },
-          x.state === 'needs-login' ? link('Sign in', () => act(`mcp:login:${x.name}`, true), { k: `mcp:login:${x.name}`, aria: `Sign in to ${x.name}` }) : null,
-          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`),
+      const entry = (state.connectorCatalog ?? []).find((e) => e.id === x.name && e.installed);
+      const open = ui.conn.setupFor === x.name;
+      return el('li', { className: `acct${bad ? ' bad' : ''}` },
+        el('div', { className: 'acct-head' },
+          el('span', { id: `lbl-mcp-${x.name}`, className: 'acct-name' }, x.name,
+            x.state === 'connected' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Connected', 'data-tip': 'Connected' }) : null),
+          el('small', { className: bad ? 'late' : '', textContent: (CONN_STATE[x.state] ?? CONN_STATE.idle)(x), title: x.where }),
           el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!x.enabled), 'aria-labelledby': `lbl-mcp-${x.name}`, 'data-k': `mcp:sw:${x.name}`,
-            on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } }))));
+            on: { click: () => act(`mcp:${x.enabled ? 'off' : 'on'}:${x.name}`) } })),
+        x.error ? el('div', { className: 'acct-error', textContent: x.error, title: x.error }) : null,
+        el('div', { className: 'acct-allow' },
+          el('span', { id: `lbl-allow-${x.name}` }, 'Always allow', el('small', { textContent: 'Skips asking when it creates, edits or looks up issues, tasks, cards, notes, pages, documents, labels and drafts. Anything else, or one that names people, shares or removes something, still asks.' })),
+          el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(x.alwaysAllow === true), 'aria-labelledby': `lbl-mcp-${x.name} lbl-allow-${x.name}`, 'data-k': `mcp:allow:${x.name}`,
+            on: { click: () => act(`mcp:${x.alwaysAllow === true ? 'ask' : 'allow'}:${x.name}`) } })),
+        el('div', { className: 'acct-actions' },
+          entry ? btn(open ? 'Close setup' : x.state === 'connected' ? 'Reauthorize' : x.state === 'needs-login' ? 'Sign in' : 'Setup', () => {
+            ui.conn.setupFor = open ? null : x.name; ui.conn.setupValues = {}; keepConnForms(); renderConnSetup(); render(`setup:${x.name}`);
+          }, { kind: 'primary mini', k: `setup:${x.name}`, aria: `Set up ${x.name}` }) : null,
+          armed('Remove', 'Confirm', `mcp:remove:${x.name}`, `mcp:remove:${x.name}`, `Remove the ${x.name} connection and its keys`)));
     }, { label: 'Connections', empty: 'No apps connected yet.' });
     return {
-      body: [group(null, 'Apps like Linear and Notion I can use for you.', null), el('div', { className: 'group paged' }, box)],
-      foot: foot(btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' }), nav),
+      body: [
+        group(null, 'Apps and services I can use for you. Browse the library to connect one in a click.', null,
+          btn(ui.conn.open ? 'Hide app library' : 'Browse app library', () => { ui.conn.open = !ui.conn.open; dropCardForm(); render('conn-browse'); }, { k: 'conn-browse' })),
+        ui.conn.open ? catalogBrowser() : null,
+        el('div', { className: 'group paged' }, box),
+      ].filter(Boolean),
+      foot: foot(el('span', { className: 'row-btns' },
+        btn('Verify all', () => act('mcp:verify'), { k: 'mcp:verify', aria: 'Check every connection and every tool' }),
+        btn('Connect an app', () => act('askconnect', true), { k: 'askconnect' })), nav),
     };
+  }
+
+  // The app library: searchable, filterable cards. The sidecar sends the entries as part of the panel state, so no
+  // secrets ever reach this file; keys typed below go straight back as a panel_conn_connect message.
+  const sendConn = (id, values, reconnect = false, method = 'browser') => {
+    const clean = {};
+    for (const [k, v] of Object.entries(values ?? {})) if (typeof v === 'string' && v.trim()) clean[k] = v.trim();
+    dropConnForms();
+    send({ type: reconnect ? 'panel_conn_reconnect' : 'panel_conn_connect', id, values: clean, method });
+  };
+  function connKeyForm(e, reconnect = false, values = ui.conn.values, tag = e.id) {
+    const method = e.tokenAuth ? (ui.conn.methods[e.id] ?? 'browser') : 'browser';
+    const field = (k, label = k.label) => el('label', { className: 'catfield' },
+      el('span', {}, label, k.required ? null : el('small', {}, ' (optional)'), e.sharedClient && k.kind === 'oauth' ? el('small', {}, ' · reused for every Google app') : null),
+      el('span', { className: 'px field' }, el('input', { type: (k.mask ?? !['oauth', 'arg'].includes(k.kind)) ? 'password' : 'text', value: values[k.field] ?? '', placeholder: k.placeholder, autocomplete: 'off', spellcheck: false,
+        'aria-label': label, on: { input: (ev) => { values[k.field] = ev.target.value; keepConnForms(); } } })));
+    return el('div', { className: 'catkeys' },
+      e.tokenAuth ? el('div', { className: 'catbar', role: 'group', 'aria-label': 'Authorization method' },
+        el('button', { className: `px btn mini${method === 'browser' ? ' on' : ''}`, type: 'button', textContent: 'Browser sign-in', 'aria-pressed': String(method === 'browser'), 'data-k': `authbrowser-${tag}`,
+          on: { click: () => { ui.conn.methods[e.id] = 'browser'; refreshConn(); } } }),
+        el('button', { className: `px btn mini${method === 'token' ? ' on' : ''}`, type: 'button', textContent: 'Access token', 'aria-pressed': String(method === 'token'), 'data-k': `authtoken-${tag}`,
+          on: { click: () => { ui.conn.methods[e.id] = 'token'; refreshConn(); } } })) : null,
+      method === 'token' ? field({ field: 'accessToken', label: 'Temporary access token', kind: 'header', required: true, placeholder: 'Bearer token — expires in about an hour' }, 'Temporary access token')
+        : e.keys.map((k) => field(k)),
+      method === 'browser' && e.authorizeUrl ? link('Create OAuth client', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `oauthsetup-${tag}`, aria: `Open the ${e.name} OAuth client setup` }) : null,
+      el('div', { className: 'row-btns' },
+        btn(reconnect ? 'Save and authorize' : (e.auth === 'oauth' && method === 'browser' ? 'Authorize in browser' : 'Connect'), () => sendConn(e.id, values, reconnect, method), { kind: 'primary mini', k: `conngo-${tag}` }),
+        link('Cancel', () => { dropConnForms(); refreshConn(); }, { k: `conncancel-${tag}` })));
+  }
+  // The setup form lives outside the paged list: a tall form inside a paged row gets clipped and its button
+  // becomes unreachable. This strip sits above the footer and is always in view.
+  function renderConnSetup() {
+    const box = $('connsetup');
+    if (!box) return;
+    // Only for a connection that's still there: saving would bring a removed one back.
+    const entry = hasSetup() ? (state.connectorCatalog ?? []).find((e) => e.id === ui.conn.setupFor) : null;
+    if (!entry) { ui.conn.setupFor = null; ui.conn.setupValues = {}; box.hidden = true; box.replaceChildren(); return; }
+    box.replaceChildren(el('div', { className: 'setuphead' }, el('span', { textContent: `Set up ${entry.name}` }),
+      link('Close', () => { dropConnForms(); render(`setup:${entry.id}`); }, { k: 'setup-close' })),
+      connKeyForm(entry, true, ui.conn.setupValues));
+    box.hidden = false;
+  }
+  const hasSetup = () => !!ui.conn.setupFor && (state.connections ?? []).some((x) => x.name === ui.conn.setupFor);
+  // What's typed in these two forms (a client secret, say) outlives the panel closing, which any click elsewhere does,
+  // such as going to the browser to copy the next field. Cancel, Close, sending it, another page or tab, and ten
+  // minutes without typing close both forms and forget it.
+  const CONN_KEEP = 10 * 60e3;
+  let connTimer = null, connUntil = Infinity;
+  function keepConnForms() {
+    clearTimeout(connTimer);
+    connUntil = Date.now() + CONN_KEEP;
+    connTimer = setTimeout(() => { dropConnForms(); refreshConn(); }, CONN_KEEP);
+  }
+  function dropCardForm() { ui.conn.keyFor = null; ui.conn.values = {}; }
+  function dropConnForms() {
+    clearTimeout(connTimer); connUntil = Infinity;
+    dropCardForm(); ui.conn.setupFor = null; ui.conn.setupValues = {};
+    renderConnSetup();
+  }
+  function connCard(e) {
+    const open = ui.conn.keyFor === e.id;
+    const broken = e.installed && (e.state === 'needs-key' || e.state === 'error' || e.state === 'needs-login');
+    const note = e.installed ? (CONN_STATE[e.state] ?? CONN_STATE.idle)(e)
+      : e.auth === 'oauth' ? 'Browser sign-in' : e.auth === 'key' ? 'Needs a key' : 'No key needed';
+    const connect = () => {
+      if (e.keys.some((k) => k.required)) { ui.conn.keyFor = e.id; ui.conn.values = {}; keepConnForms(); refreshConn(); }
+      else sendConn(e.id, {}, broken);
+    };
+    return el('div', { className: `catcard${open ? ' open' : ''}` },
+      el('div', { className: 'cattop' },
+        el('span', { className: 'catmark', 'aria-hidden': 'true', textContent: e.mark }),
+        el('span', { className: 'catname', textContent: e.name }),
+        el('small', { className: 'catcat', textContent: e.category })),
+      el('p', { className: 'catblurb', textContent: e.blurb }),
+      e.note ? el('p', { className: 'catnote', textContent: e.note }) : null,
+      el('div', { className: 'catfoot' },
+        e.installed ? el('span', { className: 'catstate', textContent: note }) : el('small', { className: 'catstate', textContent: note }),
+        e.authorizeUrl ? link('Setup', () => send({ type: 'open_link', url: e.authorizeUrl }), { k: `setup-${e.id}`, aria: `Create an OAuth client for ${e.name}` }) : null,
+        e.docs ? link('Docs', () => send({ type: 'open_link', url: e.docs }), { k: `doc-${e.id}`, aria: `Open the ${e.name} MCP docs` }) : null,
+        broken ? btn('Reconnect', connect, { kind: 'primary mini', k: `conn-${e.id}`, aria: `Reconnect ${e.name}` })
+          : e.installed ? null : btn(e.auth === 'oauth' ? 'Authorize' : 'Connect', connect, { kind: 'primary mini', k: `conn-${e.id}`, aria: `Connect ${e.name}` })),
+      open ? connKeyForm(e, broken) : null);
+  }
+  function catalogBrowser() {
+    const all = state.connectorCatalog ?? [];
+    const cats = ['Popular', 'All', ...new Set(all.map((e) => e.category))];
+    const q = ui.conn.q.trim().toLowerCase();
+    const hits = all.filter((e) => {
+      if (ui.conn.cat === 'Popular' && !e.popular) return false;
+      if (ui.conn.cat !== 'All' && ui.conn.cat !== 'Popular' && e.category !== ui.conn.cat) return false;
+      return !q || `${e.name} ${e.id} ${e.blurb} ${e.category}`.toLowerCase().includes(q);
+    });
+    const chips = el('div', { className: 'catbar', role: 'group', 'aria-label': 'App categories' }, cats.map((c) =>
+      el('button', { className: `px btn mini${ui.conn.cat === c ? ' on' : ''}`, type: 'button', textContent: c, 'aria-pressed': String(ui.conn.cat === c), 'data-k': `cat-${c}`,
+        on: { click: () => { ui.conn.cat = c; dropCardForm(); refreshConn(); } } })));
+    const search = el('div', { className: 'find' }, el('span', { className: 'px field' },
+      el('input', { type: 'search', id: 'conn-q', value: ui.conn.q, placeholder: `Search ${all.length} apps`, 'aria-label': 'Search the app library', autocomplete: 'off', spellcheck: false,
+        on: { input: (ev) => { ui.conn.q = ev.target.value; dropCardForm(); refreshConn(); },
+          keydown: (ev) => { if (ev.key === 'Escape' && ui.conn.q) { ev.preventDefault(); ev.stopPropagation(); ev.target.value = ui.conn.q = ''; refreshConn(); } } } })));
+    const grid = el('div', { className: 'catgrid' }, hits.length ? hits.map(connCard) : el('p', { className: 'empty', textContent: q ? `No app matches “${ui.conn.q.trim()}”.` : 'No apps in this category.' }));
+    return el('div', { className: 'catalog', id: 'conn-catalog' }, search, chips, grid);
+  }
+  // Redraw only the library, so typing in its search or key fields keeps the caret and focus.
+  function refreshConn() {
+    const old = $('conn-catalog');
+    if (!old) {
+      // The library is closed, so this came from the setup strip: its buttons keep the focus.
+      const k = document.activeElement?.dataset?.k;
+      renderConnSetup(); render('conn-browse');
+      return $('connsetup').querySelector(`[data-k="${CSS.escape(k ?? '')}"]`)?.focus();
+    }
+    const a = document.activeElement, focus = a?.id ? { id: a.id, start: a.selectionStart, end: a.selectionEnd } : null;
+    old.replaceWith(catalogBrowser());
+    if (focus) {
+      const n = $(focus.id);
+      if (n) { n.focus(); try { n.setSelectionRange(focus.start, focus.end); } catch {} }
+    }
+    fit();
+    renderConnSetup();
+  }
+  function durationSetting({ id, label, hint, aria, value, max }) {
+    const input = el('input', {
+      type: 'number', min: 1, max, step: 'any', value: value ?? '', placeholder: 'Auto', inputMode: 'decimal', autocomplete: 'off',
+      'aria-label': aria,
+      on: { keydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } } },
+    });
+    const apply = () => {
+      if (!input.validity.valid) return input.reportValidity();
+      act(`${id}:${input.value.trim() || 'auto'}`);
+    };
+    return el('div', { className: 'setting' },
+      el('span', {}, label, el('small', { textContent: hint })),
+      el('div', { className: 'duration' },
+        el('div', { className: 'px field' }, input),
+        btn('Apply', apply, { kind: 'ghost mini', k: id, aria: `Apply ${label.toLowerCase()}` })));
+  }
+  function replySetting() {
+    const max = state.replySecsMax ?? 300;
+    return durationSetting({ id: 'replysecs', label: 'Reply bubble duration', hint: `1–${max} seconds · empty = automatic`, aria: 'Reply bubble duration in seconds', value: state.replySecs, max });
+  }
+  function bubbleTextSetting() {
+    const sizes = [['normal', 'Normal'], ['large', 'Large'], ['larger', 'Larger']];
+    return el('div', { className: 'setting' },
+      el('span', {}, 'Reply bubble text size', el('small', { textContent: 'Also for my Allow questions' })),
+      el('span', { className: 'px field select' },
+        el('select', { 'aria-label': 'Reply bubble text size', 'data-k': 'bubbletext', on: { change: (e) => act(`bubbletext:${e.target.value}`) } },
+          sizes.map(([v, text]) => el('option', { value: v, textContent: text, selected: v === (state.bubbleText ?? 'normal') })))));
+  }
+  function panelSetting() {
+    const max = state.panelSecsMax ?? 300;
+    return durationSetting({ id: 'panelsecs', label: 'Results card duration', hint: `1–${max} seconds · empty = automatic (60 seconds)`, aria: 'Results card duration in seconds', value: state.panelSecs, max });
   }
   // What I may do, and when I start.
   function generalPage() {
@@ -979,6 +1302,9 @@
         state.notch != null ? group('Where I appear', 'Beside your cursor, or from the top of the screen.', null,
           picks('Where I appear', [['off', 'Beside the cursor'], ['drop', 'Capsule'], ...(state.notchReal ? [['spread', 'Notch']] : [])], state.notch, (x) => act(`notch_${x}`), 'notch',
             { off: 'Everything beside your cursor, as usual.', spread: 'Everything in the notch, widening sideways.', drop: state.notchReal ? 'Everything in a capsule that drops from the notch.' : 'Everything in a capsule at the top of the screen.' })) : null,
+        bubbleTextSetting(),
+        replySetting(),
+        panelSetting(),
         state.gameMode != null ? toggle('Game mode', 'In a fullscreen game, I move to a panel at the edge of the screen.', state.gameMode, () => act('gamemode'), 'gamemode') : null,
         toggle('Allow file edits and commands', 'Change files and run commands', state.actions, () => act('actions'), 'actions'),
         state.actions ? toggle('Skip Allow prompts', 'Go ahead without asking first. Blocked steps stay blocked.', state.skipAllow, () => act('skipallow'), 'skipallow') : null,
@@ -1202,18 +1528,27 @@
     n.removeAttribute('title'); n.className = `note${bad ? ' bad' : ''}`; n.hidden = false;
     clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, copy ? 20000 : bad ? 9000 : 5000);
   }
+  // The browser sometimes doesn't open on Windows. Keep the real authorization URL as a clickable fallback.
+  function authLink(name, url) {
+    const n = $('note');
+    n.replaceChildren(el('span', { textContent: `${name}: open the sign-in page here if no browser appeared.` }),
+      link('Open sign-in page', () => send({ type: 'open_link', url }), { k: 'note-auth', aria: `Open the ${name} sign-in page` }));
+    n.removeAttribute('title'); n.className = 'note'; n.hidden = false;
+    clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, 120000);
+  }
 
   // ---------------------------------------------------------------- sidebar and keys
   const TABS = Object.keys(PANES);
   const navi = (t) => $(`nav-${t}`);
   function show(name, focus = false) {
     // Pages that became Abilities tabs (and Memory's old Skills tab) open that tab.
-    if (ABILITY_TABS.some(([id]) => id === name)) { ui.tabs.abilities = name; name = 'abilities'; }
+    if (ABILITY_TABS.some(([id]) => id === name)) { if (name !== 'connections') dropConnForms(); ui.tabs.abilities = name; name = 'abilities'; }
     if (!PANES[name]) name = name === 'settings' ? 'model' : 'home';
     const changed = name !== tab;
+    if (changed) dropConnForms();
     if (!changed && !focus) return;
     tab = name;
-    disarm(); ui.key = null; ui.rec = null;
+    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null;
     for (const t of TABS) {
       if (t === name) navi(t).setAttribute('aria-current', 'page'); else navi(t).removeAttribute('aria-current');
       $(`pane-${t}`).hidden = t !== name;
@@ -1234,8 +1569,8 @@
     const j = e.key === 'ArrowDown' ? (i + 1) % n : e.key === 'ArrowUp' ? (i + n - 1) % n : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1;
     if (j >= 0) { e.preventDefault(); show(TABS[j], true); }
   });
-  // Changing a shortcut on the Shortcuts page: the next key with Control, Option (Alt) or Command (Win) is the new one.
-  const KEY_CODE = /^(Key[A-Z]|Digit\d|F\d{1,2}|Space|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/;
+  // Changing a shortcut on the Shortcuts page: any key with Control/Alt/Command, or F8, F9 or F10 alone.
+  const KEY_CODE = /^(Key[A-Z]|Digit\d|F(?:[1-9]|1[0-2])|Space|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/;
   document.addEventListener('keydown', (e) => {
     const which = ui.rec;
     if (!which) return;
@@ -1243,7 +1578,8 @@
     if (e.key === 'Escape') { ui.rec = null; render(`rec-${which}`); return; }
     if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key) || !KEY_CODE.test(e.code)) return;
     const mods = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Command'].filter(Boolean);
-    if (!mods.some((x) => x !== 'Shift')) { note(state.os === 'mac' ? 'Hold Control, Option or Command too.' : 'Hold Ctrl or Alt too.', true); return; }
+    const ok = mods.some((x) => x !== 'Shift') || (mods.length === 0 && SC_FN_STANDALONE.has(e.code));
+    if (!ok) { note(needsMod(), true); return; }
     ui.rec = null;
     act(`shortcut:${which}:${[...mods, e.code].join('+')}`);
     render(`rec-${which}`);
@@ -1251,7 +1587,7 @@
   // Radio groups: arrows move the choice, like the setup guide's.
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !e.defaultPrevented && tipFor) { e.preventDefault(); hideTip(); return; }
-    if (e.key === 'Escape' && !e.defaultPrevented) { const was = ui.arm; if (ui.key) closeKey(); else if (disarm()) render(was ?? undefined); else hide(); return; }
+    if (e.key === 'Escape' && !e.defaultPrevented) { const was = ui.arm; if (ui.edit) closeEdit(); else if (ui.key) closeKey(); else if (disarm()) render(was ?? undefined); else hide(); return; }
     const tl = e.target.closest?.('[role="tablist"]');
     if (tl && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
       e.preventDefault();
@@ -1283,6 +1619,7 @@
   });
   window.__panelOpen = (fromBottom = false) => {
     body.classList.remove('shut', 'shutting', 'opening');
+    if (Date.now() >= connUntil) dropConnForms(); // its timer can sleep while the panel is hidden
     // Jarvis switches on with the panel, and waves if it's been a while.
     if (avatar) { avatar.kit.vanish(null, true); setTimeout(() => { avatar.appear(); if (Date.now() - seen.opened > 10 * 60e3) setTimeout(() => avatar.act('wave'), 500); seen.opened = Date.now(); }, REDUCED.matches ? 0 : 120); }
     body.classList.toggle('from-bottom', !!fromBottom);
@@ -1292,7 +1629,7 @@
     render(null, true);
   };
   window.__panelShut = () => {
-    disarm(); ui.key = null; unarmQuit();
+    disarm(); ui.key = null; ui.rec = null; ui.edit = null; ui.draft = null; unarmQuit();
     body.classList.remove('opening');
     if (REDUCED.matches) { body.classList.add('shut'); return; }
     body.classList.add('shutting');
@@ -1311,9 +1648,12 @@
       const first = !state; state = m.state;
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
+      // Not under someone using it: a rebuild would take the focus and the caret from the field they're in.
+      if (!hasSetup() || !$('connsetup').contains(document.activeElement)) renderConnSetup();
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
+    else if (m.kind === 'auth_url') authLink(m.name, m.url);
     else if (m.kind === 'brain') onBrain(m);
     else if (m.kind === 'copied' && m.which === 'problem') note(m.ok ? 'Copied the error details. Paste them into your report.' : "Couldn't copy the error details. Try Save diagnostics.", !m.ok);
     else if (m.kind === 'copied') {
@@ -1369,13 +1709,30 @@
         { slug: 'weekly-invoice', name: 'Weekly invoice', description: 'When making the Friday invoice in Numbers from the hours sheet.' }], learnSkills: true,
       connections: [{ name: 'linear', remote: true, where: 'https://mcp.linear.app/mcp', enabled: true, state: 'connected', toolCount: 23, error: null },
         { name: 'notion', remote: true, where: 'https://mcp.notion.com/mcp', enabled: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
+        { name: 'googledrive', remote: true, where: 'https://drivemcp.googleapis.com/mcp/v1', enabled: true, state: 'needs-key', toolCount: 0, error: 'needs OAuth client ID' },
         { name: 'everything', remote: false, where: 'npx -y @modelcontextprotocol/server-everything', enabled: true, state: 'error', toolCount: 0, error: 'spawn npx ENOENT' },
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
+      // The library cards in the Connections tab (the sidecar sends the full list; these are preview samples).
+      connectorCatalog: [
+        { id: 'github', name: 'GitHub', mark: 'GH', category: 'Engineering', blurb: 'Repositories, issues, pull requests, code search and Actions.', auth: 'key', local: false, docs: 'https://github.com/github/github-mcp-server#using-a-github-pat', keys: [{ field: 'Authorization', label: 'Personal access token', kind: 'header', required: true, bearer: true, placeholder: 'Fine-grained token from github.com/settings/personal-access-tokens' }], popular: true, installed: true, state: 'connected', toolCount: 23, error: null },
+        { id: 'notion', name: 'Notion', mark: 'N', category: 'Productivity', blurb: 'Search your workspace; read, create and edit pages and databases.', auth: 'oauth', local: false, docs: 'https://developers.notion.com/docs/get-started-with-mcp', keys: [], popular: true, installed: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
+        { id: 'linear', name: 'Linear', mark: 'L', category: 'Planning', blurb: 'Find and update issues, projects, cycles and comments.', auth: 'oauth', local: false, docs: 'https://linear.app/docs/mcp', keys: [], popular: true, installed: true, state: 'connected', toolCount: 23, error: null },
+        { id: 'googledrive', name: 'Google Drive', mark: 'GD', category: 'Productivity', blurb: 'Search Drive, read files and inspect metadata and permissions.', auth: 'oauth', local: false, docs: 'https://developers.google.com/workspace/drive/api/guides/configure-mcp-server', keys: [{ field: 'clientId', label: 'OAuth client ID', kind: 'oauth', required: true, placeholder: 'Client ID from your Google OAuth client; redirect http://localhost:41999/oauth/callback' }, { field: 'clientSecret', label: 'OAuth client secret', kind: 'oauthsecret', required: false, placeholder: 'Web application clients only; leave empty for a Desktop app client' }], tokenAuth: true, sharedClient: true, authorizeUrl: 'https://console.cloud.google.com/apis/credentials', note: 'Google needs an agentic OAuth client (the AI-powered agent flag); a Web application client also needs its secret.', popular: true, installed: true, state: 'needs-key', toolCount: 0, error: 'needs OAuth client ID' },
+        { id: 'composio', name: 'Composio', mark: 'CO', category: 'Dev tools', blurb: 'Managed OAuth for 1500+ apps through one connection.', auth: 'key', local: false, docs: 'https://docs.composio.dev/docs/composio-connect', keys: [{ field: 'x-consumer-api-key', label: 'Composio consumer key', kind: 'header', required: true, placeholder: 'From your Composio Connect settings' }], popular: true, installed: false, state: 'new' },
+        { id: 'context7', name: 'Context7', mark: 'C7', category: 'Dev tools', blurb: 'Up-to-date, version-specific documentation for libraries.', auth: 'key', local: false, docs: 'https://github.com/upstash/context7', keys: [{ field: 'Authorization', label: 'API key (optional)', kind: 'header', required: false, placeholder: 'Leave empty for the free anonymous tier' }], popular: true, installed: false, state: 'new' },
+        { id: 'figma', name: 'Figma', mark: 'F', category: 'Design', blurb: 'Read design context from files and turn UI into editable layers.', auth: 'oauth', local: false, docs: 'https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/', keys: [{ field: 'clientId', label: 'OAuth client ID', kind: 'oauth', required: true, placeholder: 'Client ID from a Figma app whose redirect is http://localhost:41999/oauth/callback' }, { field: 'clientSecret', label: 'OAuth client secret', kind: 'oauthsecret', required: false, placeholder: 'From the same Figma app' }], confidential: true, authorizeUrl: 'https://www.figma.com/developers/apps', note: 'Figma rejects automatic registration: create an app, then paste its client ID and secret.', popular: false, installed: false, state: 'new' },
+        { id: 'filesystem', name: 'Filesystem', mark: 'FS', category: 'Local', blurb: 'Read and write files in a folder you choose.', auth: 'key', local: true, docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem', keys: [{ field: 'PATH', label: 'Folder it may access', kind: 'arg', required: true, placeholder: 'C:\\Users\\you\\Documents' }], popular: true, installed: false, state: 'new' },
+        { id: 'memory', name: 'Memory', mark: 'M', category: 'Local', blurb: 'A knowledge graph that persists between conversations.', auth: 'none', local: true, docs: 'https://github.com/modelcontextprotocol/servers/tree/main/src/memory', keys: [], popular: false, installed: false, state: 'new' },
+      ],
       name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
       // ?nolive: a computer that can't run Live, with Live saved.
       liveOk: !q.has('nolive'), liveSaved: q.has('nolive'),
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
+      theme: q.get('theme') || 'teal', themes: (window.Jarvis?.THEMES ?? []).map((x) => [x.id, x.label]),
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
+      // ?live: Live picked. ?live=<id>: with that model saved by hand.
+      voiceMode: q.has('live') ? 'live' : 'classic', liveModel: q.get('live') || 'gemini-3.8-live',
+      liveModels: [['gemini-3.8-live', '3.8 Live'], ['gemini-4-live', '4 Live'], ['gemini-live-1', 'Live 1'], ...(q.get('live') ? [[q.get('live'), q.get('live'), true]] : [])].map(([id, name, custom]) => ({ id, name, custom })),
       // ?voiceproblem: the voice failed on the last reply.
       voiceProblem: q.has('voiceproblem') ? "My voice isn't working right now: Gemini is rate limiting (the free allowance may be used up for now). Replies are text for now." : null,
       // ?tts=gemini: Gemini as the voice, its key saved.
@@ -1401,13 +1758,25 @@
       fallbacks: { on: true, slots: ['gemini:gemini-3.8-flash', ''], limited: [{ label: 'Claude', until: at + 40 * 60e3 }], using: 'gemini:gemini-3.8-flash' },
       // Effort per slot: '' is automatic (low); computer use is set to High, and backup 1 (Gemini, which only thinks at High) too.
       efforts: { default: '', computer: 'high', code: '', agents: '', draw: '', web: '', backup1: 'high', backup2: '' },
-      voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' }, shortcuts: { talk: { value: 'control+option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] }, keys: [{ id: 'summon', words: 'Control+Option+S' }, { id: 'snap', words: 'Control+Option+A' }, { id: 'list', words: 'Control+Option+L' }] }, writeKeys: { value: 'option+command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] },
+      voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' },
+      shortcuts: {
+        talk: { id: 'talk', mode: 'pair', value: 'control+option', words: 'Control+Option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']], free: [{ accel: 'F8', words: 'F8' }, { accel: 'Control+Alt+KeyT', words: 'Control+Option+T' }], conflict: null },
+        write: { id: 'write', mode: 'pair', value: 'option+command', words: 'Option+Command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']], free: [{ accel: 'Control+Alt+KeyW', words: 'Control+Option+W' }, { accel: 'F9', words: 'F9' }], conflict: null },
+        keys: [
+          { id: 'summon', mode: 'hotkey', value: 'Control+Alt+KeyS', words: 'Control+Option+S', free: [{ accel: 'Control+Shift+KeyS', words: 'Control+Shift+S' }, { accel: 'F10', words: 'F10' }], conflict: null },
+          { id: 'snap', mode: 'hotkey', value: 'Control+Alt+KeyA', words: 'Control+Option+A', free: [{ accel: 'Control+Alt+KeyX', words: 'Control+Option+X' }, { accel: 'F10', words: 'F10' }], conflict: q.get('conflict') === 'snap' ? { which: 'snap', accel: 'Control+Shift+KeyA', words: 'Control+Shift+A', why: 'Another app already uses Control+Shift+A.', kept: true, suggestions: [{ accel: 'Control+Alt+KeyX', words: 'Control+Option+X' }, { accel: 'F10', words: 'F10' }] } : null },
+          { id: 'list', mode: 'hotkey', value: 'Control+Alt+KeyL', words: 'Control+Option+L', free: [{ accel: 'Control+Shift+KeyL', words: 'Control+Shift+L' }, { accel: 'Control+Alt+KeyK', words: 'Control+Option+K' }], conflict: null },
+        ],
+      },
       sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
+      replySecs: q.has('replysecs') ? Number(q.get('replysecs')) : null, replySecsMax: 300,
+      bubbleText: q.get('bubbletext') ?? 'normal',
+      panelSecs: q.has('panelsecs') ? Number(q.get('panelsecs')) : null, panelSecsMax: 300,
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
     };
     if (q.has('busy')) Object.assign(s, { busy: true, status: { state: 'busy', text: 'Reading notes.md' } });
-    if (q.has('empty')) Object.assign(s, { recent: [], facts: [], commitments: [], jobs: [], skills: [], connections: [], usage: null });
+    if (q.has('empty')) Object.assign(s, { recent: [], facts: [], commitments: [], jobs: [], skills: [], connections: [], connectorCatalog: [], usage: null });
     if (q.has('many')) {
       const things = ['Prefers short answers', 'Drinks oat flat whites', 'Works late on Thursdays', 'Has a cat called Miso', 'Training for a 10k in March', 'Learning Japanese', 'Uses Figma for design', 'Ships on Fridays', 'Allergic to peanuts', 'Sister is called Ana'];
       s.facts = Array.from({ length: 100 }, (_, i) => ({ id: `f${i}`, text: `${things[i % things.length]}${i >= things.length ? ` (${Math.floor(i / things.length) + 1})` : ''}` }));
@@ -1428,6 +1797,11 @@
       engine: { ok: false, reason: 'engine', message: "VoiceStudio's voice engine isn't ready (CosyVoice): not installed. Pick or install an engine in VoiceStudio, then press Check again." },
     };
     if (q.has('studio')) Object.assign(s, { tts: 'voicestudio', studio: STUDIO[q.get('studio')] ?? STUDIO.on });
+    // ?eleven: ElevenLabs is the voice provider, its key saved (?eleven=nokey: not yet; ?eleven=nolist: its voices not read yet).
+    if (q.has('eleven')) Object.assign(s, { tts: 'elevenlabs', elevenlabsKey: q.get('eleven') !== 'nokey', elevenVoices: q.get('eleven') === 'nolist' ? [] : [{ id: 'v1', name: 'Ann' }, { id: 'v2', name: 'My cloned voice' }], elevenVoice: 'v2',
+      elevenModel: 'eleven_flash_v2_5', elevenModels: [{ id: 'eleven_flash_v2_5', name: 'Flash v2.5', perK: 0.04 }, { id: 'eleven_multilingual_v2', name: 'Multilingual v2', perK: 0.08 }] });
+    // ?offline: the offline voice works here and is picked (?offline=gone: picked, but not working; ?offline=found: just offered).
+    if (q.has('offline')) Object.assign(s, { pyttsx3Key: q.get('offline') !== 'gone', ...(q.get('offline') === 'found' ? {} : { tts: 'pyttsx3' }) });
     if (q.has('uptodate')) s.update.result = { ok: true, at: Date.now() + 60e3 };
     // ?v=0.1.36&from=0.1.35: What's new as it looks just after updating from one version to the other.
     if (q.get('v')) s.version = q.get('v');
@@ -1442,6 +1816,7 @@
       if (args.msg?.type === 'copy_problem') setTimeout(() => window.__panel({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }), 150);
       const id = args.msg?.id ?? '';
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('theme:')) { s.theme = id.slice(6); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'secondbrainclear') { s.secondBrain = { saved: null, using: null, missing: false, found: [] }; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
@@ -1463,11 +1838,32 @@
       if (s.voice && ['autolisten', 'listenevery'].includes(id)) { const k = id === 'autolisten' ? 'autoListen' : 'listenEvery'; s.voice[k] = !s.voice[k]; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('speechlang:')) { s.voice.lang = id.slice(11); s.voice.langOnline = ['ar-SA', 'he-IL'].includes(s.voice.lang) ? true : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (s.voice && id.startsWith('listensecs:')) { s.voice.listenSecs = Number(id.slice(11)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      const allow = /^mcp:(allow|ask):(.+)$/.exec(id);
+      if (allow) { const c = s.connections.find((x) => x.name === allow[2]); if (c) c.alwaysAllow = allow[1] === 'allow'; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('replysecs:')) { const raw = id.slice(10); s.replySecs = raw === 'auto' ? null : Number(raw); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('bubbletext:')) { s.bubbleText = id.slice(11); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('panelsecs:')) { const raw = id.slice(10); s.panelSecs = raw === 'auto' ? null : Number(raw); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       // Removing a row (a skill, connection, job, fact or commitment) comes back as new state, as from the sidecar.
       const gone = [[/^skill:forget:(.+)$/, 'skills', (x, v) => x.slug === v], [/^mcp:remove:(.+)$/, 'connections', (x, v) => x.name === v], [/^job:remove:(.+)$/, 'jobs', (x, v) => x.id === v],
         [/^forget:(.+)$/, 'facts', (x, v) => x.id === v], [/^(?:done|drop):(.+)$/, 'commitments', (x, v) => x.id === v]].find(([re]) => re.test(id));
       if (gone) { const v = id.match(gone[0])[1]; s[gone[1]] = s[gone[1]].filter((x) => !gone[2](x, v)); setTimeout(() => window.__panel({ kind: 'state', state: s }), Number(q.get('lag') ?? 120)); }
       if (id.startsWith('look:')) { s.look = id.slice(5); s.name = s.looks.find(([v]) => v === s.look)?.[1] ?? s.name; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('shortcut:')) {
+        const [, which, ...rest] = id.split(':'), spec = rest.join(':');
+        const slot = which === 'talk' ? s.shortcuts.talk : which === 'write' ? s.shortcuts.write : s.shortcuts.keys.find((k) => k.id === which);
+        if (slot) {
+          slot.conflict = null;
+          if (spec === 'off') { slot.mode = 'off'; slot.value = 'off'; slot.words = 'Off'; }
+          else if (spec.startsWith('pair:')) { const p = spec.slice(5); slot.mode = 'pair'; slot.value = p; slot.words = slot.pairs?.find(([v]) => v === p)?.[1] ?? p; }
+          else { slot.mode = 'hotkey'; slot.value = spec; slot.words = spec.replace(/Key|Digit/g, ''); }
+          setTimeout(() => window.__panel({ kind: 'state', state: s }), 80);
+        }
+      }
+      if (id.startsWith('shortcut_dismiss:')) {
+        const which = id.slice(17);
+        const slot = which === 'talk' ? s.shortcuts.talk : which === 'write' ? s.shortcuts.write : s.shortcuts.keys.find((k) => k.id === which);
+        if (slot) { slot.conflict = null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 80); }
+      }
       return null;
     };
   }

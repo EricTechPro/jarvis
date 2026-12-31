@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { AGENT_TYPES, SCREEN_TOOLS, agentNews, agentSystem, canNudge, checkFinish, createAgents, folderName, holdAfterLaunch, liveAgentsText, newsDesk, newsText, toolsFor, wantsAgent } from '../agents.mjs';
+import { AGENT_TYPES, SCREEN_TOOLS, agentNews, agentSystem, canNudge, checkFinish, createAgents, folderName, holdAfterLaunch, launchHold, liveAgentsText, newsDesk, newsText, toolsFor, wantsAgent } from '../agents.mjs';
 import { checkLink, checkOpen, checkRead, checkWrite } from '../safety.mjs';
 
 const day = new Date(2026, 10, 13, 14, 5);
@@ -301,6 +301,15 @@ assert.match(agentSystem('maker', { dir: '/x', returns: 'answer' }), /report is 
   assert.equal(mgr.get(a.id).state, 'working');
   assert.deepEqual(mgr.news(), [], 'answered on its row: nothing left to tell');
   assert.ok(!mgr.answer(a.id, true), 'nothing left to answer');
+  // "Skip Allow prompts" on: a plain yes/no is answered, one marked `always` still waits for them.
+  config.skipAllow = () => true;
+  c.emit('message', { t: 'ask', id: 4, question: 'Run `npm install`?' });
+  assert.deepEqual(c.sent.at(-1), { t: 'reply', id: 4, value: true });
+  c.emit('message', { t: 'ask', id: 5, question: 'Run `rm -rf "$X"`?', always: true });
+  assert.equal(c.sent.at(-1).id, 4, 'not answered for them');
+  assert.equal(mgr.get(a.id).state, 'waiting');
+  assert.ok(mgr.answer(a.id, true));
+  delete config.skipAllow;
   // Finishing: the result, history.md and index.md.
   fs.writeFileSync(path.join(a.dir, 'files', 'index.html'), '<h1>Woof</h1>');
   const result = checkFinish({ outcome: 'Made a one-page site for Woof Co.', files: [{ path: 'files/index.html', what: 'the page' }] }, { dir: a.dir }).result;
@@ -441,6 +450,20 @@ assert.match(agentSystem('maker', { dir: '/x', returns: 'answer' }), /report is 
   const failing = holdAfterLaunch([{ name: 'send_agent', execute: async () => { throw new Error('no model'); } }, { name: 'draw', execute: async () => 'drawn' }], () => 3);
   await assert.rejects(failing[0].execute({}), /no model/);
   assert.equal(await failing[1].execute({}), 'drawn', 'a launch that failed holds nothing back');
+  // Tools added later (a connected app's own, mcp_*) go by the same launch, however often the list is made again.
+  let now = 1; const did = [];
+  const hold = launchHold(() => now), tool = (name) => ({ name, execute: async () => { did.push(name); return 'ok'; } });
+  const [launch] = hold([tool('send_agent')]), [early] = hold([tool('mcp_mail_send')]);
+  await launch.execute({});
+  const [late] = hold([tool('mcp_mail_list')]);
+  for (const t of [early, late]) assert.match(await t.execute({}), /^Not done: an agent just launched/, t.name);
+  assert.deepEqual(did, ['send_agent']);
+  now = 2;
+  assert.equal(await late.execute({}), 'ok');
+  // The sidekick gives both lists one hold.
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /\nholdLaunched\(tools\);/);
+  assert.match(side, /wrap: \(arr\) => guardTools\(holdLaunched\(arr\),/);
 }
 
 // Handoffs carry the user's exact words: into the agent's brief, into steering, and back in the news.

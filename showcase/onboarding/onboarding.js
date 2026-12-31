@@ -23,11 +23,12 @@
   };
   const sidekick = Jarvis.ditherKit({
     id: 'guide', label: 'Guide', matrix: true, pixel: 1.3, glow: 0.55, speed: 80,
-    pal: [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]],
+    pal: Jarvis.theme?.pal ?? [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]],
     // busy: no random acts; pose: whatever the current step wants, except while acting something out.
     // calm while a quip is up: the act keeps its gesture but drops its icon, which would sit on the bubble.
     plugin: (kit) => { K = kit; return { busy: () => true, calm: () => !!quipText && clock < quipUntil, pose: () => (clock < actUntil ? null : poseFn?.(clock) ?? null) }; },
   }).create(env);
+  Jarvis.onTheme?.((t) => sidekick.setPalette?.(t.pal));
   const m = sidekick.mover;
   sidekick.vanish(null, true);
 
@@ -154,7 +155,8 @@
   const ACC_MOD = { Control: 'control', Alt: 'option', Shift: 'shift', Command: 'command' };
   const keyLabel = (code) => code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Arrow/, '') .replace('Backquote', '`').replace('Minus', '-').replace('Equal', '=').replace('BracketLeft', '[').replace('BracketRight', ']').replace('Backslash', '\\').replace('Semicolon', ';').replace('Quote', "'").replace('Comma', ',').replace('Period', '.').replace('Slash', '/');
   const capsFor = (mods, key) => [...[...mods].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b)).map((x) => MOD[x]), ...(key ? [keyLabel(key)] : [])];
-  const accelCaps = (accel) => { const parts = accel.split('+'); return capsFor(parts.slice(0, -1).map((p) => ACC_MOD[p]), parts.at(-1)); };
+  const accelCaps = (accel) => { const parts = accel.split('+'); return capsFor(parts.slice(0, -1).map((p) => ACC_MOD[p]).filter(Boolean), parts.at(-1)); };
+  const keyCaps = (v) => (Array.isArray(v) ? capsFor(v) : typeof v === 'string' && v !== 'off' ? accelCaps(v) : []);
   const TRAY_SVG = '<svg class="trayicon" viewBox="0 0 36 36" aria-hidden="true" fill="currentColor"><rect x="30" y="3" width="2" height="2"/><rect x="27" y="6" width="2" height="2"/><rect x="30" y="6" width="2" height="2"/><rect x="33" y="6" width="2" height="2"/><rect x="30" y="9" width="2" height="2"/><rect x="6" y="12" width="2" height="2"/><rect x="9" y="12" width="2" height="2"/><rect x="12" y="12" width="2" height="2"/><rect x="15" y="12" width="2" height="2"/><rect x="3" y="15" width="2" height="2"/><rect x="6" y="15" width="2" height="2"/><rect x="9" y="15" width="2" height="2"/><rect x="12" y="15" width="2" height="2"/><rect x="15" y="15" width="2" height="2"/><rect x="18" y="15" width="2" height="2"/><rect x="0" y="18" width="2" height="2"/><rect x="3" y="18" width="2" height="2"/><rect x="9" y="18" width="2" height="2"/><rect x="12" y="18" width="2" height="2"/><rect x="18" y="18" width="2" height="2"/><rect x="21" y="18" width="2" height="2"/><rect x="0" y="21" width="2" height="2"/><rect x="3" y="21" width="2" height="2"/><rect x="9" y="21" width="2" height="2"/><rect x="12" y="21" width="2" height="2"/><rect x="18" y="21" width="2" height="2"/><rect x="21" y="21" width="2" height="2"/><rect x="0" y="24" width="2" height="2"/><rect x="3" y="24" width="2" height="2"/><rect x="6" y="24" width="2" height="2"/><rect x="9" y="24" width="2" height="2"/><rect x="12" y="24" width="2" height="2"/><rect x="15" y="24" width="2" height="2"/><rect x="18" y="24" width="2" height="2"/><rect x="21" y="24" width="2" height="2"/><rect x="3" y="27" width="2" height="2"/><rect x="6" y="27" width="2" height="2"/><rect x="9" y="27" width="2" height="2"/><rect x="12" y="27" width="2" height="2"/><rect x="15" y="27" width="2" height="2"/><rect x="18" y="27" width="2" height="2"/><rect x="6" y="30" width="2" height="2"/><rect x="9" y="30" width="2" height="2"/><rect x="12" y="30" width="2" height="2"/><rect x="15" y="30" width="2" height="2"/></svg>';
   const capsEl = (caps) => { const s = el('span', { className: 'caps' }); for (const c of caps) s.append(el('kbd', { className: 'px cap', textContent: c })); return s; };
   const fillCaps = (node, caps) => { node.replaceChildren(...caps.map((c) => el('kbd', { className: 'px cap', textContent: c }))); };
@@ -172,7 +174,7 @@
         const vm = state?.voiceModel;
         if (!state?.voice || !vm) return [];
         return [
-          { id: 'mic', title: 'Microphone', desc: this.sys.input === false ? 'No microphone found yet. Plug one in.' : 'So you can talk to me.', pane: 'privacy-microphone' },
+          ...(vm.unsupported ? [] : [{ id: 'mic', title: 'Microphone', desc: this.sys.input === false ? 'No microphone found yet. Plug one in.' : 'So you can talk to me.', pane: 'privacy-microphone' }]),
           { id: 'voice', title: 'My voice', desc: vm.status === 'error' ? vm.error : vm.status === 'downloading' ? `Downloading ${vm.size}. You can keep going.` : vm.status === 'ready' ? `Speech stays on ${thisPC()}.` : `One-time download, ${vm.size}. Speech stays on this PC.` },
         ];
       }
@@ -194,8 +196,8 @@
       if (id === 'screen' && this.sys.screen === 'granted') return this.shot === 'ok' ? 'granted' : 'unknown';
       return this.sys[id] ?? 'unknown';
     },
-    // A voice download that's under way counts: it carries on after the guide closes.
-    done() { return this.rows().every((r) => this.status(r.id) === 'granted' || (r.id === 'voice' && state.voiceModel.status === 'downloading')); },
+    // A voice download that's under way counts: it carries on after the guide closes. So does voice that can't run here.
+    done() { return this.rows().every((r) => this.status(r.id) === 'granted' || (r.id === 'voice' && (state.voiceModel.status === 'downloading' || state.voiceModel.unsupported))); },
     async allow(r) {
       if (r.id === 'voice') { send({ type: 'ob_voice_model' }); act('hype'); quip('Downloading! Keep going', 3); return; }
       this.waiting = r.id; this.asked[r.id] = true; this.render();
@@ -251,6 +253,7 @@
         let side;
         if (r.id === 'voice' && st === 'granted') side = okMark('Ready');
         else if (r.id === 'voice' && state.voiceModel.status === 'downloading') side = dlMeter(state.voiceModel);
+        else if (r.id === 'voice' && state.voiceModel.unsupported) side = el('span'); // nothing to retry
         else if (r.id === 'voice') side = el('button', { className: `px btn ${state.voiceModel.status === 'error' ? 'ghost' : 'primary'}`, type: 'button', textContent: state.voiceModel.status === 'error' ? 'Retry' : 'Download', onclick: () => this.allow(r) });
         else if (r.id === 'screen' && this.shot === 'checking') side = el('span', { className: 'waiting', textContent: 'Checking…' });
         else if (r.id === 'screen' && this.shot === 'failed') side = el('span', { className: 'pair' },
@@ -537,9 +540,9 @@
   });
 
   // ---------------------------------------------------------------- step 3: how replies come
-  // Text only, or Voice + text (spoken with Fish Audio, Gemini or VoiceStudio). Fish Audio and Gemini need the user's
+  // Text only, or Voice + text (spoken with Fish Audio, Gemini, ElevenLabs or VoiceStudio). The first three need the user's
   // own key: picking one opens the field, and the key is checked before voice turns on. VoiceStudio runs on this
-  // computer and needs no key, only to be open: its status shows instead, with Check again. With Gemini and
+  // computer and needs no key, only to be open: its status shows instead, with Check again. With Gemini, ElevenLabs and
   // VoiceStudio there's also a voice to choose (Fish Audio's comes with the look).
   // link: where a key comes from. Gemini's is Google AI Studio's key page.
   // Ken's Fish Audio affiliate link (sign-up lands on their site; keys are under Developers). It's disclosed in
@@ -548,7 +551,9 @@
   const TTS = {
     fish: { name: 'Fish Audio', link: FISH_URL, get: 'Get a free key (affiliate link)', note: 'Spoken replies are billed to your own Fish Audio account.', send: 'ob_fishkey' },
     gemini: { name: 'Gemini', link: 'https://aistudio.google.com/apikey', get: 'Get a free key', note: 'Spoken replies are billed to your own Google AI Studio account.', send: 'ob_geminikey' },
+    elevenlabs: { name: 'ElevenLabs', link: 'https://elevenlabs.io/app/settings/api-keys', get: 'Get a key', note: 'Spoken replies are billed to your own ElevenLabs account.', send: 'ob_elevenlabskey' },
     voicestudio: { name: 'VoiceStudio', local: true },
+    pyttsx3: { name: 'Offline', noKey: true }, // offered only where it works
   };
   // A row on this step coming or going: grows into its room and fades in, or the reverse, rather than popping.
   function showRow(n, on) {
@@ -585,7 +590,7 @@
       const mode = replies.mode(), on = replies.on(), t = TTS[replies.tts()];
       const CARDS = [
         ['text', 'Text only', 'Answers in my bubbles'],
-        ['voice', 'Voice + text', on ? 'Voice is on' : mode === 'voice' ? (t.local ? 'Needs VoiceStudio open' : `Needs a ${t.name} key`) : 'Said out loud too'],
+        ['voice', 'Voice + text', on ? 'Voice is on' : mode === 'voice' ? (t.local ? 'Needs VoiceStudio open' : t.noKey ? "Isn't working here" : `Needs your ${t.name} key`) : 'Said out loud too'],
       ];
       $('replies').replaceChildren(...CARDS.map(([id, name, sub]) => {
         const checked = mode === id;
@@ -598,24 +603,24 @@
       const saved = replies.hasKey();
       if (!saved || mode !== 'voice') replies.changing = false;
       showRow($('tts-row'), mode === 'voice');
-      look.radios('tts', Object.entries(TTS).map(([id, x]) => [id, x.name]), replies.tts(), replies.provider);
+      look.radios('tts', Object.entries(TTS).filter(([id]) => id !== 'pyttsx3' || state?.pyttsx3Key || replies.tts() === id).map(([id, x]) => [id, x.name]), replies.tts(), replies.provider);
       // VoiceStudio: ready (and its engine), or exactly why not.
       const vs = t.local && state?.tts === replies.tts() ? state?.studio : null;
       showRow($('studio-row'), mode === 'voice' && !!t.local);
       $('studio-status').textContent = !vs || vs.checking ? 'Checking VoiceStudio…' : vs.ok ? `VoiceStudio is ready${vs.engine ? ` · ${vs.engine}` : ''}` : vs.message || "VoiceStudio isn't available.";
       $('studio-status').className = vs && !vs.checking && !vs.ok ? 'bad' : '';
       // The voices, once it can speak: Gemini's ("Kore · Firm"), or the ones saved in VoiceStudio.
-      showRow($('gvoice-row'), mode === 'voice' && t !== TTS.fish && saved);
-      const voices = t.local ? [{ id: 'default', label: 'Engine default' }, ...(vs?.voices ?? []).map((v) => ({ id: v.id, label: v.name }))]
+      showRow($('gvoice-row'), mode === 'voice' && t !== TTS.fish && !t.noKey && saved && (t !== TTS.elevenlabs || !!state?.elevenVoices?.length));
+      const voices = t === TTS.elevenlabs ? (state?.elevenVoices ?? []).map((v) => ({ id: v.id, label: v.name })) : t.local ? [{ id: 'default', label: 'Engine default' }, ...(vs?.voices ?? []).map((v) => ({ id: v.id, label: v.name }))]
         : (state?.geminiVoices ?? []).map((v) => ({ id: v.id, label: `${v.id} · ${v.style}` }));
       const list = JSON.stringify(voices);
       if ($('gvoice').dataset.list !== list) { $('gvoice').dataset.list = list; $('gvoice').replaceChildren(...voices.map((v) => el('option', { value: v.id, textContent: v.label }))); }
-      const picked = t.local ? vs?.voice ?? 'default' : state?.geminiVoice;
+      const picked = t.local ? vs?.voice ?? 'default' : t === TTS.elevenlabs ? state?.elevenVoice : state?.geminiVoice;
       if (picked) $('gvoice').value = picked;
       $('fish-link').textContent = t.get ?? '';
       $('fish-note').textContent = t.note ?? '';
-      showRow($('fish-form'), mode === 'voice' && !t.local && (!saved || replies.changing));
-      showRow($('fish-change'), saved && mode === 'voice' && !t.local);
+      showRow($('fish-form'), mode === 'voice' && !t.local && !t.noKey && (!saved || replies.changing));
+      showRow($('fish-change'), saved && mode === 'voice' && !t.local && !t.noKey);
       // Gemini can already be speaking with the key added for the AI in the step before.
       $('fish-change').textContent = replies.changing ? 'Keep my current key' : replies.tts() === 'gemini' && state?.geminiShared ? 'Using your Gemini AI key. Use a different one' : 'Change key';
       $('fish-label').textContent = replies.changing ? `New ${t.name} API key` : `${t.name} API key`;
@@ -650,14 +655,14 @@
         send({ type: 'ob_replies', mode: id });
       }
       replies.render();
-      if (id === 'voice' && !replies.hasKey() && !TTS[replies.tts()].local) { $('fish-input').focus(); quip(`Got a ${TTS[replies.tts()].name} key?`, 3); }
+      if (id === 'voice' && !replies.hasKey() && TTS[replies.tts()].send) { $('fish-input').focus(); quip(`Got your ${TTS[replies.tts()].name} key?`, 3); }
     },
     // One with a key saved (or VoiceStudio, which checks itself) speaks straight away; the others ask for a key first.
     provider(p) {
       replies.prov = p; replies.changing = false; $('fish-error').hidden = true; $('fish-input').value = '';
       if (replies.hasKey(p) || TTS[p].local) send({ type: 'ob_tts', provider: p });
       replies.render();
-      if (!replies.hasKey(p) && !TTS[p].local) { $('fish-input').focus(); quip(`Got a ${TTS[p].name} key?`, 3); }
+      if (!replies.hasKey(p) && TTS[p].send) { $('fish-input').focus(); quip(`Got your ${TTS[p].name} key?`, 3); }
     },
     onFish(msg) {
       replies.saving = false;
@@ -690,6 +695,7 @@
     const v = $('gvoice').value;
     if (replies.live()) { state.liveVoice = v; send({ type: 'ob_livevoice', voice: v }); }
     else if (TTS[replies.tts()].local) { if (state.studio) state.studio.voice = v === 'default' ? null : v; send({ type: 'ob_studiovoice', voice: v }); }
+    else if (replies.tts() === 'elevenlabs') { state.elevenVoice = v; send({ type: 'ob_elevenvoice', voice: v }); }
     else { state.geminiVoice = v; send({ type: 'ob_geminivoice', voice: v }); }
   });
   $('find-show').addEventListener('click', () => { invoke('open_settings', { pane: 'taskbar' }); quip('Switch me on under Other system tray icons', 4); });
@@ -709,7 +715,7 @@
   // Windows: no Win key (letting go of it opens Start) and no Alt+Shift (it switches keyboard layout).
   const PC_CHORDS = [['control', 'option'], ['control', 'shift']];
   const chords = () => (isMac() ? MAC_CHORDS : PC_CHORDS);
-  const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+  const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x) => b.includes(x));
   const voice = {
     level: 0, target: 0, bars: [], listening: false,
     drawMeter(dt) {
@@ -768,7 +774,7 @@
       }));
       // Type to me: a quick tap of a pair. Picking the pair the other shortcut has swaps the two (the sidecar does it).
       $('write-chords').replaceChildren(...chords().map((c) => {
-        const on = !!k.write && same(c, k.write);
+        const on = Array.isArray(k.write) && same(c, k.write);
         const b = el('button', { className: 'px chord', type: 'button', role: 'radio', tabIndex: on ? 0 : -1 }, capsEl(capsFor(c)));
         b.setAttribute('aria-checked', String(on));
         b.setAttribute('aria-label', `Tap ${c.map((x) => (isMac() ? x[0].toUpperCase() + x.slice(1) : PC_MOD[x])).join(' and ')}`);
@@ -776,16 +782,16 @@
         return b;
       }));
       keys.tryLabel();
-      $('snap-line').hidden = !canSnap() || !k.snap;
+      $('snap-line').hidden = !canSnap() || !k.snap || k.snap === 'off';
       $('draw-tip').hidden = !canCircle();
-      for (const w of ['summon', 'snap']) if (keys.recording !== w && k[w]) fillCaps($(`${w}-caps`), accelCaps(k[w]));
+      for (const w of ['summon', 'snap']) if (keys.recording !== w) fillCaps($(`${w}-caps`), k[w] && k[w] !== 'off' ? accelCaps(k[w]) : ['Off']);
       nav();
     },
     // Wayland: one line per command, with a Copy button (drawn again only when the commands change, so focus stays).
     // The command itself shows only if copying fails, so it can be copied by hand.
     bound: '',
     renderBind(b) {
-      const list = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['list', 'Your list'], ['panel', 'My panel']];
+      const list = [['talk', 'Talk to me'], ['summon', 'Show or hide me'], ['ask', 'Ask me'], ['new', 'New chat'], ['list', 'Your list'], ['panel', 'My panel']];
       const sig = JSON.stringify(b);
       if (keys.bound === sig) return;
       keys.bound = sig;
@@ -798,12 +804,13 @@
     tryLabel() {
       const k = state?.keys, vm = state?.voiceModel; if (!k) return;
       const tl = $('try-label');
-      if (!isMac() && vm && vm.status !== 'ready') tl.replaceChildren(vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
+      if (!isMac() && vm && vm.status !== 'ready') tl.replaceChildren(vm.unsupported ? 'Voice needs a newer processor, so you type to me.' : vm.status === 'downloading' ? `Try it once my voice has downloaded (${pctOf(vm)}%).` : 'Download my voice in step 2 to try it.');
       // Once talking worked, the next try teaches drawing (circle something while holding the keys).
-      else if (canCircle() && keys.heard && !keys.drew) tl.replaceChildren('Now hold ', capsEl(capsFor(k.talk)), ' and circle something as you ask');
+      else if (canCircle() && keys.heard && !keys.drew && k.talk && k.talk !== 'off') tl.replaceChildren('Now hold ', capsEl(keyCaps(k.talk)), ' and circle something as you ask');
       // Wayland: a button stands in for the talk shortcut, which may not be bound yet.
       else if (bind()) tl.replaceChildren('Try it: ', el('button', { className: 'px btn ghost', type: 'button', textContent: voice.listening ? 'Send' : 'Talk', onclick: () => send({ type: 'cli', action: 'talk' }) }), voice.listening ? '' : ' and say hi');
-      else tl.replaceChildren('Try it: hold ', capsEl(capsFor(k.talk)), ' and say hi');
+      else if (!k.talk || k.talk === 'off') tl.textContent = 'Talk shortcut is off (turn it on in Shortcuts anytime).';
+      else tl.replaceChildren('Try it: hold ', capsEl(keyCaps(k.talk)), ' and say hi');
     },
     record(which) {
       if (keys.recording) keys.stop();
@@ -830,7 +837,7 @@
   const penDemo = {
     t: 0, eye: null, keysFor: '',
     LOOP: 6, START: 0.4, DRAW: 1.7,
-    on: () => at('keys') && canCircle() && !!state?.voice && !keys.recording && !voice.listening && !sidekick.hidden,
+    on: () => at('keys') && canCircle() && !!state?.voice && !keys.recording && !voice.listening && !sidekick.hidden && !!state?.keys?.talk && state.keys.talk !== 'off',
     // A hand-drawn loop: starts top left, goes clockwise, a little wobbly, and overlaps its start before it closes.
     points(r) {
       const pts = [], a0 = -2.3, span = Math.PI * 2 + 0.35, n = 80;
@@ -847,8 +854,8 @@
       // A new go waits until the speech bubble is gone: the loop runs round where it sits.
       if (!reduced.matches && penDemo.t === 0 && quipText && clock < quipUntil + 0.3) { box.hidden = true; penDemo.eye = null; return; }
       box.hidden = false;
-      const caps = capsFor(state.keys.talk).join('');
-      if (penDemo.keysFor !== caps) { penDemo.keysFor = caps; fillCaps($('pen-keys'), capsFor(state.keys.talk)); }
+      const caps = keyCaps(state.keys.talk).join('');
+      if (penDemo.keysFor !== caps) { penDemo.keysFor = caps; fillCaps($('pen-keys'), keyCaps(state.keys.talk)); }
       const still = reduced.matches;
       penDemo.t = still ? penDemo.START + penDemo.DRAW + 0.5 : penDemo.t + dt >= penDemo.LOOP ? 0 : penDemo.t + dt;
       const t = penDemo.t, pts = penDemo.points((K?.R ?? 50) * 1.6);
@@ -991,10 +998,10 @@
       const recap = $('recap');
       recap.replaceChildren();
       const b = bind();
-      if (state?.voice && k) recap.append(el('dt', {}, capsEl(b ? ['Your talk key'] : capsFor(k.talk))), el('dd', { textContent: b ? 'Press to talk to me, again to send' : canCircle() ? 'Hold to talk to me. Circle something to mark it' : 'Hold to talk to me' }));
-      if (k?.write && !b) recap.append(el('dt', {}, capsEl(capsFor(k.write))), el('dd', { textContent: 'Tap, then type to me' }));
-      if (k) recap.append(el('dt', {}, capsEl(b ? ['Your show key'] : accelCaps(k.summon))), el('dd', { textContent: 'Show or hide me' }));
-      if (k?.snap && canSnap()) recap.append(el('dt', {}, capsEl(accelCaps(k.snap))), el('dd', { textContent: 'Ask about an area of the screen' }));
+      if (state?.voice && k && (b || (k.talk && k.talk !== 'off'))) recap.append(el('dt', {}, capsEl(b ? ['Your talk key'] : keyCaps(k.talk))), el('dd', { textContent: b ? 'Press to talk to me, again to send' : canCircle() ? 'Hold to talk to me. Circle something to mark it' : 'Hold to talk to me' }));
+      if (k?.write && k.write !== 'off' && !b) recap.append(el('dt', {}, capsEl(keyCaps(k.write))), el('dd', { textContent: Array.isArray(k.write) ? 'Tap, then type to me' : 'Type to me' }));
+      if (k && (b || (k.summon && k.summon !== 'off'))) recap.append(el('dt', {}, capsEl(b ? ['Your show key'] : accelCaps(k.summon))), el('dd', { textContent: 'Show or hide me' }));
+      if (k?.snap && k.snap !== 'off' && canSnap()) recap.append(el('dt', {}, capsEl(accelCaps(k.snap))), el('dd', { textContent: 'Ask about an area of the screen' }));
       const tray = el('span', { className: 'caps' }); const cap = el('kbd', { className: 'px cap' }); cap.innerHTML = TRAY_SVG; tray.append(cap);
       recap.append(el('dt', {}, tray), el('dd', { textContent: isMac() ? 'Everything else, in the menu bar' : 'Everything else, in the system tray' }));
       // Windows keeps tray icons at the bottom right, and new ones start hidden behind the ^ arrow.
@@ -1386,8 +1393,8 @@
     if (!reduced.matches) { sidekick.vanish('materialize'); await wait(700); }
     if (MODE === 'chat') return invoke('guide_close');
     send({ type: 'ob_done' });
-    const canTalk = state?.voice && state.keys && (isMac() || state.voiceModel?.status === 'ready');
-    const talk = canTalk ? capsFor(state.keys.talk).join(isMac() ? '' : '+') : null;
+    const canTalk = state?.voice && state.keys && (bind() || (state.keys.talk && state.keys.talk !== 'off')) && (isMac() || state.voiceModel?.status === 'ready');
+    const talk = canTalk ? keyCaps(state.keys.talk).join(isMac() ? '' : '+') : null;
     const where = isMac() ? 'click my icon up here' : isLinux() ? "open my tray icon's menu" : 'click my icon down here';
     const how = bind() ? 'Press your talk shortcut to talk' : `Hold ${talk} to talk`;
     invoke('onboarding_finish', { text: talk ? `Here I am! ${how}, or ${where} anytime.` : `Here I am! ${where[0].toUpperCase()}${where.slice(1)} anytime.` });
@@ -1412,9 +1419,14 @@
         quip(msg.ok ? 'Copied!' : "Couldn't copy. Select it instead?");
         break;
       }
+      case 'theme': {
+        Jarvis.setTheme?.(msg.theme);
+        break;
+      }
       case 'state': {
         const first = !state;
         state = msg;
+        if (msg.theme) Jarvis.setTheme?.(msg.theme);
         $('lite-switch').setAttribute('aria-checked', String(!!msg.lite));
         if (Jarvis.sfx) Jarvis.sfx.enabled = msg.sound !== false;
         if (first) { sidekick.setLook?.(msg.look); sidekick.setForm?.(msg.size); }
@@ -1439,6 +1451,7 @@
       case 'keys':
         if (state) state.keys = msg.keys;
         if (msg.error) { showError('keys-error', msg.error, msg.copy); quip('Hmm, taken.'); }
+        else if (msg.warn) showError('keys-error', msg.warn);
         else $('keys-error').hidden = true;
         keys.render();
         break;
@@ -1450,7 +1463,7 @@
       case 'mode': if (msg.mode === 'chat' && !at('chat')) { const i = STEPS.findIndex((s) => s.name === 'chat'); if (i >= 0) go(i); } break;
       case 'voice_model':
         if (!state) break;
-        state.voiceModel = { status: msg.status, done: msg.done, total: msg.total, error: msg.error, size: msg.size };
+        state.voiceModel = { status: msg.status, done: msg.done, total: msg.total, error: msg.error, size: msg.size, unsupported: msg.unsupported };
         if (at('perms')) perms.progress();
         if (at('keys')) keys.tryLabel();
         break;
@@ -1478,7 +1491,7 @@
       bind: q.get('session') === 'wayland' ? Object.fromEntries(['summon', 'talk', 'ask', 'list', 'panel'].map((k) => [k, `'/home/sam/Apps/Jarvis 0.1.33.AppImage' --${k}`])) : null,
       // &voicemode=live: Live picked in an earlier run (the Gemini key field shows straight away).
       voiceMode: q.get('voicemode') === 'live' ? 'live' : 'classic', liveOk: (q.get('platform') || 'darwin') === 'darwin',
-      tts: q.get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: q.get('gemini') === '1', geminiVoice: 'Kore', liveVoice: 'Kore',
+      pyttsx3Key: q.has('offline'), tts: ['gemini', 'elevenlabs', 'pyttsx3'].includes(q.get('tts')) ? q.get('tts') : 'fish', geminiKey: q.get('gemini') === '1', geminiVoice: 'Kore', liveVoice: 'Kore',
       geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
       keys: q.get('platform') === 'win32' ? { talk: ['control', 'option'], write: ['control', 'shift'], summon: 'Control+Shift+KeyS', snap: 'Control+Shift+KeyA' } : { talk: ['control', 'option'], write: win ? ['control', 'shift'] : ['option', 'command'], summon: 'Control+Alt+KeyS', snap: 'Control+Alt+KeyA' }, connected: null,
       voiceModel: win ? { status: q.get('model') || 'missing', done: q.get('model') === 'downloading' ? 281601575 : 0, total: 670479942, error: q.get('model') === 'error' ? 'Download failed. Check your internet.' : null, size: '670 MB' } : null,
@@ -1530,11 +1543,12 @@
         }, 900);
       } else if (m.type === 'ob_voicemode') { st.voiceMode = m.mode === 'live' ? 'live' : 'classic'; reply({ ...st }); }
       else if (m.type === 'ob_replies') { st.replies = m.mode; reply({ ...st }); reply({ kind: 'say', text: m.mode === 'voice' ? 'Voice is on!' : 'Text only from now on.' }, 50); }
-      else if (m.type === 'ob_fishkey' || m.type === 'ob_geminikey') {
+      else if (/^ob_(fish|gemini|elevenlabs)key$/.test(m.type)) {
         // A key of "bad" is refused, like a wrong one.
-        const p = m.type === 'ob_geminikey' ? 'gemini' : 'fish';
+        const p = m.type.slice(3, -3);
+        if (p === 'elevenlabs') Object.assign(st, { elevenVoices: [{ id: 'v1', name: 'Ann' }, { id: 'v2', name: 'My cloned voice' }], elevenVoice: 'v1' });
         setTimeout(() => {
-          if (m.key === 'bad') return window.__onboard?.({ kind: 'fish', ok: false, error: `That key didn't work. Copy it again from ${p === 'gemini' ? 'aistudio.google.com' : 'fish.audio'} and retry.` });
+          if (m.key === 'bad') return window.__onboard?.({ kind: 'fish', ok: false, error: `That key didn't work. Copy it again from ${{ gemini: 'aistudio.google.com', elevenlabs: 'elevenlabs.io' }[p] ?? 'fish.audio'} and retry.` });
           Object.assign(st, { [`${p}Key`]: true, tts: p, replies: 'voice' }); window.__onboard?.({ kind: 'fish', ok: true }); window.__onboard?.({ ...st });
         }, 900);
       } else if (m.type === 'ob_tts') {

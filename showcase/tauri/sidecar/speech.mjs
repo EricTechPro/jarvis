@@ -78,27 +78,39 @@ const SENTENCE_START = /(?:^|[.!?…]["'”’)]*)\s*$/;
 // The body's emote tags set the tone of what follows when the model gave none.
 export const EMOTE_TONE = { hype: '[excited]', upset: '[frustrated]', motivate: '[encouraging]', wave: '[warm]', remind: '[serious]' };
 
+// Some models wrap a cue in braces ("{[plain tone]} Hi", "{warm} Hi"). The braces come off, so it's treated as the cue
+// it is. Other braces (code, {name}) stay.
+const BRACED = /\{\s*(\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]|[a-z]+(?:[ ,-]+[a-z]+){0,3})\s*\}/gi;
+export const unbrace = (text) => String(text ?? '').replace(BRACED, (m, inner) => {
+  if (inner.startsWith('[')) return inner.toLowerCase();
+  return IS_CUE.test(`[${inner}]`) || /\stone$/i.test(inner) ? `[${inner.toLowerCase()}]` : m;
+});
+const BRACE_OPEN = /\{\s*\[?[a-z ,-]*\]?\s*$/i; // the start of one, at the end of a chunk
+
 /** Streaming: drops voice cues from text that's shown, even when a cue is split across chunks. */
 export class CueFilter {
   constructor() { this.held = ''; this.trim = true; this.space = true; this.before = ''; } // before: the end of what's been shown // space: what's been shown so far ends in a space (or is nothing) // trim: drop the spaces a removed cue leaves behind
   push(text) {
-    let s = this.held + text, out = '';
+    let s = unbrace(this.held + text), out = '';
     this.held = '';
-    if (this.trim) { s = s.replace(/^[ \t]+/, ''); if (!s) return ''; this.trim = false; }
+    let open = '';
+    const b = s.lastIndexOf('{');
+    if (b >= 0 && s.length - b <= 44 && BRACE_OPEN.test(s.slice(b))) { open = s.slice(b); s = s.slice(0, b); }
+    if (this.trim) { s = s.replace(/^[ \t]+/, ''); if (!s) { this.held = open; return ''; } this.trim = false; }
     for (;;) {
       const i = s.indexOf('[');
-      if (i < 0) { out += s; return this.shown(out); }
+      if (i < 0) { out += s; this.held = open; return this.shown(out); }
       out += s.slice(0, i);
       const j = s.indexOf(']', i);
       if (j < 0) {
         // Could still become a cue: wait for more (up to the longest cue's length).
-        if (s.length - i <= 40) { this.held = s.slice(i); return this.shown(out); }
+        if (s.length - i <= 40) { this.held = s.slice(i) + open; return this.shown(out); }
         out += s[i]; s = s.slice(i + 1); continue;
       }
       const tag = s.slice(i, j + 1);
       const loose = !IS_CUE.test(tag) && LOOSE.test(tag) && SENTENCE_START.test(this.before + out);
       // A link's "[name](url)" is never a cue: wait to see what follows the "]".
-      if (loose && j + 1 === s.length) { this.held = s.slice(i); return this.shown(out); }
+      if (loose && j + 1 === s.length) { this.held = s.slice(i) + open; return this.shown(out); }
       if (IS_CUE.test(tag) || (loose && s[j + 1] !== '(')) {
         s = s.slice(j + 1);
         // "a. [cue] b" → "a. b": the space before the cue stays, the one after goes (now or in the next chunk).
@@ -129,7 +141,7 @@ function mathWords(s) {
 }
 
 export function speakable(text) {
-  let s = String(text ?? '');
+  let s = unbrace(text);
   s = s.replace(/\[([^\]]*)\]\((?:https?:|mailto:)[^)]*\)/g, '$1') // [name](url) → name
     .replace(/<?\b(?:https?:\/\/|www\.)\S+/gi, (u) => u.match(/[.,!?;:)>]*$/)[0].replace(/>/g, '')) // bare URLs (keep the full stop)
     .replace(/`([^`]*)`/g, (_, c) => (c.length > 24 || /[/\\{}();=<>]|^\S+\.[a-z0-9]{1,5}$/i.test(c) ? '' : c)) // code: short words only
@@ -265,3 +277,18 @@ export function endsWithQuestion(text) {
 export const LISTEN_SECS = [3, 5, 8, 10, 15];
 export const listenWait = (secs) => (LISTEN_SECS.includes(secs) ? secs : 8);
 export const listensAfter = (reply, every) => !!every || endsWithQuestion(reply);
+
+// Reply bubbles and result cards: null keeps their automatic duration; a number is how long to keep them on screen.
+export const REPLY_SECS_MAX = 300;
+export const PANEL_SECS_MAX = 300;
+const displaySecs = (value, max) => {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const secs = Number(value);
+  return Number.isFinite(secs) && secs >= 1 && secs <= max ? secs : null;
+};
+export const replySecs = (value) => displaySecs(value, REPLY_SECS_MAX);
+export const panelSecs = (value) => displaySecs(value, PANEL_SECS_MAX);
+// How large the words in a bubble are (jarvis/agent.js has what each comes to).
+export const BUBBLE_TEXTS = ['normal', 'large', 'larger'];
+export const bubbleText = (value) => (BUBBLE_TEXTS.includes(value) ? value : 'normal');

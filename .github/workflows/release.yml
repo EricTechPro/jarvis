@@ -17,6 +17,8 @@
 # always points at the newest published release. get.sh and get.ps1 download these names:
 #   Jarvis-macos-arm64.dmg  Jarvis-macos-x64.dmg  Jarvis-windows-x64-setup.exe
 #   Jarvis-linux-x64.AppImage  Jarvis-linux-x64.deb  Jarvis-linux-x64.rpm
+# and check them against SHA256SUMS, which the checksums job writes. If you replace a file on a draft by hand, run
+# `sha256sum Jarvis-*` again and replace SHA256SUMS too, or the installers will refuse the new file.
 name: Release
 
 on:
@@ -64,9 +66,9 @@ jobs:
         shell: bash
         working-directory: showcase/tauri
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -80,11 +82,12 @@ jobs:
         working-directory: showcase/tauri/sidecar
         run: npm test
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             showcase/tauri/src-tauri -> target
@@ -233,7 +236,7 @@ jobs:
           $alive = -not $run.HasExited
           if ($alive) { taskkill /PID $run.Id /T /F | Out-Null }
           if (-not ($started -and $alive)) {
-            Get-Content (Join-Path $env:USERPROFILE 'Jarvis/Data/logs/sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
+            Get-Content (Join-Path $logs 'sidekick.log') -ErrorAction SilentlyContinue | Select-Object -Last 40
             throw "The installed Jarvis didn't start its sidecar (started: $started, still running: $alive)"
           }
           "The installed Jarvis started its sidecar (pid $($run.Id))"
@@ -329,12 +332,33 @@ jobs:
           printf 'Uploading %s\n' "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber
 
+  # Every file on the draft, so a Linux leg that failed is simply not listed.
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Write SHA256SUMS for the one-line installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then
+            TAG="v$(gh api "repos/$GH_REPO/contents/showcase/tauri/src-tauri/tauri.conf.json?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' | jq -r .version)"
+          fi
+          mkdir files && cd files
+          gh release download "$TAG" -p 'Jarvis-*'
+          sha256sum Jarvis-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+
   manifest:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Write latest.json for the in-app updater
         env:
           GH_TOKEN: ${{ github.token }}

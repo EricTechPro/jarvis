@@ -117,6 +117,7 @@ pub fn app_matches(app: &str, exe: &str, want: &str) -> bool {
 /// commands past every check, and the others hold passwords or security settings.
 pub fn hands_off(exe: &str) -> Option<&'static str> {
     Some(match exe.to_lowercase().as_str() {
+        "" => "an app whose program can't be read", // no name to go by: refuse rather than guess it's safe
         "cmd" => "Command Prompt",
         "powershell" | "powershell_ise" | "pwsh" => "PowerShell",
         "windowsterminal" | "openconsole" => "Windows Terminal",
@@ -128,6 +129,8 @@ pub fn hands_off(exe: &str) -> Option<&'static str> {
         "hyper" => "Hyper",
         "tabby" => "Tabby",
         "warp" => "Warp",
+        "rio" => "Rio",
+        "kitty" => "kitty",
         "putty" => "PuTTY",
         "regedit" => "Registry Editor",
         "mmc" => "Management Console",
@@ -812,6 +815,7 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
         ("cmd++ zooms in, ctrl+end goes to the end", parse_combo("cmd++") == Some((MOD_CTRL | MOD_SHIFT, 0xBB)) && parse_combo("ctrl+end") == Some((MOD_CTRL, 0x23))),
         ("unknown keys fail", parse_combo("cmd+banana").is_none() && parse_combo("").is_none()),
         ("terminals and password apps are hands-off", hands_off("cmd") == Some("Command Prompt") && hands_off("WindowsTerminal").is_some() && hands_off("KeePassXC").is_some()),
+        ("Rio, kitty and an app whose program can't be read are hands-off", hands_off("rio").is_some() && hands_off("kitty").is_some() && hands_off("").is_some()),
         ("everyday apps aren't", hands_off("notepad").is_none() && hands_off("msedge").is_none()),
         ("a guess a few pixels off fits the square", fit_box(&img, 100, 60, Rect::new(25.0, 5.0, 20.0, 20.0), 0) == Some(Rect::new(30.0, 10.0, 20.0, 20.0))),
         ("a loose guess round a small dot fits the dot", fit_box(&img, 100, 60, Rect::new(63.0, 33.0, 20.0, 20.0), 0) == Some(Rect::new(70.0, 40.0, 6.0, 6.0))),

@@ -45,7 +45,8 @@ cd jarvis/showcase/tauri
 ./build.sh
 ```
 
-- Needs Rust, Node.js 22+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+- Talking to it on Windows and Linux needs a processor with AVX2 (Intel Core from 2013, any AMD Ryzen); without one you can still type
+- Building needs Rust, Node.js 24+, [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ## How it works
 
@@ -85,6 +86,16 @@ your-notes/
 ```
 
 - Every chat starts with your `AGENTS.md`
+
+## Connections
+
+An app library (Composio-style) for MCP servers: browse a curated list of services in **Abilities → Connections →
+Browse app library**, search or filter by category, and connect with a click — a browser sign-in for OAuth, a masked
+key field for tokens, or straight away for open servers. You can also just ask: “connect my Linear”, “what can you
+connect to?”. Keys are asked for in a hidden input and live in your OS key store, with the sign-ins, never in
+`mcp.json`. Same safety checks as before, in chat or panel.
+
+- Guide and how to add a server: [docs/MCP_CONNECTORS.md](docs/MCP_CONNECTORS.md)
 
 ## Shortcuts
 
@@ -129,7 +140,11 @@ Risky things start off. Defaults:
 
 ## Settings
 
-- Starters to copy into `~/Jarvis/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Starters to copy into `~/Jarvis/Data/settings.json`: [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Keys don't go in that file. AI sign-ins and AI keys are in `~/.gg/auth.json`; voice and connection keys are in your Keychain (macOS), DPAPI-encrypted (Windows) or in your keyring (Linux)
+- Reply bubbles: set `replySecs` to `1`–`300` seconds, or `null` for automatic reading time (also on the General page)
+- Reply bubble text: set `bubbleText` to `normal`, `large` or `larger` (also on the General page)
+- Results cards: set `panelSecs` to `1`–`300` seconds, or `null` for the automatic 60 seconds (also on the General page)
 
 ---
 

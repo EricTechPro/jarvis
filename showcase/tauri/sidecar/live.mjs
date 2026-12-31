@@ -13,7 +13,7 @@
 //   {type:'toolCall', calls}       [{id, name, args}]; answer with respond()
 //   {type:'toolCancel', ids}       Gemini dropped those calls (you cut in): abort them
 //   {type:'error', reason, message}  reason: key | quota | network | dropped; the call is over
-import { DEFAULT_LIVE_MODEL } from './voicemode.mjs';
+import { DEFAULT_LIVE_MODEL, isBetaLive } from './voicemode.mjs';
 
 export const LIVE_IN_RATE = 16000;
 export const LIVE_OUT_RATE = 24000;
@@ -23,7 +23,8 @@ const RETRIES = 3; // reconnects in a row with nothing heard back before giving 
 export const geminiConnect = (key, load = () => import('@google/genai')) => async (params) => {
   const { GoogleGenAI } = await load();
   // v1alpha on purpose: @google/genai 3.0.0 defaults to v1, which has no Live endpoint (websocket handshake 404s).
-  return new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1alpha' } }).live.connect(params);
+  // The newer models are documented on v1beta.
+  return new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: isBetaLive(params.model) ? 'v1beta' : 'v1alpha' } }).live.connect(params);
 };
 
 export function reasonFor(text) {

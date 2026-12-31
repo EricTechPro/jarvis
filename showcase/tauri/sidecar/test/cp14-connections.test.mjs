@@ -28,6 +28,7 @@ process.env.JARVIS_HANDS = handsFake;
 
 const { startFakeMcp } = await import('./fakemcpserver.mjs');
 const { createMcp, createMcpTools } = await import('../mcp.mjs');
+const { createSignins } = await import('../mcpauth.mjs');
 const LIVE = (await import('../platform.mjs')).canLive(process.platform); // elsewhere a Live pick is refused (livesupport.test.mjs)
 const { checkMcpCall, isYes } = await import('../safety.mjs');
 const { DIR, flushWrites } = await import('../store.mjs');
@@ -51,7 +52,7 @@ const T = toolsOf(mcp);
   assert.match(asked[0].placeholder, new RegExp(`^Connect notes\\? Connect to http://127\\.0\\.0\\.1:\\d+/mcp$`));
   await flushWrites();
   assert.equal(JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8')).mcpServers.notes.url, server.url, 'CP-14 saved');
-  assert.deepEqual(mcp.status().find((s) => s.name === 'notes'), { name: 'notes', remote: true, where: server.url, enabled: true, state: 'connected', toolCount: 2, error: null });
+  assert.deepEqual(mcp.status().find((s) => s.name === 'notes'), { name: 'notes', remote: true, where: server.url, enabled: true, alwaysAllow: false, state: 'connected', toolCount: 2, error: null });
 
   const listed = await T.connection_tools.execute({ server: 'notes' });
   assert.match(listed, /^- search_notes \[read-only\]: Search the notes\n {2}args: \{"type":"object","properties":\{"q":\{"type":"string"\}\},"required":\["q"\]\}/, 'CP-14 list');
@@ -92,7 +93,8 @@ const T = toolsOf(mcp);
 {
   const row = (m, name) => m.status().find((s) => s.name === name);
   let changed = 0;
-  const m = createMcp({ secrets, paths, onChange: () => changed++ }), M = toolsOf(m);
+  const signins = createSignins({ secrets });
+  const m = createMcp({ secrets, paths, signins, onChange: () => changed++ }), M = toolsOf(m);
   const call = (server) => M.use_connection.execute({ server, tool: 'search_notes', args: '{"q":"x"}' });
 
   // gg's client only signs in to servers that aren't on this computer, so these two get made-up https addresses that
@@ -134,13 +136,12 @@ const T = toolsOf(mcp);
   const good = new Set(['old']);
   let down = true;
   const blip = await remote('https://blip.example.com', 'register', { guard: (_, t) => good.has(t), oauth: () => (down ? [503, {}] : (good.add('new'), [200, { access_token: 'new', token_type: 'Bearer', refresh_token: 'r' }])) });
-  const authFile = path.join(os.homedir(), '.gg', 'mcp-auth.json');
-  const signIn = () => { fs.mkdirSync(path.dirname(authFile), { recursive: true }); fs.writeFileSync(authFile, JSON.stringify({ version: 1, servers: { blip: { clientInformation: { client_id: 'c', redirect_uris: [] }, tokens: { access_token: 'old', token_type: 'Bearer', refresh_token: 'r' } } } })); };
-  signIn();
+  const signIn = (name = 'blip') => signins.put(name, { clientInformation: { client_id: 'c', redirect_uris: [] }, tokens: { access_token: 'old', token_type: 'Bearer', refresh_token: 'r' } });
+  await signIn();
   await m.add({ name: 'blip', url: blip.url });
   await call('blip');
   for (const how of ['call', 'sign in']) {
-    signIn(); good.clear(); down = true;
+    await signIn(); good.clear(); down = true;
     await assert.rejects(call('blip'), /for want of a sign-in/, how);
     assert.equal(row(m, 'blip').state, 'needs-login');
     await flushWrites();
@@ -151,9 +152,8 @@ const T = toolsOf(mcp);
     assert.equal(row(m, 'blip').state, 'connected', how);
   }
   // A sign-in taken back for good shows too, in Google's words for it.
-  signIn(); good.clear(); down = false;
   const revoked = await remote('https://revoked.example.com', 'register', { oauth: () => [400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }] });
-  fs.writeFileSync(authFile, fs.readFileSync(authFile, 'utf8').replace('"blip"', '"revoked"'));
+  await signIn('revoked');
   await m.add({ name: 'revoked', url: revoked.url });
   await assert.rejects(call('revoked'), /for want of a sign-in/);
   assert.equal(row(m, 'revoked').state, 'needs-login');
@@ -162,7 +162,7 @@ const T = toolsOf(mcp);
 
   // After a restart, only what no sign-in can fix is still marked; switching it off and on again clears that.
   await flushWrites();
-  const next = createMcp({ secrets, paths });
+  const next = createMcp({ secrets, paths, signins });
   await next.ready();
   assert.deepEqual(['gmail', 'lazy', 'notes'].map((n) => row(next, n).state), ['error', 'connected', 'connected']);
   await assert.rejects((await next.tool('gmail', 'search_notes')).execute({ q: 'x' }), /only lets registered apps/, 'still marked, never blocked');

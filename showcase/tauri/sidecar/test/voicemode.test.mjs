@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, voiceModeOf, setVoiceMode, liveVoiceOf, setLiveVoice } from '../voicemode.mjs';
+import { DEFAULT_VOICE_MODE, DEFAULT_LIVE_MODEL, voiceModeOf, setVoiceMode, liveVoiceOf, setLiveVoice, LIVE_CHOICES, liveModelOf, liveModelChoices, setLiveModel } from '../voicemode.mjs';
 import { GEMINI_VOICES } from '../gemini.mjs';
 
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
@@ -34,11 +34,27 @@ assert.equal(liveVoiceOf(lv, 'Charon'), 'Puck');
 assert.equal(setLiveVoice(lv, 'Nobody', GEMINI_VOICES), false);
 assert.equal(lv.liveVoice, 'Puck');
 
+// The Live model: one of the choices, or whatever id was put in the settings by hand, which is shown and kept.
+assert.deepEqual(LIVE_CHOICES.map((c) => c.id), ['gemini-3.8-live', 'gemini-4-live', 'gemini-live-1']);
+for (const none of [{}, { liveModel: '' }, { liveModel: null }, { liveModel: 7 }]) assert.equal(liveModelOf(none), DEFAULT_LIVE_MODEL);
+assert.deepEqual(liveModelChoices({}), LIVE_CHOICES);
+const own = { liveModel: 'gemini-9-live-preview' };
+assert.equal(liveModelOf(own), 'gemini-9-live-preview');
+assert.deepEqual(liveModelChoices(own).at(-1), { id: 'gemini-9-live-preview', name: 'gemini-9-live-preview', custom: true });
+assert.equal(setLiveModel(own, 'nope'), false);
+assert.equal(own.liveModel, 'gemini-9-live-preview', 'an unknown pick changes nothing');
+assert.equal(setLiveModel(own, 'gemini-live-1'), true);
+assert.equal(own.liveModel, 'gemini-live-1');
+
 // Wiring (sidekick.mjs runs at import, so it is read as text): defaults, menu pick that saves, panel state, panel row.
 const side = src('../sidekick.mjs'), panel = src('../../../panel/panel.js');
 assert.match(side, /voiceMode: DEFAULT_VOICE_MODE/);
 assert.match(side, /liveVoice: null/);
 assert.match(side, /liveModel: DEFAULT_LIVE_MODEL/);
+assert.match(side, /model: liveModelOf\(config\), voice: liveVoiceOf/, 'a call uses the picked model');
+assert.match(side, /liveModel: liveModelOf\(config\), liveModels: liveModelChoices\(config\)/);
+assert.match(side, /id\.startsWith\('livemodel:'\)\) \{ if \(setLiveModel\(config, id\.slice\(10\)\)\) \{ saveConfig\(\); menu\(\); \} \}/);
+assert.match(panel, /act\(`livemodel:\$\{x\}`\)/);
 const branch = side.match(/\/\^voicemode_\(classic\|live\)\$\/\.test\(id\)\)[^\n]*/)?.[0] ?? '';
 assert.match(branch, /switchVoiceMode\(id\.slice\(10\)\)/, 'the menu pick goes through switchVoiceMode');
 const sw = side.slice(side.indexOf('function switchVoiceMode(mode)'), side.indexOf('\n}\n', side.indexOf('function switchVoiceMode(mode)')));

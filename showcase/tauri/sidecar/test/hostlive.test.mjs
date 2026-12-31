@@ -25,6 +25,31 @@ vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/host.js', import.met
 const host = window.__jarvisHost;
 const answers = () => calls.filter(([c, a]) => c === 'sidecar_send' && a.msg.type === 'answer');
 
+host({ kind: 'follow', on: false });
+assert.equal(window.Jarvis.followCursor, false, 'Follow the Cursor off reaches agent.js');
+host({ kind: 'follow', on: true });
+assert.equal(window.Jarvis.followCursor, true);
+
+host({ kind: 'reply_secs', secs: 12.5 });
+assert.equal(window.Jarvis.replySecs, 12.5, 'the overlay receives the custom reply duration');
+host({ kind: 'reply_secs', secs: null });
+assert.equal(window.Jarvis.replySecs, null, 'automatic duration clears the custom value');
+host({ kind: 'reply_secs', secs: 'bad' });
+assert.equal(window.Jarvis.replySecs, null, 'a malformed duration falls back to automatic');
+
+let refits = 0;
+window.Jarvis.notch = { ...window.Jarvis.notch, refit: () => { refits++; } };
+host({ kind: 'bubble_text', size: 'larger' });
+assert.equal(window.Jarvis.bubbleText, 'larger', 'the overlay receives the bubble text size');
+assert.equal(refits, 1, 'an open capsule is fitted to it at once');
+
+host({ kind: 'panel_secs', secs: 12.5 });
+assert.equal(window.Jarvis.panelSecs, 12.5, 'the overlay receives the custom results-card duration');
+host({ kind: 'panel_secs', secs: null });
+assert.equal(window.Jarvis.panelSecs, null, 'automatic duration clears the custom results-card value');
+host({ kind: 'panel_secs', secs: 'bad' });
+assert.equal(window.Jarvis.panelSecs, null, 'a malformed results-card duration falls back to automatic');
+
 host({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
 assert.equal(bubbles.at(-1).opts.placeholder, 'Live · Connecting…');
 host({ kind: 'live', state: 'listening', hint: 'Live · Listening… tap ⌃+⌥ to hang up' });
@@ -85,5 +110,18 @@ assert.ok(bubbles.filter((b) => b.kind === 'listen').every((b) => b.closed), 'ha
   host({ kind: 'esc' });
   assert.deepEqual(sent().at(-1), { type: 'menu', id: 'stop', via: 'esc' });
   assert.ok(!sent().slice(-1).some((m) => m.type === 'live_hangup'));
+
+  // Stage D2: hiding the overlay (summon) during an open Live call hangs up cleanly instead of muting playback
+  // while leaving the microphone open.
+  let voiceStops = 0;
+  window.Jarvis.voiceOut = { playing: () => true, stop: () => { voiceStops++; } };
+  agent.visible = true;
+  calls.length = 0;
+  host({ kind: 'live', state: 'listening', hint: 'Live · Listening…' });
+  host({ kind: 'summon' });
+  assert.deepEqual(sent().at(-1), { type: 'live_hangup', via: 'hide' }, 'summon hide hangs up Live call cleanly');
+  assert.equal(voiceStops, 0, 'does not mute voiceOut directly without hanging up');
+  assert.ok(!sent().some((m) => m.type === 'menu' && m.id === 'stop'), 'does not send Classic stop during Live');
+  host({ kind: 'live', state: 'closed' });
 }
 console.log('host live tests: passed');

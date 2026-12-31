@@ -121,4 +121,79 @@ R.notch.close(); flush(); frames();
   R.notch.close(); flush(); frames(); R.notch.text('a new reply'); frames();
   assert.equal(t.scrollTop, 1000, 'a new reply starts at its newest line');
 }
+// A question longer than the capsule opens at its start (what's asked, who it goes to), says there's more, and scrolls
+// by keyboard too; it's shown exactly as asked, with nothing taken out as Markdown.
+R.notch.close(); flush(); frames();
+{
+  const t = capsule.querySelector('.nc-text'), c = capsule.querySelector('.nc-choices');
+  t.scrollHeight = 1000; t.clientHeight = 140;
+  R.notch.text('a reply before it'); frames();
+  const keys = () => c.children.at(-1).textContent;
+  const h = R.notch.prompt('mail: send__all\nto: a@example.com', ['Allow', "Don't allow"], noop); frames();
+  assert.equal(t.scrollTop, 0, 'from its start');
+  assert.match(keys(), /more/, 'and says there is more');
+  assert.equal(t.children[0].textContent, 'mail: send__all');
+  h.scroll(1);
+  assert.ok(t.scrollTop > 0, 'the arrow keys read on');
+  t.scrollTop = 860; t.fire('scroll');
+  assert.equal(keys(), 'Y or N', 'all of it seen');
+  h.close(); R.notch.text(' more'); frames();
+  assert.equal(t.scrollTop, 1000, 'the reply after it follows its newest line again');
+}
+// A chosen duration replaces the reading-time estimate in the capsule too. Advance its clock instead of waiting.
+R.notch.close(); flush(); frames();
+let clock = performance.now();
+ctx.performance = { now: () => clock };
+const tick = (ms) => { clock += ms; rafs.splice(0).forEach((f) => f(clock)); };
+R.replySecs = 1;
+R.notch.text('Quick reply'); R.notch.done();
+tick(999);
+assert.equal(R.notch.active, true, 'a custom duration does not close early');
+tick(2);
+assert.equal(R.notch.active, false, 'the capsule closes after the chosen seconds');
+flush();
+R.replySecs = 5;
+R.notch.text('Longer reply'); R.notch.done();
+tick(3001);
+assert.equal(R.notch.active, true, 'a custom duration can keep a reply longer than automatic');
+tick(2000);
+assert.equal(R.notch.active, false);
+flush();
+R.replySecs = null;
+R.notch.text('Automatic reply'); R.notch.done();
+tick(2999);
+assert.equal(R.notch.active, true, 'automatic mode keeps at least the reading-time minimum');
+tick(2);
+assert.equal(R.notch.active, false, 'automatic mode still closes the capsule');
+flush();
+R.replySecs = 1;
+R.notch.text('Hover reply'); R.notch.done();
+R.notchHit(100, 20);
+tick(2000);
+assert.equal(R.notch.active, true, 'hovering still pauses the chosen duration');
+R.notchHit(900, 20);
+tick(1001);
+assert.equal(R.notch.active, false, 'it closes after the pointer leaves and the duration passes');
+flush();
+let speaking = true;
+R.voiceOut = { playing: () => speaking, level: () => 0.5 };
+R.notch.text('Spoken reply'); R.notch.done();
+tick(2000);
+assert.equal(R.notch.active, true, 'voice playback still pauses the chosen duration');
+speaking = false;
+tick(1001);
+assert.equal(R.notch.active, false, 'it closes after the voice and the chosen duration');
+delete R.voiceOut;
+// The bubble text size: the words, their lines and the card's width grow together, also while it's open.
+{
+  const last = (k) => capsule.style.set.filter(([n]) => n === k).at(-1)?.[1];
+  R.notch.text('A reply.'); frames(); flush();
+  assert.deepEqual([last('--tz'), last('--bw')], ['1', '440px'], 'the usual size');
+  R.bubbleZoom = () => 1.4; R.notch.refit(); frames();
+  assert.deepEqual([last('--tz'), last('--bw')], ['1.4', '616px'], 'larger words get a wider card');
+  ctx.innerWidth = 500; R.notch.refit(); frames();
+  assert.equal(last('--bw'), '476px', 'never wider than the screen');
+  ctx.innerWidth = 1512; R.bubbleZoom = undefined;
+}
+
 console.log('notch tests: passed');

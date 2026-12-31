@@ -85,7 +85,8 @@ pub(crate) fn set_hit_rects(window: &tauri::WebviewWindow, flat: &[f64]) {
     }
     let w = window.clone();
     let _ = window.run_on_main_thread(move || {
-        let Some(win) = w.gtk_window().ok().and_then(|g| g.window()) else { return };
+        let Ok(top) = w.gtk_window() else { return };
+        let Some(win) = top.window() else { return };
         // GDK works in the same logical pixels as the page.
         let list: Vec<RectangleInt> = rects.iter().map(|&(x, y, w, h)| RectangleInt::new(x, y, w, h)).collect();
         let region = Region::create_rectangles(&list);
@@ -95,6 +96,8 @@ pub(crate) fn set_hit_rects(window: &tauri::WebviewWindow, flat: &[f64]) {
         if !win.screen().is_composited() {
             win.shape_combine_region(Some(&region), 0, 0);
         }
+        // A new shape doesn't repaint by itself, and what was drawn before could stay on screen (#95).
+        top.queue_draw();
     });
 }
 
@@ -142,6 +145,57 @@ pub(crate) fn set_unmanaged(window: &tauri::WebviewWindow, on: bool, focus: bool
         if focus {
             gw.present();
             activate(&w);
+        }
+    });
+}
+
+// ---------- GNOME: an overlay that isn't maximized ----------
+
+fn is_gnome(desktop: Option<&str>) -> bool {
+    desktop.is_some_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("gnome")))
+}
+
+/// GNOME maximizes a window made at almost the size of the screen (Mutter's auto-maximize), and keeps a maximized one
+/// out of its "above" layer, so app windows covered the overlay (#75). There it's unmaximized as soon as that happens,
+/// and put back over the screen it's on, as Mutter changes its place and size. That's asked for each time: it follows
+/// the cursor to other screens (main.rs move_sidekick_to). A few times at most, so the two can't go on undoing each
+/// other. Untested on GNOME itself.
+pub(crate) fn stay_unmaximized(window: &tauri::WebviewWindow) {
+    if !is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
+        return;
+    }
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use gtk::gdk::{prelude::MonitorExt, WindowState};
+        use gtk::prelude::{GtkWindowExt, WidgetExt};
+        let Ok(gw) = win.gtk_window() else { return };
+        let left = std::cell::Cell::new(3u8);
+        gw.connect_window_state_event(move |gw, ev| {
+            if ev.changed_mask().contains(WindowState::MAXIMIZED) {
+                if !ev.new_window_state().contains(WindowState::MAXIMIZED) {
+                    let mon = gw.window().and_then(|w| gw.display().monitor_at_window(&w));
+                    if let Some(at) = mon.map(|m| m.geometry()) {
+                        // The monitor's geometry is in the same units as move_ and resize. A pixel short, as when it
+                        // was made (build_overlays). The default size too: GTK keeps a window that can't be resized
+                        // at least that big, so it couldn't shrink to a smaller screen.
+                        let (w, h) = (at.width(), at.height() - 1);
+                        gw.move_(at.x(), at.y());
+                        gw.set_default_size(w, h);
+                        gw.resize(w, h);
+                    }
+                } else if left.get() > 0 {
+                    left.set(left.get() - 1);
+                    if trace() {
+                        eprintln!("overlay maximized by the desktop: undone");
+                    }
+                    gw.unmaximize();
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        // Already maximized before this was listening.
+        if gw.is_maximized() {
+            gw.unmaximize();
         }
     });
 }
@@ -206,17 +260,26 @@ struct X {
 fn x() -> Option<&'static X> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::ConnectionExt;
-    static X11: OnceLock<Option<X>> = OnceLock::new();
+    static CONN: OnceLock<X> = OnceLock::new();
+    // A failed connect is tried again, at most every 5 s (callers poll every frame), instead of for the whole session.
+    static TRIED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     if session() != Session::X11 {
         return None;
     }
-    X11.get_or_init(|| {
-        let (conn, screen) = x11rb::connect(None).ok()?;
-        let root = conn.setup().roots.get(screen)?.root;
-        let modifiers = conn.get_modifier_mapping().ok().and_then(|c| c.reply().ok()).map(|r| r.keycodes).unwrap_or_default();
-        Some(X { conn, root, modifiers })
-    })
-    .as_ref()
+    if let Some(x) = CONN.get() {
+        return Some(x);
+    }
+    {
+        let mut tried = TRIED.lock().unwrap();
+        if tried.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return None;
+        }
+        *tried = Some(std::time::Instant::now());
+    }
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    let modifiers = conn.get_modifier_mapping().ok().and_then(|c| c.reply().ok()).map(|r| r.keycodes).unwrap_or_default();
+    Some(CONN.get_or_init(|| X { conn, root, modifiers }))
 }
 
 /// The pointer's button and modifier state, whichever window has the keyboard (0 when it can't be read).
@@ -598,7 +661,10 @@ pub(crate) fn launch_command() -> String {
 /// Where a copy installed from a .deb or .rpm gets its update: the package manager owns those files, so the app
 /// can't swap itself as an AppImage can.
 pub(crate) fn open_releases_page() {
-    let _ = std::process::Command::new("xdg-open").arg("https://github.com/EricTechPro/jarvis/releases/latest").stdin(std::process::Stdio::null()).spawn();
+    // Waited on, so it doesn't stay a zombie for the rest of the session.
+    if let Ok(mut c) = std::process::Command::new("xdg-open").arg("https://github.com/EricTechPro/jarvis/releases/latest").stdin(std::process::Stdio::null()).spawn() {
+        std::thread::spawn(move || c.wait());
+    }
 }
 
 #[cfg(test)]
@@ -633,6 +699,15 @@ mod tests {
         assert!(!unmanaged_for(None, None));
         assert!(!unmanaged_for(Some("COSMIC"), Some("0")), "switched off by hand");
         assert!(unmanaged_for(Some("KDE"), Some("1")), "switched on by hand");
+    }
+
+    #[test]
+    fn gnome_is_told_from_the_desktop_list() {
+        assert!(is_gnome(Some("GNOME")));
+        assert!(is_gnome(Some("ubuntu:GNOME")), "Ubuntu's list");
+        assert!(!is_gnome(Some("KDE")));
+        assert!(!is_gnome(Some("COSMIC")));
+        assert!(!is_gnome(None));
     }
 
     #[test]

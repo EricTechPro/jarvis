@@ -8,8 +8,7 @@
 (() => {
   const R = window.Jarvis;
   const css = `
-.rp { --bg: #051214; --panel: #071a1c; --ink: #e8fffa; --ink-2: #b4d8d1; --ink-3: #8ab8b0; --accent: #78ffe2;
-  --line-hi: #2f7c74; --line-hot: #4fbfa9; --s: 2px; --ease: cubic-bezier(.2, .8, .2, 1);
+.rp { --s: 2px; --ease: cubic-bezier(.2, .8, .2, 1);
   --notch: polygon(
     calc(var(--s) * 2) 0, calc(100% - var(--s) * 2) 0, calc(100% - var(--s) * 2) var(--s), calc(100% - var(--s)) var(--s),
     calc(100% - var(--s)) calc(var(--s) * 2), 100% calc(var(--s) * 2), 100% calc(100% - var(--s) * 2),
@@ -18,14 +17,14 @@
     calc(var(--s) * 2) calc(100% - var(--s)), var(--s) calc(100% - var(--s)), var(--s) calc(100% - var(--s) * 2),
     0 calc(100% - var(--s) * 2), 0 calc(var(--s) * 2), var(--s) calc(var(--s) * 2), var(--s) var(--s), calc(var(--s) * 2) var(--s));
   position: fixed; z-index: 5; width: 380px; display: flex; flex-direction: column;
-  background: var(--line-hot); clip-path: var(--notch); padding: 2px; box-sizing: border-box;
-  font: 400 12.5px/1.6 "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; color: var(--ink);
-  filter: drop-shadow(0 0 10px rgba(120, 255, 226, .18)) drop-shadow(0 8px 22px rgba(0, 0, 0, .45));
-  opacity: 0; transform: translateX(-8px) scale(.98); transform-origin: top left;
-  transition: opacity .16s var(--ease), transform .16s var(--ease); pointer-events: auto; cursor: default; }
-.rp.on { opacity: 1; transform: none; }
-.rp-in { background: rgba(5, 18, 20, .97); color: var(--ink); clip-path: var(--notch); display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.rp-head { display: flex; align-items: center; gap: 8px; padding: 9px 8px 8px 14px; border-bottom: 1px solid #12302e; cursor: grab; touch-action: none; user-select: none; }
+  background: var(--line-hot, #4fbfa9); clip-path: var(--notch); padding: 2px; box-sizing: border-box;
+  font: 400 12.5px/1.6 "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; color: var(--ink, #e8fffa);
+  filter: drop-shadow(0 0 10px rgba(var(--accent-rgb, 120, 255, 226), .18)) drop-shadow(0 8px 22px rgba(0, 0, 0, .45));
+  opacity: 0; transform: translateX(-8px) scale(.98); transform-origin: top left; visibility: hidden;
+  transition: opacity .16s var(--ease), transform .16s var(--ease), visibility 0s linear .16s; pointer-events: none; cursor: default; }
+.rp.on { opacity: 1; transform: none; visibility: visible; pointer-events: auto; transition-delay: 0s; }
+.rp-in { background: rgba(var(--bg-rgb, 5, 18, 20), .97); color: var(--ink, #e8fffa); clip-path: var(--notch); display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.rp-head { display: flex; align-items: center; gap: 8px; padding: 9px 8px 8px 14px; border-bottom: 1px solid var(--surface-press, #12302e); cursor: grab; touch-action: none; user-select: none; }
 .rp.drag .rp-head { cursor: grabbing; }
 .rp.drag { transition: none; }
 .rp-dot { width: 6px; height: 6px; background: var(--accent); box-shadow: 0 0 6px var(--accent); flex: none; }
@@ -33,7 +32,7 @@
 .rp-status { flex: 1; font-size: 11px; line-height: 1.3; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rp-x { all: unset; width: 26px; height: 26px; display: grid; place-items: center; color: var(--ink-3); cursor: pointer; flex: none; }
-.rp-x:hover { color: var(--ink); background: #0d2a2a; }
+.rp-x:hover { color: var(--ink); background: var(--surface-hover, #0d2a2a); }
 .rp-x:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .rp-body { overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; min-width: 0; padding: 12px 16px 14px; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; }
 .rp-body > :first-child { margin-top: 0; }
@@ -54,23 +53,24 @@
 .rp-body :dir(rtl) { font-family: "Jarvis Arabic RTL", "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
 .rp-body pre, .rp-body code, .rp-body :dir(rtl) pre, .rp-body :dir(rtl) code { font-family: "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
 .rp-body a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; cursor: pointer; }
-.rp-body a:hover { color: #a8ffed; }
+.rp-body a:hover { color: var(--accent-hi, #a8ffed); }
 .rp-body a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .rp-body li > ul, .rp-body li > ol { margin: 6px 0 0; }
 .rp-body blockquote { margin: 0 0 8px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line-hi); color: var(--ink-2); }
 .rp-body blockquote p { margin: 0 0 4px; }
-.rp-body pre { margin: 0 0 10px; padding: 9px 11px; background: #030c0d; border: 1px solid #12302e; overflow-x: auto;
+.rp-body pre { margin: 0 0 10px; padding: 9px 11px; background: var(--surface-deep, #030c0d); border: 1px solid var(--surface-press, #12302e); overflow-x: auto;
   font: 400 11.5px/1.55 "Martian Mono", "Jarvis Arabic", ui-monospace, monospace; color: var(--ink-2); white-space: pre; }
 .rp-body pre code { color: inherit; }
-.rp-body hr { border: 0; border-top: 1px solid #12302e; margin: 10px 0; }
+.rp-body hr { border: 0; border-top: 1px solid var(--surface-press, #12302e); margin: 10px 0; }
 .rp-table { overflow-x: auto; margin: 0 0 10px; }
 .rp-body table { border-collapse: collapse; font-size: 11.5px; line-height: 1.45; min-width: 100%; }
-.rp-body th, .rp-body td { text-align: left; padding: 5px 9px; border-bottom: 1px solid #12302e; vertical-align: top; color: var(--ink-2); }
+.rp-body th, .rp-body td { text-align: left; padding: 5px 9px; border-bottom: 1px solid var(--surface-press, #12302e); vertical-align: top; color: var(--ink-2); }
 .rp-body th { color: var(--ink); font-weight: 600; border-bottom-color: var(--line-hi); }
-.rp-src { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid #12302e; font-size: 11px; line-height: 1.5; color: var(--ink-3); }
+.rp-src { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--surface-press, #12302e); font-size: 11px; line-height: 1.5; color: var(--ink-3); }
+.rp-say { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .rp-caret { display: inline-block; width: 7px; height: 1.05em; vertical-align: -0.15em; background: var(--accent); margin-left: 2px; animation: rp-blink .9s steps(2, jump-none) infinite; }
 @keyframes rp-blink { 50% { opacity: .25; } }
-@media (prefers-reduced-motion: reduce) { .rp { transform: none; transition: opacity .1s linear; } .rp.busy .rp-dot, .rp-caret { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .rp { transform: none; transition: opacity .1s linear, visibility 0s linear .1s; } .rp.busy .rp-dot, .rp-caret { animation: none; } }
 `;
   const style = document.createElement('style');
   style.textContent = css;
@@ -125,7 +125,7 @@
     }
   };
 
-  let el = null, body = null, statusEl = null, text = '', streaming = false, raf = 0, closeTimer = 0, hovered = false, follow = true, drag = null;
+  let el = null, body = null, statusEl = null, sayEl = null, announce = false, paintMs = 0, text = '', streaming = false, raf = 0, closeTimer = 0, hovered = false, follow = true, drag = null;
   // Older versions kept where it was last dragged and opened every later card there: that spot is forgotten.
   try { localStorage.removeItem('roamies.cardPos'); } catch {} // its name from before the rename
   const build = () => {
@@ -141,6 +141,8 @@
     x.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="2" stroke-linecap="square"/></svg>';
     x.addEventListener('click', () => api.close());
     body = document.createElement('div'); body.className = 'rp-body';
+    // The finished answer, read out once by screen readers (the body itself re-renders on every streamed chunk).
+    sayEl = document.createElement('div'); sayEl.className = 'rp-say'; sayEl.setAttribute('aria-live', 'polite');
     // Scrolling up to reread stops the auto-follow; scrolling back to the bottom resumes it.
     body.addEventListener('scroll', () => { follow = body.scrollTop + body.clientHeight >= body.scrollHeight - 8; }, { passive: true });
     head.append(dot, statusEl, x);
@@ -165,21 +167,25 @@
       api.onLink?.(a.getAttribute('href'));
     });
     body.addEventListener('auxclick', (e) => { if (e.target.closest('a')) e.preventDefault(); });
-    inner.append(head, body);
+    inner.append(head, body, sayEl);
     el.append(inner);
-    el.addEventListener('pointerenter', () => { hovered = true; });
-    el.addEventListener('pointerleave', () => { hovered = false; });
+    el.addEventListener('pointerenter', () => hover(true));
+    el.addEventListener('pointerleave', () => hover(false));
     document.body.append(el);
   };
   const paint = () => {
     raf = 0;
     if (!el) return;
+    const t0 = performance.now();
     render(body, text, streaming);
+    paintMs = performance.now() - t0;
+    if (announce) { announce = false; sayEl.textContent = body.textContent; }
     if (follow) body.scrollTop = body.scrollHeight;
     // Growing taller must not push it off the bottom of the screen.
     if (!drag && api.isOpen) moveTo(parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0);
   };
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
+  // A long answer that takes more than half a frame to render is redrawn ten times a second while it streams, not every frame.
+  const schedule = () => { if (!raf) raf = paintMs > 8 && streaming ? setTimeout(() => requestAnimationFrame(paint), 100) : requestAnimationFrame(paint); };
 
   const bounds = () => { const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 }; return { l: S.left + 8, t: S.top + 8, r: innerWidth - S.right - 8, b: innerHeight - S.bottom - 8 }; };
   // Kept fully on screen, however tall it grows.
@@ -205,11 +211,19 @@
     moveTo(x, cy - 28);
   };
 
-  const armClose = () => {
-    clearTimeout(closeTimer);
-    // Read at leisure: it stays while the cursor is on it, and goes a while after the answer is done.
-    const tick = () => { if (hovered) { closeTimer = setTimeout(tick, 4000); return; } api.close(); };
-    closeTimer = setTimeout(tick, 60000);
+  // Read at leisure: the card goes a while after the answer is done (R.panelSecs, or a minute). The cursor on it stops
+  // the countdown; leaving picks it up where it was, with a moment to come back when little was left.
+  const COME_BACK = 3000;
+  let left = 0, runningSince = null; // ms still to show it; when the countdown last started, or null while stopped
+  const stopClose = () => { clearTimeout(closeTimer); if (runningSince != null) { left -= performance.now() - runningSince; runningSince = null; } };
+  const runClose = () => { stopClose(); runningSince = performance.now(); closeTimer = setTimeout(() => api.close(), Math.max(0, left)); };
+  const showFor = () => { const custom = Number(R.panelSecs); return Number.isFinite(custom) && custom > 0 ? custom * 1000 : 60000; };
+  const armClose = () => { stopClose(); left = showFor(); if (!hovered) runClose(); };
+  const hover = (on) => {
+    hovered = on;
+    if (!api.isOpen || streaming) return; // the countdown starts when the answer ends
+    if (on) stopClose();
+    else { left = Math.max(left, Math.min(COME_BACK, showFor())); runClose(); }
   };
 
   const api = {
@@ -220,10 +234,10 @@
     // Where it is, so drawn cards keep off it: [x, y, w, h], or null when it's closed.
     get rect() { if (!api.isOpen) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; },
     open({ status = 'Searching the web', near } = {}) {
-      clearTimeout(closeTimer);
+      stopClose();
       if (!el) build();
       const wasOpen = api.isOpen;
-      text = ''; streaming = true; follow = true;
+      text = ''; streaming = true; follow = true; announce = false; sayEl.textContent = '';
       el.classList.add('busy');
       statusEl.textContent = status;
       paint();
@@ -236,13 +250,14 @@
     append(s) { if (!el) return api; text += s; schedule(); return api; },
     end(label = 'From the web') {
       if (!el) return api;
-      streaming = false; el.classList.remove('busy'); statusEl.textContent = label;
+      streaming = false; announce = true; el.classList.remove('busy'); statusEl.textContent = label;
       schedule(); armClose();
       return api;
     },
-    fail(msg) { if (!el) return api; text = text || msg; return api.end("Couldn't finish"); },
+    // What already streamed stays, with the reason it stopped under it.
+    fail(msg) { if (!el) return api; text = text && msg ? `${text}\n\n${msg}` : text || msg; return api.end("Couldn't finish"); },
     close() {
-      clearTimeout(closeTimer);
+      stopClose();
       if (!el || !el.classList.contains('on')) return;
       el.classList.remove('on');
       hovered = false;

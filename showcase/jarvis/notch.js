@@ -21,21 +21,23 @@
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
   // ---------- look ----------
-  const INK = '#dcfff6', ACCENT = '#78ffe2';
   // The LED levels JARVIS is drawn in (12-sidekick.js), level 0 never drawn here: the capsule is the dark.
-  const PAL = [null, 'rgb(14,92,96)', 'rgb(40,196,184)', 'rgb(120,255,226)', 'rgb(230,255,250)'];
+  const palOf = (t) => [null, ...(t?.pal ?? [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]]).slice(1).map((c) => `rgb(${c.join(',')})`)];
+  let PAL = palOf(R.theme);
   const L = PAL.length - 1;
+  R.onTheme?.((t) => { PAL = palOf(t); });
   // Fillet where the capsule meets the top edge, flowing into the screen like the notch's own corners.
   const FILLET = 9;
   // Compact: the notch plus a wing either side for the globe and the status. Open: wide enough to read.
-  const WING = 88, OPEN_W = 440, MAX_BODY = 7 * 20;
+  const WING = 88, OPEN_W = 440, LINE = 20, LINES = 7;
+  // The bubble text size (agent.js): the words, their lines and the card's width all grow by it.
+  const zoom = () => R.bubbleZoom?.() ?? 1;
   // Drop: the pill's height, and how far below the notch it floats.
   // GAP is past the goo's reach, so the neck always breaks once the pill has settled.
   const DROP_ROW = 40, GAP = 15;
 
   const css = `
-.nc { --ink: ${INK}; --ink-2: rgba(220,255,246,.62); --ink-3: rgba(220,255,246,.38); --accent: ${ACCENT};
-  --w: 180px; --h: 32px; --r: 0px; --f: ${FILLET}px;
+.nc { --ink: var(--text, #dcfff6); --ink-2: rgba(var(--text-rgb, 220, 255, 246), .62); --ink-3: rgba(var(--text-rgb, 220, 255, 246), .38); --w: 180px; --h: 32px; --r: 0px; --f: ${FILLET}px;
   --y: 0px; --gl: .4; --gr: .4; --glow-a: #6fd6ff; --glow-b: #2a6bff;
   position: fixed; top: var(--y); left: 50%; z-index: 9; box-sizing: border-box; width: var(--w); height: var(--h);
   transform-origin: 50% 0;
@@ -174,12 +176,12 @@
 /* The scrollbar has its own lane in the card's right margin (--sb wide), so it never sits over the words, whether the
    system draws it over the content (macOS's default) or beside it; the words keep the same width either way. */
 .nc-text { --sb: 12px; margin: 0 calc(-1 * var(--sb)) 0 0; padding-right: var(--sb); box-sizing: border-box; scrollbar-gutter: stable;
-  max-height: ${MAX_BODY}px; overflow: hidden auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink);
-  scrollbar-width: thin; scrollbar-color: rgba(120,255,226,.35) transparent;
+  font-size: calc(12.5px * var(--tz, 1)); line-height: calc(${LINE}px * var(--tz, 1)); max-height: calc(${LINE * LINES}px * var(--tz, 1)); overflow: hidden auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink);
+  scrollbar-width: thin; scrollbar-color: rgba(var(--accent-rgb, 120, 255, 226), .35) transparent;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%); }
 /* Long replies scroll (wheel or trackpad); the edges fade only where there's more to see. */
 .nc-text::-webkit-scrollbar { width: 6px; }
-.nc-text::-webkit-scrollbar-thumb { background: rgba(120,255,226,.35); border-radius: 3px; }
+.nc-text::-webkit-scrollbar-thumb { background: rgba(var(--accent-rgb, 120, 255, 226), .35); border-radius: 3px; }
 .nc-text::-webkit-scrollbar-track { background: transparent; }
 .nc-text.top { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent 100%); }
 .nc-text.end { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px); }
@@ -188,12 +190,13 @@
 /* Each line is its own paragraph with its own direction (Arabic and Hebrew run right to left, in the Arabic font). */
 .nc-line:dir(rtl) { font-family: "Jarvis Arabic RTL", "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
 .nc-choices { display: flex; gap: 8px; margin-top: 12px; }
-.nc-choices button { font: inherit; letter-spacing: inherit; border-radius: 999px; padding: 4px 14px; cursor: pointer;
-  border: 1px solid rgba(120,255,226,.45); background: transparent; color: var(--ink); }
+.nc-choices button { white-space: nowrap; font: inherit; letter-spacing: inherit; border-radius: 999px; padding: 4px 14px; cursor: pointer;
+  border: 1px solid rgba(var(--accent-rgb, 120, 255, 226), .45); background: transparent; color: var(--ink); }
 .nc-choices button:first-child { background: var(--accent); border-color: var(--accent); color: #000; }
 .nc-choices button.sel { outline: 2px solid var(--ink); outline-offset: 2px; }
 .nc-choices button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.nc-keys { align-self: center; margin-left: auto; color: var(--ink-3); }
+.nc-keys { align-self: center; margin-left: auto; color: var(--ink-3); white-space: nowrap; }
+.nc-keys.more { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .nc, .nc.closing { transition: opacity .18s ease; }
   .nc-goo { display: none !important; }
@@ -279,6 +282,8 @@
     if (R.safeTop0 == null) R.safeTop0 = R.safe?.top ?? 0;
     if (R.safe) R.safe.top = Math.max(R.safeTop0, px);
   };
+  // How wide the open card is: enough to read, and in the notch style never narrower than the notch and its wings.
+  const cardW = () => Math.round(Math.min(Math.max(OPEN_W * zoom(), drop() ? 0 : notch().w + WING * 2), innerWidth - 24));
   // The shape it should have now: open for a prompt or a reply (unless folded), else the slim one.
   // The card waits for the pill to split off the notch, and goes back in before the pill does.
   const want = () => (!st.retractT && st.liq?.dir !== 'out' && (st.prompt || (st.text && !st.folded)) ? 'full' : 'compact');
@@ -297,8 +302,8 @@
     let w = n.w, h = n.real ? n.h : 0, r = n.real ? n.h * 0.36 : 0;
     if (s === 'compact') { w = n.w + wing * 2; h = row; r = row / 2; }
     else if (s === 'full') {
-      w = Math.min(Math.max(OPEN_W, n.w + WING * 2), innerWidth - 24);
-      el.style.setProperty('--bw', `${Math.round(w)}px`);
+      w = cardW();
+      el.style.setProperty('--bw', `${w}px`);
       const body = $('.nc-body');
       h = row + body.scrollHeight; r = 26;
     }
@@ -327,7 +332,7 @@
     } else if (s === 'full') {
       const side = Math.max($('.nc-mark').scrollWidth, statusW);
       w = Math.max(190, 2 * (side + 18 + 12) + 30, st.minW || 0); h = row; r = row / 2; y = n.h + GAP;
-      el.style.setProperty('--bw', `${Math.round(Math.min(OPEN_W, innerWidth - 24))}px`);
+      el.style.setProperty('--bw', `${cardW()}px`);
     }
     // Within a turn the pill only grows: a shorter status doesn't shrink it and grow it again a moment later.
     if (s !== 'rest') st.minW = Math.max(st.minW || 0, w);
@@ -439,6 +444,7 @@
     const below = textEl.scrollHeight - textEl.scrollTop - textEl.clientHeight;
     textEl.classList.toggle('top', textEl.scrollTop <= 1);
     textEl.classList.toggle('end', below <= 1);
+    if (st.prompt?.keys) { const k = st.prompt.keys; k.textContent = below > 1 ? '▼ more below' : 'Y or N'; k.classList.toggle('more', below > 1); }
     return below;
   };
   // Only their own scrolling (wheel, trackpad, touch, keys, the scrollbar) decides it: replacing the text as words
@@ -454,7 +460,9 @@
   // Grows (or shrinks) to fit what's in it, once the text has laid out.
   // One re-fit per frame at most, however fast the words stream in.
   let fitQ = 0;
-  const refit = () => { if (st.open && !fitQ) fitQ = requestAnimationFrame(() => { fitQ = 0; if (st.open) { textEl.classList.toggle('short', textEl.scrollHeight <= MAX_BODY);
+  // Before the card is measured: at another text size it needs its new width too, or the lines are counted wrongly.
+  const sized = () => { el.style.setProperty('--tz', String(zoom())); el.style.setProperty('--bw', `${cardW()}px`); };
+  const refit = () => { if (st.open && !fitQ) fitQ = requestAnimationFrame(() => { fitQ = 0; if (st.open) { sized(); textEl.classList.toggle('short', textEl.scrollHeight <= LINE * LINES * zoom() + 1);
     // New words keep the newest line in view, unless they've scrolled up to read: then it stays where they are.
     if (st.follow) textEl.scrollTop = textEl.scrollHeight;
     edges();
@@ -466,7 +474,7 @@
     textEl.classList.toggle('nc-heard', !st.text && !!st.heard);
     // One block per line, so a line in Arabic runs right to left and lines in English stay left to right.
     const keep = textEl.scrollTop;
-    textEl.replaceChildren(...words.replace(/\*\*|__|`|^#+\s*/gm, '').split('\n').map((ln) => {
+    textEl.replaceChildren(...(st.prompt ? words : words.replace(/\*\*|__|`|^#+\s*/gm, '')).split('\n').map((ln) => {
       const d = document.createElement('div'); d.className = 'nc-line'; d.dir = 'auto'; d.textContent = ln || '\u200b'; return d;
     }));
     if (!st.follow) textEl.scrollTop = keep; // scrolled up to read: new words don't move it
@@ -766,9 +774,13 @@
   };
   const closing = () => !st.open || el.classList.contains('closing') || !!st.retractT;
   const linger = () => {
-    // Long enough to read it: about a third of a second a word, between 3 and 14 seconds.
-    const words = (st.text.match(/\S+/g) ?? []).length;
-    st.linger = clamp(words * 320, 3000, 14000);
+    const custom = Number(R.replySecs);
+    if (Number.isFinite(custom) && custom > 0) st.linger = custom * 1000;
+    else {
+      // Long enough to read it: about a third of a second a word, between 3 and 14 seconds.
+      const words = (st.text.match(/\S+/g) ?? []).length;
+      st.linger = clamp(words * 320, 3000, 14000);
+    }
     st.lingerAt = performance.now();
   };
   R.notch = {
@@ -803,6 +815,8 @@
     yieldTo(words) { st.folded = true; st.lingerAt = 0; setMode('tool', words || 'Showing you'); show(); refit(); },
     // A new request: clears the last reply, then thinks.
     begin() { fresh(); this.think(); },
+    // The text size changed: an open card is fitted to it.
+    refit() { sized(); refit(); },
     think(text) {
       if (closing() || st.lingerAt) fresh();
       st.lingerAt = 0;
@@ -857,12 +871,16 @@
       keys.className = 'nc-keys'; keys.textContent = 'Y or N';
       choicesEl.appendChild(keys);
       choicesEl.hidden = false;
-      render(); show();
+      me.keys = keys;
+      // From its start, where it says what's asked and who it's for; they scroll through the rest.
+      st.follow = false;
+      render(); textEl.scrollTop = 0; show();
       return {
         select: (i) => [...choicesEl.querySelectorAll('button')].forEach((b, j) => b.classList.toggle('sel', j === i)),
+        scroll: (dir) => { textEl.scrollTop += dir * LINE * zoom() * (LINES - 1); edges(); },
         close: () => {
           if (st.prompt !== me) return; // already answered, or the capsule went away
-          st.prompt = null; choicesEl.hidden = true;
+          st.prompt = null; st.follow = true; choicesEl.hidden = true;
           st.text = st.reply ?? ''; st.reply = null; render();
           if (R.notch._busy?.()) R.notch.think(); else if (!st.text) close(); else { setMode('done', ''); linger(); }
         },

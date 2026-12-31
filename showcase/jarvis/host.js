@@ -5,7 +5,8 @@
 (() => {
   const invoke = window.__TAURI__?.core?.invoke;
   if (!invoke) return;
-  const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
+  // Resolves false when the message didn't reach the sidecar (not running, restarting), so a button can undo itself.
+  const send = (msg) => invoke('sidecar_send', { msg }).then((ok) => ok !== false, () => false);
   const typing = (on) => invoke('set_typing', { on }).catch(() => {});
   // Drawings (ink.js) talk to the sidecar (started, waits done, buttons, closed cards) and arm the shell's click watch.
   if (Jarvis.ink) { Jarvis.ink.send = send; Jarvis.ink.invoke = (cmd, args) => invoke(cmd, args).catch(() => {}); }
@@ -151,6 +152,8 @@
       const n = ask.choices.length, key = e.key.toLowerCase();
       if (key === 'y') finishAsk('yes');
       else if (key === 'n' || key === 'escape') finishAsk(null);
+      else if (key === 'arrowdown' || key === 'pagedown') ask.h.scroll?.(1);
+      else if (key === 'arrowup' || key === 'pageup') ask.h.scroll?.(-1);
       else if (key === 'tab' || key === 'arrowright' || key === 'arrowleft') {
         const back = key === 'arrowleft' || (key === 'tab' && e.shiftKey);
         ask.sel = ask.sel < 0 ? (back ? n - 1 : 0) : (ask.sel + (back ? n - 1 : 1)) % n;
@@ -380,8 +383,8 @@
         // The real window being captured, in global screen points → this overlay's coordinates.
         const job = current?.id === e.id ? current : jobs.find((j) => j.id === e.id);
         if (!job || !e.window?.bounds) break;
-        const [x, y, w, h] = e.window.bounds, o = Jarvis.origin ?? { x: 0, y: 0 };
-        const rect = [x - o.x, y - o.y, x - o.x + w, y - o.y + h];
+        const [x, y, w, h] = e.window.bounds, o = Jarvis.origin ?? { x: 0, y: 0 }, k = o.k ?? 1;
+        const rect = [(x - o.x) * k, (y - o.y) * k, (x - o.x + w) * k, (y - o.y + h) * k];
         job.target = rect; job.targetName = e.window.app;
         job.h?.target(rect, e.window.app);
         break;
@@ -530,8 +533,19 @@
     if (m.kind === 'speech') { Jarvis.voiceOut?.handle(m); return; } // plays on, even while it changes screens
     if (held) { held.q.push(m); return; }
     if (m.kind === 'notch') { if (Jarvis.notch) { Jarvis.notch.enabled = !!m.on; if (m.style) Jarvis.notch.style = m.style; if (!m.on) Jarvis.notch.close(); } return; }
+    if (m.kind === 'reply_secs') { Jarvis.replySecs = typeof m.secs === 'number' && Number.isFinite(m.secs) && m.secs > 0 ? m.secs : null; return; }
+    if (m.kind === 'bubble_text') { Jarvis.bubbleText = m.size; Jarvis.notch?.refit?.(); return; }
+    if (m.kind === 'panel_secs') { Jarvis.panelSecs = typeof m.secs === 'number' && Number.isFinite(m.secs) && m.secs > 0 ? m.secs : null; return; }
     if (m.kind === 'sound') { if (Jarvis.sfx) Jarvis.sfx.enabled = m.on; return; }
+    // Follow the Cursor (tray menu): off, it stays where it popped up instead of trailing the cursor (agent.js).
+    if (m.kind === 'follow') { Jarvis.followCursor = m.on !== false; return; }
     if (m.kind === 'size') { for (const t of Jarvis.tiles ?? []) t.creature.setForm?.(m.size); return; }
+    if (m.kind === 'theme') {
+      const th = Jarvis.setTheme?.(m.theme);
+      if (th) for (const t of Jarvis.tiles ?? []) t.creature.setPalette?.(th.pal);
+      Jarvis.buddy?.hide();
+      return;
+    }
     if (m.kind === 'look') {
       for (const t of Jarvis.tiles ?? []) t.creature.setLook?.(m.look);
       field.setAttribute('aria-label', `Message for ${NAMES[m.look] ?? NAMES.jarvis}`);
@@ -550,7 +564,7 @@
       // step takes the real cursor; the Sidekick hops there in its cursor form instead of chasing the cursor.
       const hand = getAgent().hand;
       if (m.step) {
-        const [x, y, w, h] = m.step.bounds, o = Jarvis.origin ?? { x: 0, y: 0 }, px = x + w / 2 - o.x, py = y + h / 2 - o.y;
+        const [x, y, w, h] = m.step.bounds, o = Jarvis.origin ?? { x: 0, y: 0 }, k = o.k ?? 1, px = (x + w / 2 - o.x) * k, py = (y + h / 2 - o.y) * k;
         // A spot on another display isn't this overlay's to show.
         if (px >= 0 && py >= 0 && px <= innerWidth && py <= innerHeight) { hand?.begin(); hand?.at(px, py); }
       } else if (m.borrow) hand?.begin();
@@ -565,8 +579,10 @@
       const a = getAgent();
       if (m.show || !a.visible) { if (a.show({ summoned: true })) a.act('wave'); }
       else {
-        // Sent away mid-answer: it stops talking too, like Esc (#108).
-        if (responding || Jarvis.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'hide' }); Jarvis.voiceOut?.stop(); }
+        // Sent away mid-answer: it stops talking too, like Esc (#108). During a Live call, hang up cleanly instead of
+        // muting playback while leaving the microphone open.
+        if (liveOn) send({ type: 'live_hangup', via: 'hide' });
+        else if (responding || Jarvis.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'hide' }); Jarvis.voiceOut?.stop(); }
         a.hide();
       }
       return;

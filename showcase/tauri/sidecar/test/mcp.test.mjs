@@ -11,10 +11,11 @@ const { SECRET_MARK, isSecretMark, createMcp, importPaths, toConfig, whereOf } =
 // A key saved before the rename is marked '@roamies-secret': still a kept secret.
 assert.ok(isSecretMark(SECRET_MARK) && isSecretMark('@roamies-secret') && !isSecretMark('tok-123456'));
 const { DIR, flushWrites } = await import('../store.mjs');
+const { createSignins } = await import('../mcpauth.mjs');
 
 // A fake gg client: "notes" has two tools, "linear" needs sign-in until login, "broken" never connects.
 const calls = [];
-let signedIn = false;
+let signedIn = false, loginConfig = null;
 const tool = (server, name, annotations) => ({ name: `mcp__${server}__${name}`, description: `${name} things`, rawInputSchema: { type: 'object' }, annotations, execute: async (args) => `ran ${name} ${JSON.stringify(args)}` });
 const fake = {
   async connectAllDetailed(cfgs) {
@@ -26,14 +27,15 @@ const fake = {
       return { name: c.name, ok: true, toolCount: tools.length, tools };
     });
   },
-  async probe(c) { calls.push(['probe', c.name]); return c.name === 'broken' ? { ok: false, toolCount: 0, error: 'spawn ENOENT' } : { ok: true, toolCount: 2 }; },
-  async login(c, onUrl) { onUrl('https://linear.app/oauth?x=1'); signedIn = true; return { ok: true, toolCount: 1 }; },
+  async probe(c) { calls.push(['probe', c.name]); return c.name.startsWith('broken') ? { ok: false, toolCount: 0, error: 'spawn ENOENT' } : { ok: true, toolCount: 2 }; },
+  async login(c, onUrl) { loginConfig = c; onUrl('https://linear.app/oauth?x=1'); signedIn = true; return { ok: true, toolCount: 1 }; },
   async disconnect(name) { calls.push(['disconnect', name]); },
 };
 const kept = new Map();
 const secrets = { get: async (k) => kept.get(k) ?? null, set: async (k, v) => { kept.set(k, v); }, delete: async (k) => { kept.delete(k); } };
 const ggFile = path.join(TMP, '.gg', 'mcp.json'), claudeFile = path.join(TMP, 'claude.json');
-const mcp = createMcp({ secrets, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
+const signins = createSignins({ secrets });
+const mcp = createMcp({ secrets, signins, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
 
 assert.deepEqual(mcp.status(), [], 'nothing saved yet');
 assert.equal(mcp.liveText(), '');
@@ -45,8 +47,8 @@ const saved = JSON.parse(fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8'));
 assert.deepEqual(saved.mcpServers.notes, { command: 'npx', args: ['-y', '@acme/notes-mcp'], enabled: true, env: { NOTES_TOKEN: SECRET_MARK } });
 assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('tok-123456'), 'no secret in the file');
 assert.deepEqual(calls.find((c) => c[0] === 'connect' && c[1] === 'notes')[2], { NOTES_TOKEN: 'tok-123456' }, 'the client gets the real key');
-assert.deepEqual(mcp.status()[0], { name: 'notes', remote: false, where: 'npx -y @acme/notes-mcp', enabled: true, state: 'connected', toolCount: 2, error: null });
-assert.equal(mcp.liveText(), '- notes: connected, 2 tools');
+assert.deepEqual(mcp.status()[0], { name: 'notes', remote: false, where: 'npx -y @acme/notes-mcp', enabled: true, alwaysAllow: false, state: 'connected', toolCount: 2, error: null });
+assert.match(mcp.liveText(), /^- notes: connected, 2 tools ready as mcp_notes_search_notes, mcp_notes_delete_note\./, 'the live state names the tools the model can call');
 
 // Tools: names without the mcp__server__ prefix, with schema and hints; a query narrows them; calls reach the server.
 const list = await mcp.tools('notes');
@@ -65,7 +67,63 @@ let opened = '';
 await mcp.login('linear', (u) => { opened = u; });
 assert.equal(opened, 'https://linear.app/oauth?x=1');
 assert.equal(mcp.status().find((s) => s.name === 'linear').state, 'connected');
+// A forced login challenges the server with an intentionally invalid bearer, so servers that list tools
+// anonymously (Google) still get a 401 and actually open the browser.
+await mcp.login('linear', (u) => { opened = u; }, { force: true });
+assert.equal(loginConfig.headers.Authorization, 'Bearer jarvis-force-auth', 'forced login forces an auth challenge');
 await assert.rejects(mcp.login('notes', () => {}), /runs on this computer/);
+
+// A confidential (Web application) OAuth client keeps its secret in the key store only.
+await mcp.add({ name: 'gdocs', url: 'https://docsmcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'web-id' }, oauthSecret: 'web-secret' });
+await mcp.login('gdocs', () => {}, { force: true });
+const seeded = (await signins.get('gdocs')).clientInformation;
+assert.equal(seeded.client_secret, 'web-secret', 'the token exchange can use the secret');
+assert.equal(seeded.token_endpoint_auth_method, 'client_secret_post', 'client id and secret go in the token request body');
+assert.ok(!fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('web-secret'), 'the secret never reaches mcp.json');
+
+// One Google client secret serves every Workspace connection; a second click reuses the in-flight login.
+await mcp.setProviderSecret('google', 'provider-secret');
+for (const k of kept.keys()) assert.match(k, /^[a-z0-9-]{1,40}$/, `valid key-store name: ${k}`);
+await mcp.add({ name: 'googledrive', url: 'https://drivemcp.googleapis.com/mcp/v1self', auth: 'oauth', oauth: { clientId: 'web-id' } });
+await mcp.login('googledrive', () => {}, { force: true });
+assert.equal((await signins.get('googledrive')).clientInformation.client_secret, 'provider-secret', 'provider secret is reused');
+const p1 = mcp.login('gdocs', () => {}, { force: true }), p2 = mcp.login('gdocs', () => {}, { force: true });
+assert.equal(p1, p2, 'concurrent sign-in clicks share one flow');
+await p1;
+
+// Signing in again replaces the old grant only once the new one is there, and keeps the registered client. Removing the
+// connection deletes the grant and its client secret too.
+{
+  const old = { access_token: 'old-token', refresh_token: 'old-refresh' };
+  await signins.patch('gdocs', { tokens: old });
+  const { login } = fake;
+  fake.login = async () => ({ ok: false, error: 'Login timed out waiting for the browser callback.' });
+  await assert.rejects(mcp.login('gdocs', () => {}, { force: true }), /timed out/);
+  assert.deepEqual((await signins.get('gdocs')).tokens, old, 'a sign-in left in the browser keeps the one that works');
+  fake.login = async (c) => { await signins.patch(c.name, { tokens: { access_token: 'new-token' } }); return { ok: true }; };
+  await mcp.login('gdocs', () => {}, { force: true });
+  assert.deepEqual((await signins.get('gdocs')).tokens, { access_token: 'new-token' }, 'the old grant is gone');
+  assert.equal((await signins.get('gdocs')).clientInformation.client_id, 'web-id', 'the registered client stays');
+  // Removed while the browser was open: it doesn't come back.
+  await mcp.add({ name: 'gone', url: 'https://mcp.example.com/mcp', auth: 'oauth' });
+  fake.login = async (c) => { await mcp.remove('gone'); await signins.patch(c.name, { tokens: { access_token: 'late' } }); return { ok: true }; };
+  await assert.rejects(mcp.login('gone', () => {}), /removed meanwhile/, 'and nothing says it is connected');
+  assert.ok(!mcp.has('gone'));
+  assert.deepEqual(await signins.get('gone'), {});
+  fake.login = login;
+  await mcp.remove('googledrive');
+  assert.deepEqual(await signins.get('googledrive'), {}, 'removing a connection forgets its OAuth record');
+  assert.equal(await mcp.clientSecret('googledrive'), null, 'and its client secret');
+}
+
+// A browser flow can store a token while the panel is open: status must reflect it without a reconnect.
+const liveMcp = createMcp({ secrets, signins, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
+await liveMcp.add({ name: 'live', url: 'https://drivemcp.googleapis.com/mcp/v1self', auth: 'oauth' });
+assert.equal(liveMcp.status().find((s) => s.name === 'live').state, 'needs-login');
+await signins.patch('live', { tokens: { access_token: 'ya29.live', token_type: 'Bearer' } });
+assert.equal(liveMcp.status().find((s) => s.name === 'live').state, 'connected', 'a token saved after connect flips the panel state');
+
+assert.ok(!fs.existsSync(path.join(TMP, '.gg', 'mcp-auth.json')), 'nothing goes to the file GG Coder uses');
 
 // Probing reports a failure without saving anything; unsafe servers are refused before anything runs.
 assert.deepEqual(await mcp.probe({ name: 'broken', command: 'broken-mcp' }), { ok: false, toolCount: 0, error: 'spawn ENOENT', requiresAuth: false });
@@ -86,9 +144,9 @@ await mcp.setEnabled('notes', false);
 assert.equal(mcp.status().find((s) => s.name === 'notes').state, 'off');
 assert.ok(calls.some((c) => c[0] === 'disconnect' && c[1] === 'notes'));
 await mcp.add({ name: 'gh', url: 'https://api.example.com/mcp', secretHeaders: { Authorization: 'Bearer abc' } });
-assert.equal(kept.size, 1);
+assert.ok([...kept.values()].includes('Bearer abc'));
 assert.ok(await mcp.remove('gh'));
-assert.equal(kept.size, 0, 'its secrets went too');
+assert.ok(![...kept.values()].includes('Bearer abc'), 'its secrets went too');
 assert.equal(mcp.has('gh'), false);
 assert.equal(await mcp.remove('gh'), false);
 
@@ -101,11 +159,127 @@ const imp = mcp.importable();
 assert.deepEqual(imp.gg.map((s) => [s.name, s.where, s.headers]), [['github', 'https://api.githubcopilot.com/mcp/', ['Authorization']]]);
 assert.deepEqual(imp['claude-desktop'].map((s) => s.name), ['files'], 'names that would break tool names are left out');
 
+// A password or key inside an argument or address: kept in the store, filled in only to connect, and nowhere else.
+{
+  const file = () => fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8');
+  const seen = [], logged = [];
+  const spy = { ...fake, probe: async (c) => { seen.push(c); return { ok: false, error: `cannot reach ${c.args?.at(-1)}` }; }, connectAllDetailed: async (cfgs) => cfgs.map((c) => { seen.push(c); return { name: c.name, ok: false, tools: [], error: `cannot reach ${c.args?.at(-1) ?? c.url}` }; }) };
+  const m = createMcp({ secrets, manager: spy, paths: {}, log: (k, d) => logged.push(JSON.stringify(d)) });
+  const dsn = 'postgresql://ken:hunter22@localhost:5432/db';
+  await m.add({ name: 'pg', command: 'npx', args: ['-y', 'pg-mcp', '{{DSN}}'], secretArgs: { DSN: dsn } });
+  assert.equal(seen.at(-1).args[2], dsn, 'the server gets the real address');
+  await m.add({ name: 'copied', command: 'npx', args: ['-y', 'x-mcp', '--api-key', 'abc-123456', dsn] }); // as another app's list has it
+  assert.deepEqual(seen.at(-1).args.slice(2), ['--api-key', 'abc-123456', dsn]);
+  await m.add({ name: 'inurl', url: 'https://mcp.example.com/mcp?apiKey=abc%2B9876&x=1' });
+  assert.equal(seen.at(-1).url, 'https://mcp.example.com/mcp?apiKey=abc%2B9876&x=1');
+  await flushWrites();
+  assert.deepEqual(JSON.parse(file()).mcpServers.copied.args, ['-y', 'x-mcp', '--api-key', '{{ARG3}}', '{{ARG4}}']);
+  const shown = `${file()}${JSON.stringify(m.status())}${m.liveText()}${logged.join()}${JSON.stringify(await m.probe({ name: 'pg2', command: 'npx', args: ['{{DSN}}'], secretArgs: { DSN: dsn } }))}`;
+  for (const v of ['hunter22', 'abc-123456', 'abc%2B9876', 'abc+9876']) assert.ok(!shown.includes(v), `${v} isn't in the file, the panel, the live state or the log`);
+  assert.equal(whereOf({ command: 'npx', args: ['pg', dsn] }), 'npx pg •••', "another app's list is shown without it");
+  for (const n of ['pg', 'copied', 'inurl']) await m.remove(n);
+  assert.ok(![...kept.values()].some((v) => v.includes('hunter22') || v.includes('abc-123456')), 'removed with the connection');
+}
+
 // Helpers.
 assert.deepEqual(toConfig('x', { type: 'sse', url: 'https://a.test/sse', enabled: false }), { name: 'x', url: 'https://a.test/sse', transport: 'sse', enabled: false });
 assert.equal(whereOf({ command: 'uvx', args: ['mcp-server-time'] }), 'uvx mcp-server-time');
 assert.match(importPaths({ home: '/Users/ken', platform: 'darwin' })['claude-desktop'].replaceAll('\\', '/'), /Library\/Application Support\/Claude\/claude_desktop_config\.json$/);
 assert.equal(importPaths({ home: 'C:\\Users\\ken', platform: 'win32', env: { APPDATA: 'C:\\Users\\ken\\AppData\\Roaming' } })['claude-desktop'], path.join('C:\\Users\\ken\\AppData\\Roaming', 'Claude', 'claude_desktop_config.json'));
+// ---------- a mcp.json edited by hand: entries that aren't servers are skipped, and the good ones still work ----------
+{
+  const dir = path.join(TMP, 'odd'), file = path.join(dir, 'mcp.json');
+  fs.mkdirSync(dir, { recursive: true });
+  const odd = { gone: null, words: 'npx thing', list: ['x'], blank: {}, number: { url: 5 }, badargs: { command: 'npx', args: 'one' }, badenv: { command: 'npx', env: null, headers: null }, objarg: { command: 'npx', args: [{}] } };
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { ...odd, good: { command: 'npx', args: ['good'] } } }));
+  fs.mkdirSync(path.dirname(ggFile), { recursive: true });
+  const before = fs.existsSync(ggFile) ? fs.readFileSync(ggFile) : null;
+  fs.writeFileSync(ggFile, JSON.stringify({ mcpServers: { gone: null, good: { command: 'npx', args: ['good'] }, port: { command: 'npx', args: ['good', '--port', 3000, true] } } }));
+  const m = createMcp({ file, secrets, signins, manager: fake, paths: { gg: ggFile } });
+  const names = () => m.status().map((s) => s.name);
+  assert.deepEqual(names(), ['badenv', 'good'], 'only the real servers');
+  // Numbers and true/false in args, as people write them by hand, are as good as text.
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { ...odd, good: { command: 'npx', args: ['good', '--port', 3000, true] } } }));
+  assert.deepEqual(names(), ['badenv', 'good']);
+  assert.equal(m.status().find((s) => s.name === 'good').where, 'npx good --port 3000 true');
+  await m.ready();
+  assert.equal(m.status().find((s) => s.name === 'good').state, 'connected');
+  assert.ok(!m.has('gone') && m.entry('words') === null && m.local('badargs') === null);
+  assert.match(m.liveText(), /- good: connected/);
+  assert.equal((await m.tools('good')).length, 1);
+  await m.setEnabled('good', false); await flushWrites();
+  const now = JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers;
+  assert.equal(now.good.enabled, false);
+  assert.deepEqual(Object.fromEntries(Object.keys(odd).filter((k) => k !== 'badenv').map((k) => [k, now[k]])), Object.fromEntries(Object.entries(odd).filter(([k]) => k !== 'badenv')), 'what was in the file for the others is left as it was');
+  assert.deepEqual(m.importable().gg?.map((x) => x.name), ['good', 'port'], 'one odd entry does not hide the rest of an app\'s list');
+  for (const mcpServers of [null, [], 'x', 3]) { fs.writeFileSync(file, JSON.stringify({ mcpServers })); assert.deepEqual(names(), []); }
+  fs.writeFileSync(file, 'null'); assert.deepEqual(names(), []);
+  if (before) fs.writeFileSync(ggFile, before); else fs.rmSync(ggFile);
+}
+
+// ---------- keys an older version (or a hand) left in mcp.json move to the key store, and none is ever lost ----------
+{
+  const file = path.join(TMP, 'plain', 'mcp.json'), bak = `${file}.bak`, disk = (f = file) => JSON.parse(fs.readFileSync(f, 'utf8')).mcpServers;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const plain = { mcpServers: {
+    db: { command: 'npx', args: ['-y', '@acme/db', '--pat', 'fake-pat', '--port', '80'], env: { API_KEY: 'fake-env', LOG_LEVEL: 'debug', DB: 'postgres://u:fake@db.example.com/x' }, enabled: true, alwaysAllow: true },
+    web: { url: 'https://mcp.example.com/mcp?sig=fake+sig&x={{URL0}}', headers: { Authorization: 'Bearer fake-header', 'X-Region': 'eu' }, secretArgs: ['URL0'], enabled: true },
+    off: { command: 'npx', args: ['x', '--token', 'fake-off'], enabled: false },
+    clean: { command: 'npx', args: ['-y', '@acme/clean'], enabled: true },
+  } };
+  const reset = () => { fs.writeFileSync(file, JSON.stringify(plain)); fs.writeFileSync(bak, JSON.stringify(plain)); };
+  const store = (over = {}) => { const m = new Map(); return { m, get: async (k) => m.get(k) ?? null, set: async (k, v) => { m.set(k, v); }, delete: async (k) => { m.delete(k); }, ...over }; };
+  const start = async (st, logs = []) => {
+    const seen = {};
+    const manager = { connectAllDetailed: async (cs) => cs.map((c) => { seen[c.name] = c; return { ok: true, tools: [] }; }), disconnect: async () => {}, dispose: async () => {} };
+    const m = createMcp({ file, secrets: st, signins: createSignins({ secrets: st }), manager, paths: {}, hasToken: async () => true, log: (...a) => logs.push(JSON.stringify(a)) });
+    await m.ready(); await flushWrites();
+    return { m, seen };
+  };
+  const works = (seen, msg) => {
+    assert.deepEqual(seen.db.args, plain.mcpServers.db.args, msg);
+    assert.deepEqual(seen.db.env, plain.mcpServers.db.env, msg);
+    // web also needs {{URL0}}, which only the first store below has: without it, it isn't connected at all.
+    if (seen.web) assert.equal(seen.web.headers.Authorization, 'Bearer fake-header', msg);
+  };
+  reset();
+  const st = store(), logs = [];
+  const kept0 = `mcp-${(await import('node:crypto')).createHash('sha256').update('web\0arg:URL0').digest('hex').slice(0, 16)}`;
+  st.m.set(kept0, 'fake-zero');
+  let r = await start(st, logs);
+  works(r.seen, 'everything still connects with the same values');
+  assert.equal(r.seen.web.url, 'https://mcp.example.com/mcp?sig=fake+sig&x=fake-zero');
+  for (const f of [file, bak]) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /fake/, `no key left in ${path.basename(f)}`);
+  assert.doesNotMatch(logs.join(), /fake/, 'nor in the log');
+  assert.deepEqual([disk().db.env.LOG_LEVEL, disk().web.headers['X-Region'], disk().db.alwaysAllow], ['debug', 'eu', true], 'the rest stays readable');
+  assert.deepEqual(disk().clean, plain.mcpServers.clean);
+  assert.equal(disk().off.enabled, false);
+  const after = fs.readFileSync(file, 'utf8');
+  r = await start(st);
+  works(r.seen, 'and after a restart');
+  assert.equal(fs.readFileSync(file, 'utf8'), after, 'once');
+  // The store fails, or keeps something else than it was given: the file is left as it was, and it still works.
+  for (const [why, over] of [['locked', { set: async () => { throw new Error('locked'); } }], ['unreadable', { get: async () => { throw new Error('locked'); } }], ['keeps another value', (() => { const m = new Map(); return { set: async (k, v) => { m.set(k, v.slice(1)); }, get: async (k) => m.get(k) ?? null }; })()]]) {
+    reset();
+    const bad = await start(store(over));
+    assert.deepEqual(disk(), plain.mcpServers, `${why}: nothing taken out of the file`);
+    works(bad.seen, why);
+  }
+  // It fails partway: what's moved is in the store, what isn't is in the file; the next start finishes it.
+  reset();
+  let left = 4;
+  const half = store(); const set = half.set;
+  half.set = async (k, v) => { if (!left--) throw new Error('locked'); return set(k, v); };
+  works((await start(half)).seen, 'halfway');
+  half.set = set;
+  works((await start(half)).seen, 'then finished');
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8') + fs.readFileSync(bak, 'utf8'), /fake/);
+  // A copy left behind by a crash between the two writes is cleaned up too.
+  fs.writeFileSync(bak, JSON.stringify(plain));
+  await start(half);
+  assert.doesNotMatch(fs.readFileSync(bak, 'utf8'), /fake/);
+  console.log('mcp key migration ok');
+}
 console.log('mcp ok');
 
 // The chat's tools: adding always asks (even with Allow prompts skipped) and takes keys in masked asks; calls run
@@ -120,7 +294,7 @@ console.log('mcp ok');
   const m = createMcp({ secrets, manager: fake, paths: { gg: ggFile, 'claude-desktop': claudeFile } });
   const opened = [];
   const T = Object.fromEntries(createMcpTools({ mcp: m, ask, isYes, skipAllow: () => skip, openUrl: (u) => opened.push(u), userName: 'Ken', checkCall: checkMcpCall }).map((t) => [t.name, t]));
-  assert.deepEqual(Object.keys(T), ['add_connection', 'remove_connection', 'connection_tools', 'use_connection']);
+  assert.deepEqual(Object.keys(T), ['connection_catalog', 'add_connection', 'remove_connection', 'connection_tools', 'verify_connections', 'use_connection']);
 
   // Said no: nothing is asked for, nothing saved.
   answers = [null];
@@ -139,6 +313,44 @@ console.log('mcp ok');
   assert.equal(asked.at(-1).mask, true, 'the key is asked for masked');
   assert.match(asked.at(-1).prompt, /Paste the NOTES_TOKEN for notes3/);
   assert.ok(!added.includes('tok-999') && [...kept.values()].includes('tok-999'), 'kept in the store, not in the reply');
+
+  // Nothing secret can be given in the call itself, where it would be part of the conversation.
+  const params = Object.keys(T.add_connection.parameters.shape);
+  assert.deepEqual(params.filter((k) => /secret|token|password|key/.test(k)), ['env_keys', 'header_keys', 'needs_client_secret', 'token_sign_in']);
+  const P = T.add_connection.parameters.shape;
+  assert.ok(P.needs_client_secret.safeParse(true).success && !P.needs_client_secret.safeParse('cs').success && !P.token_sign_in.safeParse('ya29').success, 'yes or no, never the value');
+  asked.length = 0;
+  for (const bad of [{ command: 'npx', args: ['pg-mcp', 'postgres://u:hunter22@h/db'] }, { command: 'npx', args: ['x', '--api-key', 'abc'] }, { command: 'npx', args: ['x', `ghp_${'a1'.repeat(18)}`] }, { url: 'https://mcp.example.com/mcp?api_key=abc' }]) {
+    const e = await T.add_connection.execute({ name: 'leaky', ...bad }).then(() => null, (x) => x);
+    assert.match(e?.message ?? '', /Write \{\{NAME\}\} in its place/, JSON.stringify(bad));
+    assert.ok(!/hunter22|abc|ghp_/.test(e.message), "the refusal doesn't repeat it");
+  }
+  assert.equal(asked.length, 0);
+  // As {{NAME}} it's asked for in a hidden input.
+  answers = ['yes', 'postgres://u:hunter22@h/db'];
+  const db = await T.add_connection.execute({ name: 'db', command: 'npx', args: ['pg-mcp', '{{DATABASE_URL}}'] });
+  assert.match(asked.at(-1).prompt, /Paste the DATABASE_URL for db/);
+  assert.equal(asked.at(-1).mask, true);
+  await flushWrites();
+  assert.ok(!db.includes('hunter22') && !fs.readFileSync(path.join(DIR, 'mcp.json'), 'utf8').includes('hunter22'));
+  assert.deepEqual(m.entry('db').secretArgs, ['DATABASE_URL']);
+  answers = ['yes', 'cs-1'];
+  await T.add_connection.execute({ name: 'own', url: 'https://mcp.example.com/mcp', oauth_client_id: 'id-1', needs_client_secret: true });
+  assert.equal(asked.at(-1).mask, true);
+  assert.equal(await m.clientSecret('own'), 'cs-1');
+  await m.remove('db'); await m.remove('own');
+
+  // One in another app's list is taken over, but shown nowhere: not in the listing, not in the question.
+  const theirs = fs.existsSync(claudeFile) ? fs.readFileSync(claudeFile, 'utf8') : null;
+  fs.writeFileSync(claudeFile, JSON.stringify({ mcpServers: { olddb: { command: 'npx', args: ['pg-mcp', 'postgres://u:hunter22@h/db', '--port', 5432] } } }));
+  const listing = await T.add_connection.execute({ import_from: 'claude-desktop' });
+  assert.match(listing, /olddb: npx pg-mcp ••• --port 5432/);
+  answers = ['yes'];
+  await T.add_connection.execute({ import_from: 'claude-desktop', name: 'olddb' });
+  assert.ok(!`${listing}${asked.at(-1).placeholder}`.includes('hunter22'));
+  assert.ok([...kept.values()].includes('postgres://u:hunter22@h/db'));
+  await m.remove('olddb');
+  if (theirs === null) fs.rmSync(claudeFile); else fs.writeFileSync(claudeFile, theirs);
 
   // No key given: not added.
   answers = ['yes', ''];
@@ -191,6 +403,8 @@ console.log('mcp ok');
   failWith = 'MCP tool error: Unauthorized';
   await assert.rejects(T.use_connection.execute({ server: 'mail', tool: 'ping' }), /for want of a sign-in/);
   assert.equal(mail(), 'needs-login');
+  // Its tools stay in the model's own list: only a call was refused.
+  { const list = [], direct = (await import('../mcp.mjs')).createDirectMcpTools({ mcp: m, checkCall: checkMcpCall, confirm: async () => true }); await direct.refresh(list); assert.ok(list.some((t) => t.name === 'mcp_mail_ping'), 'still offered'); }
   await m.login('mail', () => {}); // the fake opens the browser, then it's signed in
   assert.equal(mail(), 'connected');
   // No sign-in to offer: a server on this computer, or one with a saved key. The error is passed on as it is.

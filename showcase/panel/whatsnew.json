@@ -1,6 +1,23 @@
 {
   "updates": [
     {
+      "version": null,
+      "date": "2026-12-31",
+      "items": [
+        { "kind": "improved", "title": "Sign in to your apps once more", "text": "Connections you signed in to in the browser need one new sign-in. It's now kept safer." },
+        { "kind": "new", "title": "App library", "text": "Browse apps on the Connections page and connect one in a click." },
+        { "kind": "new", "title": "Always allow, per connection", "text": "Let one app create and edit everyday things without asking. Risky steps still ask." },
+        { "kind": "new", "title": "Colour themes", "text": "Seven themes for the panel, the glow, drawings and the setup guide." },
+        { "kind": "new", "title": "Any key for any shortcut", "text": "Record or edit every shortcut, and get free ones suggested when one is taken." },
+        { "kind": "new", "title": "More voices", "text": "Speak with ElevenLabs, or offline through Python on this computer." },
+        { "kind": "new", "title": "Bubbles you can read", "text": "Set the text size of reply bubbles, and how long bubbles and results stay up." },
+        { "kind": "new", "title": "Live mode on Windows", "text": "Talk with Gemini Live on Windows too, and pick its model on the Speaking page." },
+        { "kind": "improved", "title": "Safer with your files", "text": "Moving or clearing out your home, Desktop, Documents or Downloads is blocked or asks." },
+        { "kind": "improved", "title": "See all of what you allow", "text": "The question shows who and what a step is for, and scrolls when it's long." },
+        { "kind": "fixed", "title": "The setup form closes itself", "text": "It closes when you change page, and keeps what you typed while you get a key elsewhere." }
+      ]
+    },
+    {
       "version": "0.2.12",
       "date": "2026-11-27",
       "items": [

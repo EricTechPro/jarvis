@@ -8,6 +8,8 @@ import path from 'node:path';
 
 const KEYS = [
   [/\b(?:sk|rk|pk)-(?:ant-|proj-|or-|svcacct-)?[A-Za-z0-9_-]{16,}/g, '<key>'],
+  [/\bsk_[A-Za-z0-9]{16,}/g, '<key>'], // ElevenLabs
+  [/(xi-api-key["']?\s*[:=]\s*["']?)[A-Za-z0-9_-]{8,}/gi, '$1<key>'],
   [/\bxai-[A-Za-z0-9_-]{16,}/g, '<key>'],
   [/\bAIza[0-9A-Za-z_-]{30,}/g, '<key>'],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '<key>'],
