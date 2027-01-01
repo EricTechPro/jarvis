@@ -57,7 +57,7 @@ const rel = (abs, home) => { const h = slash(home); return abs === h ? '' : abs.
 // harmless folder can point into ~/.ssh or a startup file.
 // While one command is checked (classifyCommand, which never waits), each path is looked up on disk once: a loop
 // names the same ones hundreds of times.
-let followed = null;
+let followed = null, looked = null;
 function realOf(abs) {
   if (!followed) return follow(abs);
   if (!followed.has(abs)) followed.set(abs, follow(abs));
@@ -413,10 +413,13 @@ const unchain = (s) => { for (let m; (m = CHAIN.exec(s));) s = s.slice(m[0].leng
 // shell's own syntax undone. The stricter answer counts, so knowing more of cmd, PowerShell and sh can only add to what's
 // refused or asked, never take from it. Both readings of a wrapped shell come to the same text there, so each is judged
 // once per command (`inside`): without that, the work doubled with every shell in a shell.
-const MOST_CLOSE = 500;
-function asWritten(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside }) {
+const MOST_CLOSE = 500, MOST_DEEP = 100;
+function asWritten(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside, left }) {
   const key = JSON.stringify([cmd, cwd, pipeIn, depth]);
-  if (!inside.seen.has(key)) inside.seen.set(key, judge(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside, win: false, asWritten: true }));
+  if (inside.deep >= MOST_DEEP) { left.lost = true; return verdict(ASK, TOO_LONG); }
+  inside.deep++;
+  if (!inside.seen.has(key)) inside.seen.set(key, judge(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside, left, win: false, asWritten: true }));
+  inside.deep--;
   return inside.seen.get(key);
 }
 function checkAsWritten(text, pipeIn, home, cwd, opts) {
@@ -432,14 +435,22 @@ function checkAsWritten(text, pipeIn, home, cwd, opts) {
   return worst([plain, close]);
 }
 
-// One budget for a whole command (opts.left): what its loops come to, and each command inside another. A limit per shell
-// isn't enough, since loops in shells in loops multiply. Past it the command is asked every time.
-const MOST_INSIDE = 400, MOST_IN_LOOP = 200;
+// One budget for a whole command (opts.left), shared by everything that reading it closely can multiply: loops, commands
+// inside others, ranges and lists, wildcards looked up on disk. `n`: commands still to go; `until`: when its time is up,
+// whatever used it; `names`: what braces in wildcards may still come to. Once it runs out (`out`) the command is asked
+// every time, or refused if it's refused as it's written. That reading has a budget of its own. Where it can't be finished
+// (`lost`), nobody knows whether it would be refused, so it is.
+const MOST_INSIDE = 400, MOST_IN_LOOP = 200, MOST_MS = 500;
+const budget = () => ({ n: MOST_INSIDE, until: performance.now() + MOST_MS, names: MOST_NAMES, out: false, lost: false });
+const late = (left) => performance.now() > left.until && (left.out = true);
+const TOO_LONG = 'That command takes too long to check.';
 // opts.cwdKnown false: a cd went somewhere that can't be told, and cwd is only a stand-in. opts.win: cmd's syntax.
 function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (opts.asWritten) return checkAsWritten(text, pipeIn, home, cwd, opts);
   if (text === TOO_MANY) return askAlways('That loop runs more commands than I can check.');
-  const { left } = opts, inner = unwrap(text, opts.win, { n: Math.max(0, Math.min(MOST_IN_LOOP, left.n)) });
+  const { left } = opts;
+  if (late(left)) return askAlways(TOO_LONG);
+  const inner = unwrap(text, opts.win, { n: Math.max(0, Math.min(MOST_IN_LOOP, left.n)) });
   left.n -= inner.length - 1;
   if (inner.length !== 1 || inner[0] !== text) return through(inner.filter(Boolean).map((t) => checkSimple(t, pipeIn, home, cwd, opts)));
   // cmd takes switches and paths stuck to the name too: del/s/q, rd/s, rd\\old.
@@ -465,7 +476,7 @@ const runAgain = (home, cwd, opts) => (c, more = {}) => judge(c, home, { cwd, ow
 const wholeWinFolder = (t, home) => { const a = norm(t.replace(/[\\/]\*(\.\*)?$/, ''), home); return a === home || /^[a-z]:\/?$/i.test(a) || path.dirname(a) === path.dirname(home) || /\/(Desktop|Documents|Downloads)$/i.test(a); };
 
 function checkProgram(text, prog, pipeIn, home, cwd, opts) {
-  const known = knownDir(cwd, opts), again = runAgain(home, cwd, opts), written = !!opts.asWritten, args = prog.args;
+  const known = knownDir(cwd, opts), again = runAgain(home, cwd, opts), written = !!opts.asWritten, left = opts.left, args = prog.args;
   // Path checks see relative arguments from the folder a cd moved to.
   const at = (a) => (cwd !== home && !a.startsWith('-') && !/^[~/$]/.test(a) && !/^[a-z]:[\\/]/i.test(a) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(a) ? path.join(cwd, slash(a)) : a);
   const pathArgs = args.map(at);
@@ -480,7 +491,7 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
   const ro = opts.readOnly;
   if (ro?.length) {
     const plain = pathArgs.filter((a) => !a.startsWith('-')), named = ['cp', 'ditto', 'rsync', 'ln', 'install'].includes(name) ? plain.slice(-1) : plain;
-    const hits = (a) => (/[*?[]/.test(a) ? (globHits(a, home, cwd, written) ?? [a]) : [a]).some((x) => inReadOnly(x.replace(/^\$\{?HOME\}?(?=\/|$)/, '~'), home, ro));
+    const hits = (a) => (/[*?[]/.test(a) ? (globHits(a, home, cwd, left, written) ?? [a]) : [a]).some((x) => inReadOnly(x.replace(/^\$\{?HOME\}?(?=\/|$)/, '~'), home, ro));
     if (named.some(hits) && !looksOnly(name, args, joined, prog)) return verdict(BLOCK, READ_ONLY_REASON);
     // Nor a whole tree that holds one: commands start in the second brain, the folder above _raw.
     if (!looksOnly(name, args, joined, prog) && treeTargets(name, args, pathArgs, joined, cwd, home).some((t) => ro.some((d) => inReadOnly(d, home, [t])))) return verdict(BLOCK, READ_ONLY_REASON);
@@ -533,7 +544,8 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
   }
   if (SHELLS.has(name) && /(^|\s)-(c|e|-eval)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
     const inner = joined.replace(/^.*?-(c|e)\s+/, '');
-    const v = written ? asWritten(inner, home, { ...opts, cwd, pipeIn: false, depth: 0 }) : again(inner, { win: false });
+    // A plain row of shells comes to what's at its end. With quotes in it, each layer reads differently, so none is left out.
+    const v = written ? asWritten(/['"\\;&|\n]/.test(inner) ? inner : unchain(inner), home, { ...opts, cwd, pipeIn: false, depth: 0 }) : again(inner, { win: false });
     return v.level === BLOCK ? v : !written && !/^(powershell|pwsh)$/.test(name) && looksLikeWipe(inner) ? askAlways() : v.level === SAFE ? verdict(ASK) : v;
   }
   if (name === 'eval' && args.length && !written) return through([again(argvPosix(text).slice(1).join(' '), { win: false })]);
@@ -599,8 +611,9 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
     if (/^[a-z]+:\/\//i.test(t)) continue;
     const isSecret = (x) => bothOf(norm(x, home)).some((n) => SECRET.some((re) => re.test(rel(n, home)) || re.test(n))) || SECRET.some((re) => re.test(x));
     if (isSecret(t)) return verdict(BLOCK, `${t} holds passwords or keys, so I never touch it.`);
-    if (/[*?[]/.test(t)) {
-      const hits = globHits(t, home, cwd, written);
+    // As it's written, a delete is asked about before its wildcards are looked up; only a plain del isn't.
+    if (/[*?[]/.test(t) && !(written && deletes && !(cmdDel && !/\/s\b/i.test(joined)))) {
+      const hits = globHits(t, home, cwd, left, written);
       if (hits === null) unsure ||= `I can't tell which files ${t} would match.`;
       else if (hits.some(isSecret)) return verdict(BLOCK, `${t} matches files with passwords or keys, so I never touch it.`);
     }
@@ -634,17 +647,46 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
 }
 
 // The files a wildcard argument would match (at most a few thousand), or null when that can't be worked out
-// (** over whole trees, or no glob support): then it asks. Braces that stand for more names than MOST_NAMES take
-// seconds to minutes, so only the reading of the command as it's written still tries those.
-const MOST_NAMES = 2000;
-function globHits(t, home, cwd, written) {
-  if (!written && braceCount(t) > MOST_NAMES) return null;
-  if (/\*\*/.test(t) || typeof fs.globSync !== 'function') return null;
-  const pattern = t.startsWith('~/') ? path.join(slash(home), t.slice(2)) : t;
-  try {
-    const hits = fs.globSync(pattern, { cwd: slash(cwd ?? home) }).slice(0, 5000).map((h) => (isAbs(slash(h)) ? slash(h) : path.join(slash(cwd ?? home), slash(h))));
-    return hits;
-  } catch { return null; }
+// (** over whole trees, or no glob support): then it asks. Each is looked up once per command. `left`: the budget it
+// comes out of (see MOST_INSIDE). The command as it's written (`written`) looks up what it always did, in full, except
+// braces: a few thousand names take seconds to minutes, so past MOST_NAMES in all it looks up fewer, wider patterns.
+const MOST_NAMES = 2000, MOST_HITS = 5000;
+function globHits(t, home, cwd, left, written) {
+  const dir = slash(cwd ?? home), key = JSON.stringify([t, dir]);
+  if (looked?.has(key)) return looked.get(key);
+  if (/\*\*/.test(t) || typeof fs.globSync !== 'function' || (!written && late(left))) return null;
+  const find = (p, limited) => {
+    const from = performance.now();
+    try {
+      // exclude is asked about every folder on the way, so it can stop a walk that takes too long.
+      return fs.globSync(p.startsWith('~/') ? path.join(slash(home), p.slice(2)) : p, { cwd: dir, ...(limited && { exclude: () => { if (late(left)) throw new Error(TOO_LONG); return false; } }) })
+        .map((h) => (isAbs(slash(h)) ? slash(h) : path.join(dir, slash(h))));
+    } catch { return null; } finally { if (!limited) left.until += performance.now() - from; } // in full, whatever it takes
+  };
+  const names = braceCount(t);
+  if (names !== 1) left.names -= names;
+  let hits;
+  if (names !== 1 && !(left.names >= 0)) {
+    left.out = true;
+    if (!written) return null;
+    const wide = widened(t);
+    hits = wide && !late(left) ? find(wide, true) : null;
+    if (!hits || hits.length > MOST_HITS) { left.lost = true; return null; }
+  } else {
+    // Many stars in one name, or patterns in patterns, can take minutes on a single long file name.
+    if (!written && /(\*[^/*]*){4}|[?*+@!]\(/.test(t)) return null;
+    hits = find(t, !written)?.slice(0, MOST_HITS) ?? null;
+  }
+  looked?.set(key, hits);
+  return hits;
+}
+// A pattern that matches whatever this one does, with * for its ranges and lists (a list with a / or a name that is empty
+// or hidden stays: * doesn't match those); null when that can't be said, or still comes to too many.
+function widened(t) {
+  if (/\[|(^|[\\/])\.\.([\\/]|$)/.test(t)) return null;
+  let s = t, next;
+  while ((next = s.replace(/\{([^{}]*)\}/g, (m, x) => (braceCount(m) > 1 && !x.split(',').some((o) => /^(\.|$)|[\\/]/.test(o)) ? '*' : m))) !== s) s = next;
+  return braceCount(s) > MOST_IN_LOOP ? null : s.replace(/\*+/g, '*');
 }
 
 // Files a command writes with > >> &>, quotes removed; /dev/null and 2>&1 style copies left out.
@@ -683,15 +725,20 @@ function isForkBomb(s) {
 
 /** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite). */
 export function classifyCommand(cmd, home, { exists, cwd = null, own = null, readOnly = [] } = {}) {
-  followed = new Map();
+  followed = new Map(); looked = new Map();
   try {
-    const opts = { exists, cwd, own, readOnly }, v = judge(cmd, home, opts);
-    return v.level === BLOCK ? v : worst([v, judge(cmd, home, { ...opts, win: false, asWritten: true, inside: { seen: new Map(), close: 0 } })]);
-  } finally { followed = null; }
+    // As it's written first: what that looks up on disk is then there for the close reading, and costs it nothing.
+    const opts = { exists, cwd, own, readOnly }, first = budget(), written = judge(cmd, home, { ...opts, win: false, asWritten: true, inside: { seen: new Map(), close: 0, deep: 0 }, left: first });
+    const left = budget(), v = worst([judge(cmd, home, { ...opts, left }), written]);
+    if (v.level === BLOCK) return v;
+    if (first.lost) return verdict(BLOCK, 'That command names or runs more than I can check.');
+    return (first.out || left.out) && !v.always ? askAlways(TOO_LONG) : v;
+  } finally { followed = looked = null; }
 }
 // `pipeIn`: something is piped into it, from `feed`. `asWritten`, `inside`: see checkAsWritten. `left`: see MOST_INSIDE.
-function judge(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], win = isWinHome(home), cwdKnown = true, depth = 0, loop = null, pipeIn = false, feed = null, asWritten: written = false, inside = null, left = { n: MOST_INSIDE } } = {}) {
+function judge(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], win = isWinHome(home), cwdKnown = true, depth = 0, loop = null, pipeIn = false, feed = null, asWritten: written = false, inside = null, left = budget() } = {}) {
   home = slash(home);
+  if (!written && late(left)) return askAlways(TOO_LONG);
   if (!written && left.n-- <= 0) return askAlways('That command runs more commands than I can check.');
   if (depth > 6 && !written) return askAlways('That command runs others inside others too deep for me to check.');
   const s0 = String(cmd ?? '').trim();

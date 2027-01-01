@@ -208,17 +208,19 @@ export function flatMost(list, make) {
   for (const x of list) for (const y of make(x)) { if (out.length >= MOST) return [...out, UNKNOWN]; out.push(y); }
   return out;
 }
-// What {1..9}, {a..f} or {01..09..2} stands for (one more than MOST at most), or null.
+// What {1..9}, {a..f} or {01..09..2} stands for (one more than MOST at most), or null. `size`: how many in full.
 function braceRange(m) {
   const r = /^(-?\d+|[a-z])\.\.(-?\d+|[a-z])(?:\.\.(-?\d+))?$/i.exec(m);
   if (!r || /\d/.test(r[1]) !== /\d/.test(r[2])) return null;
   const num = /\d/.test(r[1]), at = (x) => (num ? Number(x) : x.charCodeAt(0)), [a, b] = [at(r[1]), at(r[2])], step = Math.abs(Number(r[3] ?? 1)) || 1, wide = /^-?0\d/.test(r[1]) ? r[1].length : 0;
-  return Array.from({ length: Math.min(Math.floor(Math.abs(b - a) / step) + 1, MOST + 1) }, (_, i) => { const n = a + (b < a ? -i : i) * step; return num ? String(n).padStart(wide, '0') : String.fromCharCode(n); });
+  const size = Math.floor(Math.abs(b - a) / step) + 1;
+  const of = Array.from({ length: Math.min(size, MOST + 1) }, (_, i) => { const n = a + (b < a ? -i : i) * step; return num ? String(n).padStart(wide, '0') : String.fromCharCode(n); });
+  return Object.assign(of, { size });
 }
 /** About how many names {a,b}{1..9} stands for, without writing them out: never too few. */
 export function braceCount(s) {
   let n = 1, t = s, next;
-  const one = (_, m) => { n *= m.includes(',') ? m.split(',').length : braceRange(m)?.length ?? 1; return ''; };
+  const one = (_, m) => { n *= m.includes(',') ? m.split(',').length : braceRange(m)?.size ?? 1; return ''; };
   while ((next = t.replace(/\{([^{}]*)\}/g, one)) !== t) t = next;
   return n;
 }
