@@ -441,7 +441,7 @@ function checkAsWritten(text, pipeIn, home, cwd, opts) {
 // every time, or refused if it's refused as it's written. That reading has a budget of its own. Where it can't be finished
 // (LOST), nobody knows whether it would be refused, so it is.
 const MOST_INSIDE = 400, MOST_IN_LOOP = 200, MOST_MS = 500;
-const budget = () => ({ n: MOST_INSIDE, until: performance.now() + MOST_MS, names: MOST_NAMES, out: false });
+const budget = (names = MOST_IN_LOOP) => ({ n: MOST_INSIDE, until: performance.now() + MOST_MS, names, out: false });
 const LOST = new Error('That command names or runs more than I can check.');
 const late = (left) => performance.now() > left.until && (left.out = true);
 const TOO_LONG = 'That command takes too long to check.';
@@ -649,8 +649,9 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
 // The files a wildcard argument would match (at most a few thousand), or null when that can't be worked out
 // (** over whole trees, or no glob support): then it asks. Each is looked up once per command. `left`: the budget it
 // comes out of (see MOST_INSIDE). The command as it's written (`written`) looks up what it always did, in full, except
-// braces: a few thousand names take seconds to minutes, so past MOST_NAMES in all it looks up fewer, wider patterns.
-const MOST_NAMES = 2000, MOST_HITS = 5000;
+// braces: thousands of names take seconds to minutes, so past MOST_NAMES in all it looks up fewer, wider patterns. The
+// close reading looks up what that one didn't (a delete's), up to 200 names: each may be looked for in many folders.
+const MOST_NAMES = 1000, MOST_HITS = 5000;
 function globHits(t, home, cwd, left, written) {
   const dir = slash(cwd ?? home), key = JSON.stringify([t, dir]);
   if (looked?.has(key)) return looked.get(key);
@@ -728,7 +729,7 @@ export function classifyCommand(cmd, home, { exists, cwd = null, own = null, rea
   followed = new Map(); looked = new Map();
   try {
     // As it's written first: what that looks up on disk is then there for the close reading, and costs it nothing.
-    const opts = { exists, cwd, own, readOnly }, first = budget(), written = judge(cmd, home, { ...opts, win: false, asWritten: true, inside: { seen: new Map(), close: 0, deep: 0 }, left: first });
+    const opts = { exists, cwd, own, readOnly }, first = budget(MOST_NAMES), written = judge(cmd, home, { ...opts, win: false, asWritten: true, inside: { seen: new Map(), close: 0, deep: 0 }, left: first });
     const left = budget(), v = worst([judge(cmd, home, { ...opts, left }), written]);
     return (first.out || left.out) && v.level !== BLOCK && !v.always ? askAlways(TOO_LONG) : v;
   } catch (e) {
