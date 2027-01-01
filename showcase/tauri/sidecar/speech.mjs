@@ -78,77 +78,74 @@ const SENTENCE_START = /(?:^|[.!?…]["'”’)]*)\s*$/;
 // The body's emote tags set the tone of what follows when the model gave none.
 export const EMOTE_TONE = { hype: '[excited]', upset: '[frustrated]', motivate: '[encouraging]', wave: '[warm]', remind: '[serious]' };
 
-// Some models wrap a cue in braces ("{[plain tone]} Hi", "{warm} Hi"). The braces come off, so it's treated as the cue
-// it is. Other braces stay: names ({name}) and templates ({{happy}}, ${happy}). before: the text just ahead of this one.
-const BRACED = /\{\s*(\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]|[a-z]+(?:[ ,-]+[a-z]+){0,3})\s*\}/gi;
-const TEMPLATE = /[{$]$/;
-const unbrace = (text, before = '') => text.replace(BRACED, (m, inner, at) => {
-  if (TEMPLATE.test(before + text.slice(0, at))) return m;
-  if (inner.startsWith('[')) return inner.toLowerCase();
-  return IS_CUE.test(`[${inner}]`) || /\stone$/i.test(inner) ? `[${inner.toLowerCase()}]` : m;
-});
-const BRACE_OPEN = /[{$]*\{\s*\[?[a-z ,-]*\]?\s*$/i; // the start of one, at the end of a chunk
-const INLINE_CODE = /((?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`))/; // `code`, ``co`de``
-const LINE_START = /^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)*$/; // what may come before a code fence on its line
-
-/** Streaming: drops voice cues from text that's shown, even when a cue is split across chunks. Code stays as written. */
-export class CueFilter {
-  constructor() {
-    this.held = '';
-    this.trim = true; // drop the spaces a removed cue leaves behind
-    this.space = true; // what's been shown so far ends in a space (or is nothing)
-    this.before = ''; // the end of what's been shown
-    this.line = ''; // the line being shown, so far
-    this.code = null; // the code we're in: { mark, size } of its opening run, fence (a block), block (becomes one at the line's end)
+// Some models wrap a cue in braces ("{warm} Hi", "{[plain tone]} Hi").
+const BRACED = /\{\s*(\[?)([a-z][a-z ,-]{0,58}[a-z])\s*\]?\s*\}/gi;
+const BRACE_OPEN = /^\{\s*\[?[a-z ,-]*\]?\s*$/i; // the start of one, at the end of a chunk
+const FENCE = /^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)*(`{3,}|~{3,})(.*)$/;
+/** Whether what follows `text` (a message so far) is code: in a fenced block, or after a backtick still open on its line. */
+function inCode(text) {
+  const lines = text.split('\n');
+  let fence = '';
+  for (const line of lines) {
+    const [, mark, rest] = FENCE.exec(line) ?? [];
+    if (!mark) continue;
+    if (!fence) { if (mark[0] === '~' || !rest.includes('`')) fence = mark; }
+    else if (mark.startsWith(fence) && !rest.trim()) fence = '';
   }
-  // Splits the text at runs of backticks and tildes: prose goes through the cue filter, code is shown as it is.
+  return !!fence || lines.at(-1).replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g, '').includes('`');
+}
+
+/** The model's events with cues in braces turned into plain ones ("[warm] Hi"), so everything after this treats them as
+ * cues. Code, names ({name}) and templates ({{happy}}, ${happy}) stay as written. Each message is read on its own: any
+ * event that isn't text ends one, and so does `start` on a text event (Codex sends several messages in a row). */
+export async function* unbraced(events) {
+  let seen = '', held = ''; // this message so far; what could still become a cue
+  const read = (text) => {
+    let s = held + text;
+    const open = s.lastIndexOf('{');
+    held = open >= 0 && s.length - open <= 64 && BRACE_OPEN.test(s.slice(open)) ? s.slice(open) : '';
+    s = s.slice(0, s.length - held.length);
+    const out = s.replace(BRACED, (m, bracket, words, at) => {
+      const before = seen + s.slice(0, at), cue = `[${words.toLowerCase()}]`;
+      if (/[{$]$/.test(before) || inCode(before)) return m;
+      if (IS_CUE.test(cue)) return cue;
+      // Free-form ones ("{plain tone}", "{[quietly proud]}") are dropped: as "[plain tone]" they'd show at a reply's end.
+      return LOOSE.test(cue) && (/\stone\]$/.test(cue) || (bracket && SENTENCE_START.test(before))) ? '' : m;
+    });
+    seen += s;
+    return out;
+  };
+  const end = () => { const h = held; seen = held = ''; return h; };
+  for await (const e of events) {
+    const isText = e.type === 'text_delta';
+    if (!isText || e.start) { const text = end(); if (text) yield { type: 'text_delta', text }; }
+    yield isText ? { ...e, text: read(e.text) } : e;
+  }
+  if (held) yield { type: 'text_delta', text: end() };
+}
+
+/** Streaming: drops voice cues from text that's shown, even when a cue is split across chunks. */
+export class CueFilter {
+  constructor() { this.held = ''; this.trim = true; this.space = true; this.before = ''; } // before: the end of what's been shown // space: what's been shown so far ends in a space (or is nothing) // trim: drop the spaces a removed cue leaves behind
   push(text) {
     let s = this.held + text, out = '';
     this.held = '';
-    while (s) {
-      const code = this.code;
-      const m = (code && !code.fence ? /`+|\n/ : /`+|~+/).exec(s);
-      const part = m ? s.slice(0, m.index) : s;
-      out += code ? this.shown(part) : this.prose(part, !!m);
-      if (!m) break;
-      const run = m[0], rest = s.slice(m.index + run.length);
-      // The run may go on in the next chunk, and a closing fence needs the rest of its line.
-      if (run !== '\n' && (!rest || (code?.fence && /^[ \t\r]+$/.test(rest)))) { this.held = run + rest; break; }
-      const block = run.length >= 3 && LINE_START.test(this.line);
-      if (!code) {
-        if (run[0] === '`' || block) this.code = { mark: run[0], size: run.length, fence: run[0] === '~', block };
-      } else if (code.fence) {
-        if (block && run[0] === code.mark && run.length >= code.size && /^[ \t\r]*\n/.test(rest)) this.code = null;
-      } else if (run === '\n') this.code = code.block ? { ...code, fence: true } : null; // a stray backtick counts for its line only
-      else if (run.length === code.size) this.code = null;
-      this.trim = false;
-      out += this.shown(run);
-      s = rest;
-    }
-    return out;
-  }
-  // more: code or a mark follows, so nothing is held back for the next chunk.
-  prose(text, more) {
-    let s = unbrace(text, this.before), out = '', open = '';
-    const b = more ? -1 : s.search(BRACE_OPEN);
-    if (b >= 0 && s.length - b <= 44) { open = s.slice(b); s = s.slice(0, b); }
-    if (this.trim) { s = s.replace(/^[ \t]+/, ''); if (!s) { this.held = open; return ''; } this.trim = false; }
+    if (this.trim) { s = s.replace(/^[ \t]+/, ''); if (!s) return ''; this.trim = false; }
     for (;;) {
       const i = s.indexOf('[');
-      if (i < 0) { out += s; this.held = open; return this.shown(out); }
+      if (i < 0) { out += s; return this.shown(out); }
       out += s.slice(0, i);
       const j = s.indexOf(']', i);
       if (j < 0) {
         // Could still become a cue: wait for more (up to the longest cue's length).
-        if (!more && s.length - i <= 40) { this.held = s.slice(i) + open; return this.shown(out); }
+        if (s.length - i <= 40) { this.held = s.slice(i); return this.shown(out); }
         out += s[i]; s = s.slice(i + 1); continue;
       }
       const tag = s.slice(i, j + 1);
-      const template = /\{\{\s*$/.test(this.before + out);
       const loose = !IS_CUE.test(tag) && LOOSE.test(tag) && SENTENCE_START.test(this.before + out);
       // A link's "[name](url)" is never a cue: wait to see what follows the "]".
-      if (loose && !more && !open && j + 1 === s.length) { this.held = s.slice(i) + open; return this.shown(out); }
-      if (!template && (IS_CUE.test(tag) || (loose && s[j + 1] !== '('))) {
+      if (loose && j + 1 === s.length) { this.held = s.slice(i); return this.shown(out); }
+      if (IS_CUE.test(tag) || (loose && s[j + 1] !== '(')) {
         s = s.slice(j + 1);
         // "a. [cue] b" → "a. b": the space before the cue stays, the one after goes (now or in the next chunk).
         if (/\s$/.test(out) || (!out && this.space)) { s = s.replace(/^[ \t]+/, ''); if (!s) this.trim = true; }
@@ -156,23 +153,8 @@ export class CueFilter {
       else { out += s[i]; s = s.slice(i + 1); }
     }
   }
-  shown(out) {
-    if (out) {
-      this.space = /\s$/.test(out);
-      this.before = (this.before + out).slice(-12);
-      this.line = (this.line + out).split('\n').pop();
-    }
-    return out;
-  }
-  /** At the end of a model turn: what's held goes out, and the next turn starts in prose on a line of its own. */
-  flush() {
-    const h = this.held;
-    this.held = '';
-    const out = this.code || /^[`~]/.test(h) ? this.shown(h) : this.prose(h, true); // a whole cue at the very end is still a cue
-    this.code = null;
-    this.line = this.before = '';
-    return out;
-  }
+  shown(out) { if (out) { this.space = /\s$/.test(out); this.before = (this.before + out).slice(-12); } return out; }
+  flush() { const h = this.held; this.held = ''; return h; }
 }
 
 const SUPERSCRIPT = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9' };
@@ -193,7 +175,7 @@ function mathWords(s) {
 }
 
 export function speakable(text) {
-  let s = String(text ?? '').split(INLINE_CODE).map((part, i) => (i % 3 === 0 ? unbrace(part) : i % 3 === 1 ? part : '')).join(''); // braced cues, outside code
+  let s = String(text ?? '');
   s = s.replace(/\[([^\]]*)\]\((?:https?:|mailto:)[^)]*\)/g, '$1') // [name](url) → name
     .replace(/<?\b(?:https?:\/\/|www\.)\S+/gi, (u) => u.match(/[.,!?;:)>]*$/)[0].replace(/>/g, '')) // bare URLs (keep the full stop)
     .replace(/`([^`]*)`/g, (_, c) => (c.length > 24 || /[/\\{}();=<>]|^\S+\.[a-z0-9]{1,5}$/i.test(c) ? '' : c)) // code: short words only

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { SpeechText, speakable, CueFilter, VOICE_CUES, CUE_INTENSITY, endsWithQuestion, LISTEN_SECS, listenWait, listensAfter } from '../speech.mjs';
+import { SpeechText, speakable, CueFilter, VOICE_CUES, CUE_INTENSITY, endsWithQuestion, LISTEN_SECS, listenWait, listensAfter, unbraced } from '../speech.mjs';
+import fs from 'node:fs';
+import { mapEvent } from '../codex.mjs';
+import { plain } from '../intro.mjs';
 import { ReplyStream } from '../reply.mjs';
 
 const said = (chunks, flushAt = []) => {
@@ -221,58 +224,61 @@ console.log('speech early and cap tests: passed');
   console.log('cue feeling tests: passed');
 }
 
-{ // A cue wrapped in braces is still a cue: never shown, even split across chunks. Other braces stay.
-  const run = (chunks) => { const g = new CueFilter(); return chunks.map((c) => g.push(c)).join('') + g.flush(); };
-  assert.equal(run(['{[plain tone]} Không có gì.']), 'Không có gì.');
-  assert.equal(run(['{', '[plain ', 'tone]', '} Hi.']), 'Hi.');
-  assert.equal(run(['{warm} Hi.']), 'Hi.');
-  assert.equal(run(['Use {name} and {', '"a": 1}.']), 'Use {name} and {"a": 1}.');
-  assert.equal(speakable('{[warm]} Hi there.'), '[warm] Hi there.');
-  // Code stays as written, inline or fenced, even when the chunks split it.
-  assert.equal(run(['Write `const {happy} = mood` then.']), 'Write `const {happy} = mood` then.');
-  assert.equal(run(['```js\nconst {', 'warm} = x;\n```\n', '{warm} Done.']), '```js\nconst {warm} = x;\n```\nDone.');
-  assert.equal(speakable('Type `{warm}` there.'), 'Type there.');
-  assert.equal(speakable('Type ``{warm}`` there.'), 'Type {warm} there.');
-
-  // The same result whole, a character at a time, and for every split in two.
-  const same = (text, want = text) => {
-    assert.equal(run([text]), want);
-    assert.equal(run([...text]), want, `a character at a time: ${text}`);
-    for (let i = 1; i < text.length; i++) assert.equal(run([text.slice(0, i), text.slice(i)]), want, `split at ${i}: ${text}`);
+{ // A cue wrapped in braces is still a cue: never shown or said as words, even split across chunks. Other braces stay.
+  const T = (text, more) => ({ type: 'text_delta', text, ...more }), END = { type: 'turn_end' }, TOOL = { type: 'tool_call_start' };
+  // The events as sidekick.mjs uses them: the text as it's kept (raw), shown and spoken.
+  const run = async (events) => {
+    const cues = new CueFilter(), spoken = [], voice = new SpeechText((t) => spoken.push(t));
+    let raw = '', shown = '';
+    const reply = new ReplyStream((ev) => { if (ev.type === 'text') { voice.push(ev.text); shown += cues.push(ev.text); } });
+    for await (const e of unbraced((async function* () { yield* events; })())) {
+      if (e.type === 'text_delta') { raw += e.text; reply.push(e.text); continue; }
+      voice.flush();
+      if (e.type === 'turn_end') reply.endTurn();
+    }
+    reply.finish(); voice.flush();
+    return { raw, shown: shown + cues.flush(), spoken: spoken.join(' ') };
   };
-  same('~~~js\nconst {calm} = x;\n~~~\n{warm} Done.', '~~~js\nconst {calm} = x;\n~~~\nDone.');
-  same('````md\n```\n{warm}\n```\n{calm}\n````\n{warm} Done.', '````md\n```\n{warm}\n```\n{calm}\n````\nDone.');
-  same('```sh\n# don`t\necho {warm} [calm]\n```\n{warm} Done.', '```sh\n# don`t\necho {warm} [calm]\n```\nDone.');
-  same('1. Run:\n   ```js\n   f({warm});\n   ```\n{warm} Done.', '1. Run:\n   ```js\n   f({warm});\n   ```\nDone.');
-  same('Use ``a ` {warm}`` and `{calm}`. {warm} Done.', 'Use ``a ` {warm}`` and `{calm}`. Done.');
-  same('```{warm}``` is code. {warm} Done.', '```{warm}``` is code. Done.');
-  same('{warm} `{calm}` is a name.', '`{calm}` is a name.');
-  // A backtick that never closes counts for its own line only, and strikethrough isn't a fence.
-  same('A stray ` here.\n{warm} Done.', 'A stray ` here.\nDone.');
-  same('~~Old~~ {warm} new, ~5 {calm} left.', '~~Old~~ new, ~5 left.');
-  // Doubled braces and ${name} are templates, not cues.
-  same('Fill in {{happy}} here.');
-  same('Fill in {{[happy]}} here.');
-  same('Set ${happy} here.');
-  assert.equal(speakable('Fill in {{happy}} here.'), 'Fill in {{happy}} here.');
-  // Spoken: a braced cue split across chunks is one cue, and fenced code is never said.
-  for (const text of ['{warm} Hi there.', '{[warm]} Hi there.', '~~~js\nf({calm});\n~~~\n{warm} Hi there.'])
-    for (let i = 1; i < text.length; i++) assert.deepEqual(said([text.slice(0, i), text.slice(i)]), ['[warm] Hi there.'], `spoken, split at ${i}: ${text}`);
+  const shows = async (events, want, why) => assert.equal((await run(events)).shown, want, why ?? JSON.stringify(events));
 
-  // Code ends with the model's turn, even a block left open or closed with no newline, and nothing held back is lost.
-  const turns = (...texts) => {
-    const g = new CueFilter();
-    let out = '';
-    const reply = new ReplyStream((ev) => { if (ev.type === 'text') out += g.push(ev.text); });
-    for (const t of texts) { for (const c of t) reply.push(c); reply.endTurn(); out += g.flush(); }
-    return out;
+  // Whole, a character at a time, and split in two everywhere.
+  const same = async (text, want = text) => {
+    await shows([T(text)], want);
+    await shows([...text].map((c) => T(c)), want, `a character at a time: ${text}`);
+    for (let i = 1; i < text.length; i++) await shows([T(text.slice(0, i)), T(text.slice(i))], want, `split at ${i}: ${text}`);
   };
-  const next = '[warm] All good. {calm} Want more? [happy] Nice.', clean = ' All good. Want more? Nice.';
-  for (const code of ['Run this:\n```sh\nls {warm}\n```', 'Run this:\n```sh\nls {warm}', 'Run this:\n~~~\nls {warm}\n~~~', 'Use `ls {warm}', 'Run ```'])
-    assert.equal(turns(code, next), code + clean, `the turn after: ${code}`);
-  assert.equal(turns('Let me look.', '```sh\nls {warm}\n```\n{calm} Done.'), 'Let me look. ```sh\nls {warm}\n```\nDone.'); // a turn can open with a block
-  assert.equal(turns('Run:\n```\nls\n```', '{plain tone} Hi.'), 'Run:\n```\nls\n``` Hi.');
-  assert.equal(turns('All set. {plain tone}', 'Hi.'), 'All set. Hi.'); // a cue at the very end
-  assert.equal(turns('See [1', 'Hi {'), 'See [1 Hi {');
+  await same('{[plain tone]} Không có gì.', 'Không có gì.');
+  await same('{warm} Hi. { Slightly sad } Oh.', 'Hi. Oh.');
+  await same('{[a little sad and disappointed]} Oh.', 'Oh.');
+  await same('Well {calm} then.', 'Well then.');
+  await same('Use {name} and {"a": 1}, {[landlord name]} too.');
+  await same('Fill in {{happy}} here, or ${happy}.');
+  await same('Write `const {happy} = mood` or ``a ` {warm}``. {warm} Done.', 'Write `const {happy} = mood` or ``a ` {warm}``. Done.');
+  await same('```sh\n# don`t\necho {warm}\n```\n{warm} Done.', '```sh\n# don`t\necho {warm}\n```\nDone.');
+  await same('~~~js\nconst {calm} = x;\n~~~\n{warm} Done.', '~~~js\nconst {calm} = x;\n~~~\nDone.');
+  await same('````md\n```\n{warm}\n```\n````\n{warm} Done.', '````md\n```\n{warm}\n```\n````\nDone.');
+  await same('1. Run:\n   ```js\n   f({warm});\n   ```\n{warm} Done.', '1. Run:\n   ```js\n   f({warm});\n   ```\nDone.');
+  await same('~~Old~~ {warm} new.\nA stray ` here.\n{warm} Done.', '~~Old~~ new.\nA stray ` here.\nDone.');
+  await same('See {[warm', 'See {[warm'); // never finished: nothing is lost
+  await same('{[quietly proud]} Nice {plain tone} work.', 'Nice  work.');
+  for (const text of ['{warm} Hi there.', '{[warm]} Hi there.'])
+    for (let i = 1; i < text.length; i++) assert.equal((await run([T(text.slice(0, i)), T(text.slice(i))])).spoken, '[warm] Hi there.', `spoken, split at ${i}: ${text}`);
+
+  // Each message is read on its own, however it ends: code left open, or closed with no newline, is over when it is.
+  const next = '{warm} All good. {calm} Want more? {[happy]} Nice. {plain tone}', clean = 'All good. Want more? Nice. ';
+  const codex = (text) => { const out = []; mapEvent({ type: 'item.completed', item: { type: 'agent_message', text } }, (e) => out.push(e)); return out; };
+  for (const code of ['Run:\n```sh\nls {warm}\n```', 'Run:\n```sh\nls {warm}', 'Use `ls {warm}']) {
+    await shows([T(code), END, T(next)], `${code} ${clean}`, `the next turn: ${code}`);
+    await shows([T(code), TOOL, T(next)], `${code} ${clean}`, `after a tool: ${code}`);
+    await shows([...codex(code), ...codex(next)], `${code} ${clean}`, `Codex's next message: ${code}`);
+  }
+  await shows([T('Hi {'), END, T('warm} there.')], 'Hi { warm} there.'); // a cue never spans two messages
+
+  // A reply's words are kept the same way, so auto-listen hears the question and the welcome chat shows no cue.
+  assert.equal(endsWithQuestion((await run([T('Want more? {warm}')])).raw), true);
+  assert.equal(plain((await run([T('{warm} Nice to meet you. {[happy]} What next?')])).raw), 'Nice to meet you. What next?');
+  // The one place a reply comes in: spoken replies and the welcome chat both go through it.
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /const events = agentEvents\(agent\.prompt\(content\)\);\s+for await \(const e of voice \|\| intro \? unbraced\(events\) : events\) \{/);
   console.log('braced cue tests: passed');
 }

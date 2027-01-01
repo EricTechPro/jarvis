@@ -44,7 +44,7 @@ import { SLOW_TOOLS, copyText, createTools, expand, fitImage, imageBlock, oneYes
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
-import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
+import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter, unbraced } from './speech.mjs';
 import { createSpeaker, voiceProblems, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -1507,12 +1507,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       const t = beatText; beatText = null;
       if (drop && t.trim()) trimNext = true; else if (t) showText(t);
     };
-    const showReply = (text) => {
-      if (!text) return;
-      if (beatText == null) return showText(text);
-      beatText += text;
-      if (beatText.length > 40 || /\n/.test(beatText)) releaseBeat(false); // too long to be a beat
-    };
     const cues = voice ? new CueFilter() : null; // voice cues are for the voice only, never shown
     const echo = new EchoFilter(); // tool calls written out as text never reach the screen or the voice
     const thoughts = new ThoughtFilter(); // Gemini's reasoning summary sent as reply text, dropped (reply.mjs)
@@ -1520,7 +1514,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       if (spoken && ev.type === 'emote') spoken.emote(ev.action);
       if (spoken && ev.type === 'text') spoken.push(ev.text);
       if (ev.type !== 'text') return ui({ kind: 'agent', e: ev });
-      showReply(cues ? cues.push(ev.text) : ev.text);
+      if (cues) { ev = { ...ev, text: cues.push(ev.text) }; if (!ev.text) return; }
+      if (beatText == null) return showText(ev.text);
+      beatText += ev.text;
+      if (beatText.length > 40 || /\n/.test(beatText)) releaseBeat(false); // too long to be a beat
     });
     const turn = startRequest();
     logLine('request', { turn, model: config.model, chars: text.length, image: !!image, session: session?.id });
@@ -1564,7 +1561,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     };
     const ctl = controller;
     watch = stallWatch(STALL_MS, () => { stalled = true; logLine('stalled', { turn, ms: Date.now() - use.t }); ctl.abort(); });
-    for await (const e of agentEvents(agent.prompt(content))) {
+    const events = agentEvents(agent.prompt(content));
+    for await (const e of voice || intro ? unbraced(events) : events) {
       watch.event(e);
       if (e.type === 'text_delta') {
         const t = echo.push(thoughts.push(e.text));
@@ -1579,7 +1577,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         fresh = true;
         { const t = echo.flush(); if (!launched) { reply.push(t); lastReply += t; } }
         reply.endTurn();
-        showReply(cues?.flush()); // code left open ends with the turn, so the next turn's cues are still found
         spoken?.flush();
         releaseBeat(false);
         trail.settle();
@@ -1629,7 +1626,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (hold != null) { hold += echo.flush(); release(); }
     { const t = echo.flush(); if (!launched) { reply.push(t); lastReply += t; } }
     reply.finish();
-    showReply(cues?.flush());
+    const held = cues?.flush(); if (held) showText(held);
     releaseBeat(false);
     // Stop from the menu ends the stream quietly; an interruption by a new request (quiet) doesn't count.
     if (controller.signal.aborted && !quiet) lastFailed = true;
