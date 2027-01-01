@@ -164,7 +164,15 @@ export class CueFilter {
     }
     return out;
   }
-  flush() { const h = this.held; this.held = ''; return h; }
+  /** At the end of a model turn: what's held goes out, and the next turn starts in prose on a line of its own. */
+  flush() {
+    const h = this.held;
+    this.held = '';
+    const out = this.code || /^[`~]/.test(h) ? this.shown(h) : this.prose(h, true); // a whole cue at the very end is still a cue
+    this.code = null;
+    this.line = this.before = '';
+    return out;
+  }
 }
 
 const SUPERSCRIPT = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9' };

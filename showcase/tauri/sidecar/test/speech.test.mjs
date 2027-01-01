@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { SpeechText, speakable, CueFilter, VOICE_CUES, CUE_INTENSITY, endsWithQuestion, LISTEN_SECS, listenWait, listensAfter } from '../speech.mjs';
+import { ReplyStream } from '../reply.mjs';
 
 const said = (chunks, flushAt = []) => {
   const out = [];
@@ -257,5 +258,21 @@ console.log('speech early and cap tests: passed');
   // Spoken: a braced cue split across chunks is one cue, and fenced code is never said.
   for (const text of ['{warm} Hi there.', '{[warm]} Hi there.', '~~~js\nf({calm});\n~~~\n{warm} Hi there.'])
     for (let i = 1; i < text.length; i++) assert.deepEqual(said([text.slice(0, i), text.slice(i)]), ['[warm] Hi there.'], `spoken, split at ${i}: ${text}`);
+
+  // Code ends with the model's turn, even a block left open or closed with no newline, and nothing held back is lost.
+  const turns = (...texts) => {
+    const g = new CueFilter();
+    let out = '';
+    const reply = new ReplyStream((ev) => { if (ev.type === 'text') out += g.push(ev.text); });
+    for (const t of texts) { for (const c of t) reply.push(c); reply.endTurn(); out += g.flush(); }
+    return out;
+  };
+  const next = '[warm] All good. {calm} Want more? [happy] Nice.', clean = ' All good. Want more? Nice.';
+  for (const code of ['Run this:\n```sh\nls {warm}\n```', 'Run this:\n```sh\nls {warm}', 'Run this:\n~~~\nls {warm}\n~~~', 'Use `ls {warm}', 'Run ```'])
+    assert.equal(turns(code, next), code + clean, `the turn after: ${code}`);
+  assert.equal(turns('Let me look.', '```sh\nls {warm}\n```\n{calm} Done.'), 'Let me look. ```sh\nls {warm}\n```\nDone.'); // a turn can open with a block
+  assert.equal(turns('Run:\n```\nls\n```', '{plain tone} Hi.'), 'Run:\n```\nls\n``` Hi.');
+  assert.equal(turns('All set. {plain tone}', 'Hi.'), 'All set. Hi.'); // a cue at the very end
+  assert.equal(turns('See [1', 'Hi {'), 'See [1 Hi {');
   console.log('braced cue tests: passed');
 }
