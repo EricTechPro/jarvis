@@ -1157,6 +1157,8 @@ fn build_overlays(app: &AppHandle) -> tauri::Result<()> {
         #[cfg(target_os = "linux")]
         if unmanaged {
             linux::set_unmanaged(&w, true, false);
+        } else {
+            linux::stay_unmaximized(&w);
         }
         #[cfg(target_os = "macos")]
         full_frame_rate(&w);
