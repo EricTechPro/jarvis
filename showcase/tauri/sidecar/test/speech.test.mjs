@@ -231,4 +231,31 @@ console.log('speech early and cap tests: passed');
   assert.equal(run(['Write `const {happy} = mood` then.']), 'Write `const {happy} = mood` then.');
   assert.equal(run(['```js\nconst {', 'warm} = x;\n```\n', '{warm} Done.']), '```js\nconst {warm} = x;\n```\nDone.');
   assert.equal(speakable('Type `{warm}` there.'), 'Type there.');
+  assert.equal(speakable('Type ``{warm}`` there.'), 'Type {warm} there.');
+
+  // The same result whole, a character at a time, and for every split in two.
+  const same = (text, want = text) => {
+    assert.equal(run([text]), want);
+    assert.equal(run([...text]), want, `a character at a time: ${text}`);
+    for (let i = 1; i < text.length; i++) assert.equal(run([text.slice(0, i), text.slice(i)]), want, `split at ${i}: ${text}`);
+  };
+  same('~~~js\nconst {calm} = x;\n~~~\n{warm} Done.', '~~~js\nconst {calm} = x;\n~~~\nDone.');
+  same('````md\n```\n{warm}\n```\n{calm}\n````\n{warm} Done.', '````md\n```\n{warm}\n```\n{calm}\n````\nDone.');
+  same('```sh\n# don`t\necho {warm} [calm]\n```\n{warm} Done.', '```sh\n# don`t\necho {warm} [calm]\n```\nDone.');
+  same('1. Run:\n   ```js\n   f({warm});\n   ```\n{warm} Done.', '1. Run:\n   ```js\n   f({warm});\n   ```\nDone.');
+  same('Use ``a ` {warm}`` and `{calm}`. {warm} Done.', 'Use ``a ` {warm}`` and `{calm}`. Done.');
+  same('```{warm}``` is code. {warm} Done.', '```{warm}``` is code. Done.');
+  same('{warm} `{calm}` is a name.', '`{calm}` is a name.');
+  // A backtick that never closes counts for its own line only, and strikethrough isn't a fence.
+  same('A stray ` here.\n{warm} Done.', 'A stray ` here.\nDone.');
+  same('~~Old~~ {warm} new, ~5 {calm} left.', '~~Old~~ new, ~5 left.');
+  // Doubled braces and ${name} are templates, not cues.
+  same('Fill in {{happy}} here.');
+  same('Fill in {{[happy]}} here.');
+  same('Set ${happy} here.');
+  assert.equal(speakable('Fill in {{happy}} here.'), 'Fill in {{happy}} here.');
+  // Spoken: a braced cue split across chunks is one cue, and fenced code is never said.
+  for (const text of ['{warm} Hi there.', '{[warm]} Hi there.', '~~~js\nf({calm});\n~~~\n{warm} Hi there.'])
+    for (let i = 1; i < text.length; i++) assert.deepEqual(said([text.slice(0, i), text.slice(i)]), ['[warm] Hi there.'], `spoken, split at ${i}: ${text}`);
+  console.log('braced cue tests: passed');
 }
