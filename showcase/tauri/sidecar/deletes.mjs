@@ -215,6 +215,13 @@ function braceRange(m) {
   const num = /\d/.test(r[1]), at = (x) => (num ? Number(x) : x.charCodeAt(0)), [a, b] = [at(r[1]), at(r[2])], step = Math.abs(Number(r[3] ?? 1)) || 1, wide = /^-?0\d/.test(r[1]) ? r[1].length : 0;
   return Array.from({ length: Math.min(Math.floor(Math.abs(b - a) / step) + 1, MOST + 1) }, (_, i) => { const n = a + (b < a ? -i : i) * step; return num ? String(n).padStart(wide, '0') : String.fromCharCode(n); });
 }
+/** About how many names {a,b}{1..9} stands for, without writing them out: never too few. */
+export function braceCount(s) {
+  let n = 1, t = s, next;
+  const one = (_, m) => { n *= m.includes(',') ? m.split(',').length : braceRange(m)?.length ?? 1; return ''; };
+  while ((next = t.replace(/\{([^{}]*)\}/g, one)) !== t) t = next;
+  return n;
+}
 /** ~/{Documents,Desktop} → both. */
 export function expandBraces(s) {
   const out = [], todo = [s];

@@ -3,7 +3,7 @@
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import nodePath from 'node:path';
-import { TOO_MANY, UNKNOWN, argvPosix, argvWin, cmdInner, expandBraces, flatMost, isPsDelete, isWinHome, judgeAll, looksLikeWipe, massLoss, psDeletes, resolveTarget, shInner, splitWin, substitutions, unwrap, winDelete } from './deletes.mjs';
+import { TOO_MANY, UNKNOWN, argvPosix, argvWin, braceCount, cmdInner, expandBraces, flatMost, isPsDelete, isWinHome, judgeAll, looksLikeWipe, massLoss, psDeletes, resolveTarget, shInner, splitWin, substitutions, unwrap, winDelete } from './deletes.mjs';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
 const slash = (p) => String(p ?? '').replace(/\\/g, '/');
@@ -55,7 +55,15 @@ const norm = (p, home) => {
 const rel = (abs, home) => { const h = slash(home); return abs === h ? '' : abs.startsWith(h + '/') ? abs.slice(h.length + 1) : abs; };
 // Where a path really leads once symlinks are followed (also a dangling link, or a path not made yet): a link in a
 // harmless folder can point into ~/.ssh or a startup file.
-function realOf(abs, depth = 0) {
+// While one command is checked (classifyCommand, which never waits), each path is looked up on disk once: a loop
+// names the same ones hundreds of times.
+let followed = null;
+function realOf(abs) {
+  if (!followed) return follow(abs);
+  if (!followed.has(abs)) followed.set(abs, follow(abs));
+  return followed.get(abs);
+}
+function follow(abs, depth = 0) {
   if (depth > 8) return abs;
   try { return slash(fs.realpathSync.native(abs)); } catch {}
   const rest = [];
@@ -63,7 +71,7 @@ function realOf(abs, depth = 0) {
   for (let i = 0; i < 64; i++) {
     try {
       const st = fs.lstatSync(at);
-      if (st.isSymbolicLink()) { const t = slash(fs.readlinkSync(at)); return realOf(path.join(isAbs(t) ? t : path.join(path.dirname(at), t), ...rest), depth + 1); }
+      if (st.isSymbolicLink()) { const t = slash(fs.readlinkSync(at)); return follow(path.join(isAbs(t) ? t : path.join(path.dirname(at), t), ...rest), depth + 1); }
       return path.join(slash(fs.realpathSync.native(at)), ...rest);
     } catch {
       const up = path.dirname(at);
@@ -213,7 +221,7 @@ function program(ws, written = false) {
     }
   };
   skip();
-  while (wrapperOf(ws[i], written) && !/^\/[a-z?](:.*)?$/i.test(ws[i + 1] ?? '')) { // not Windows' own time /t, timeout /t 5
+  while (wrapperOf(ws[i], written) && (written || !/^\/[a-z?](:.*)?$/i.test(ws[i + 1] ?? ''))) { // not Windows' own time /t, timeout /t 5
     const w = last = wrapperOf(ws[i++], written); let dir = null;
     if (w === 'xargs') fed = true;
     while (i < ws.length && ws[i].startsWith('-')) {
@@ -424,11 +432,15 @@ function checkAsWritten(text, pipeIn, home, cwd, opts) {
   return worst([plain, close]);
 }
 
+// One budget for a whole command (opts.left): what its loops come to, and each command inside another. A limit per shell
+// isn't enough, since loops in shells in loops multiply. Past it the command is asked every time.
+const MOST_INSIDE = 400, MOST_IN_LOOP = 200;
 // opts.cwdKnown false: a cd went somewhere that can't be told, and cwd is only a stand-in. opts.win: cmd's syntax.
 function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
   if (opts.asWritten) return checkAsWritten(text, pipeIn, home, cwd, opts);
   if (text === TOO_MANY) return askAlways('That loop runs more commands than I can check.');
-  const inner = unwrap(text, opts.win);
+  const { left } = opts, inner = unwrap(text, opts.win, { n: Math.max(0, Math.min(MOST_IN_LOOP, left.n)) });
+  left.n -= inner.length - 1;
   if (inner.length !== 1 || inner[0] !== text) return through(inner.filter(Boolean).map((t) => checkSimple(t, pipeIn, home, cwd, opts)));
   // cmd takes switches and paths stuck to the name too: del/s/q, rd/s, rd\\old.
   if (opts.win) text = text.replace(/^(\S*\b(?:cmd|robocopy)(?:\.exe)?"?|move|ren|rename)(?=\/-?[a-z])/i, '$1 ');
@@ -447,7 +459,7 @@ function checkSimple(text, pipeIn, home, cwd = home, opts = {}) {
 }
 // The folder it runs in, null when that can't be told; and a check for a command inside this one.
 const knownDir = (cwd, opts) => (opts.cwdKnown === false ? null : cwd);
-const runAgain = (home, cwd, opts) => (c, more = {}) => judge(c, home, { cwd, own: opts.own, readOnly: opts.readOnly, cwdKnown: opts.cwdKnown !== false, depth: (opts.depth ?? 0) + 1, ...more });
+const runAgain = (home, cwd, opts) => (c, more = {}) => judge(c, home, { cwd, own: opts.own, readOnly: opts.readOnly, cwdKnown: opts.cwdKnown !== false, depth: (opts.depth ?? 0) + 1, left: opts.left, ...more });
 
 // The home folder, one next to it, a drive, or a Desktop, Documents or Downloads, with or without \* behind it.
 const wholeWinFolder = (t, home) => { const a = norm(t.replace(/[\\/]\*(\.\*)?$/, ''), home); return a === home || /^[a-z]:\/?$/i.test(a) || path.dirname(a) === path.dirname(home) || /\/(Desktop|Documents|Downloads)$/i.test(a); };
@@ -468,7 +480,7 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
   const ro = opts.readOnly;
   if (ro?.length) {
     const plain = pathArgs.filter((a) => !a.startsWith('-')), named = ['cp', 'ditto', 'rsync', 'ln', 'install'].includes(name) ? plain.slice(-1) : plain;
-    const hits = (a) => (/[*?[]/.test(a) ? (globHits(a, home, cwd) ?? [a]) : [a]).some((x) => inReadOnly(x.replace(/^\$\{?HOME\}?(?=\/|$)/, '~'), home, ro));
+    const hits = (a) => (/[*?[]/.test(a) ? (globHits(a, home, cwd, written) ?? [a]) : [a]).some((x) => inReadOnly(x.replace(/^\$\{?HOME\}?(?=\/|$)/, '~'), home, ro));
     if (named.some(hits) && !looksOnly(name, args, joined, prog)) return verdict(BLOCK, READ_ONLY_REASON);
     // Nor a whole tree that holds one: commands start in the second brain, the folder above _raw.
     if (!looksOnly(name, args, joined, prog) && treeTargets(name, args, pathArgs, joined, cwd, home).some((t) => ro.some((d) => inReadOnly(d, home, [t])))) return verdict(BLOCK, READ_ONLY_REASON);
@@ -531,7 +543,8 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
   if ((name === 'killall' || name === 'pkill') && /\b(WindowServer|loginwindow|launchd|kernel_task|Finder|Dock|SystemUIServer|coreaudiod)\b/i.test(joined)) return verdict(BLOCK, `stopping ${joined} would break the Mac until a restart.`);
   if (name === 'kill' && /(^|\s)(-\d+\s+)?(1|-1)$/.test(joined)) return verdict(BLOCK, '`kill` on every process would crash the Mac.');
   if (!deletes && (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'trash')) {
-    const recursive = args.some((a) => /^(-[a-zA-Z]*[rR]|--r)/.test(a));
+    // As it's written, a flag counts wherever it stands, also inside a quoted name.
+    const recursive = args.some((a) => /^(-[a-zA-Z]*[rR]|--r)/.test(a)) || (written && /(^|\s)-[a-zA-Z]*[rR]|--recursive/.test(joined));
     const targets = args.filter((a) => !a.startsWith('-'));
     const broad = targets.some((t) => {
       const abs = /[*?]/.test(t) && path.dirname(t) === '.' ? home : norm(t.replace(/\/\*$/, ''), home);
@@ -587,7 +600,7 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
     const isSecret = (x) => bothOf(norm(x, home)).some((n) => SECRET.some((re) => re.test(rel(n, home)) || re.test(n))) || SECRET.some((re) => re.test(x));
     if (isSecret(t)) return verdict(BLOCK, `${t} holds passwords or keys, so I never touch it.`);
     if (/[*?[]/.test(t)) {
-      const hits = globHits(t, home, cwd);
+      const hits = globHits(t, home, cwd, written);
       if (hits === null) unsure ||= `I can't tell which files ${t} would match.`;
       else if (hits.some(isSecret)) return verdict(BLOCK, `${t} matches files with passwords or keys, so I never touch it.`);
     }
@@ -621,8 +634,11 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
 }
 
 // The files a wildcard argument would match (at most a few thousand), or null when that can't be worked out
-// (** over whole trees, or no glob support): then it asks.
-function globHits(t, home, cwd) {
+// (** over whole trees, or no glob support): then it asks. Braces that stand for more names than MOST_NAMES take
+// seconds to minutes, so only the reading of the command as it's written still tries those.
+const MOST_NAMES = 2000;
+function globHits(t, home, cwd, written) {
+  if (!written && braceCount(t) > MOST_NAMES) return null;
   if (/\*\*/.test(t) || typeof fs.globSync !== 'function') return null;
   const pattern = t.startsWith('~/') ? path.join(slash(home), t.slice(2)) : t;
   try {
@@ -667,12 +683,16 @@ function isForkBomb(s) {
 
 /** `cwd`: the folder the command starts in (default home); `own`: the runner's own folder (see checkWrite). */
 export function classifyCommand(cmd, home, { exists, cwd = null, own = null, readOnly = [] } = {}) {
-  const opts = { exists, cwd, own, readOnly }, v = judge(cmd, home, opts);
-  return v.level === BLOCK ? v : worst([v, judge(cmd, home, { ...opts, win: false, asWritten: true, inside: { seen: new Map(), close: 0 } })]);
+  followed = new Map();
+  try {
+    const opts = { exists, cwd, own, readOnly }, v = judge(cmd, home, opts);
+    return v.level === BLOCK ? v : worst([v, judge(cmd, home, { ...opts, win: false, asWritten: true, inside: { seen: new Map(), close: 0 } })]);
+  } finally { followed = null; }
 }
-// `pipeIn`: something is piped into it, from `feed`. `asWritten`, `inside`: see checkAsWritten.
-function judge(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], win = isWinHome(home), cwdKnown = true, depth = 0, loop = null, pipeIn = false, feed = null, asWritten: written = false, inside = null } = {}) {
+// `pipeIn`: something is piped into it, from `feed`. `asWritten`, `inside`: see checkAsWritten. `left`: see MOST_INSIDE.
+function judge(cmd, home, { exists, cwd: start = null, own = null, readOnly = [], win = isWinHome(home), cwdKnown = true, depth = 0, loop = null, pipeIn = false, feed = null, asWritten: written = false, inside = null, left = { n: MOST_INSIDE } } = {}) {
   home = slash(home);
+  if (!written && left.n-- <= 0) return askAlways('That command runs more commands than I can check.');
   if (depth > 6 && !written) return askAlways('That command runs others inside others too deep for me to check.');
   const s0 = String(cmd ?? '').trim();
   const s = unrollLoop(s0) ?? s0;
@@ -693,7 +713,7 @@ function judge(cmd, home, { exists, cwd: start = null, own = null, readOnly = []
     if (starts) loops.push({ vars: starts[2] && starts[3] ? { [starts[2]]: argvPosix(starts[3]) } : {} });
     else if (!win && /^done\b/.test(p.text)) loops.pop();
     const around = loops.length ? { vars: Object.assign({}, ...loops.map((l) => l.vars)) } : null;
-    let v = checkSimple(p.text, piped, home, cwd ?? home, { own, readOnly, win, cwdKnown: cwd != null, depth, loop: around, feed: piped ? feed : null, asWritten: written, inside });
+    let v = checkSimple(p.text, piped, home, cwd ?? home, { own, readOnly, win, cwdKnown: cwd != null, depth, loop: around, feed: piped ? feed : null, asWritten: written, inside, left });
     // Where it runs can't be told (cd into a wildcard or a variable): with read-only folders, nothing that changes.
     if (cwd == null && readOnly?.length && v.level !== SAFE) return verdict(BLOCK, `${READ_ONLY_REASON} I can't tell which folder that runs in, so I won't change anything there.`);
     if (cwd == null && v.level === SAFE) v = verdict(ASK, "I can't tell which folder that runs in.");
@@ -723,7 +743,7 @@ function judge(cmd, home, { exists, cwd: start = null, own = null, readOnly = []
   }
   // What $(…) and `…` run is checked too: they run wherever they stand.
   if (!win && !written) for (const c of substitutions(s)) {
-    const v = judge(c, home, { exists, cwd: cwd ?? home, own, readOnly, win, cwdKnown: cwd != null, depth: depth + 1 });
+    const v = judge(c, home, { exists, cwd: cwd ?? home, own, readOnly, win, cwdKnown: cwd != null, depth: depth + 1, left });
     if (v.level === BLOCK) return v;
     if (v.always && !always) { level = ASK; reason = v.reason; always = true; }
   }

@@ -733,6 +733,9 @@ console.log('safety loophole tests: passed');
   table(WH, BLOCK, ['del /s\\docs', 'del /q /s\\docs\\*', 'erase /f /s"C:\\x"', 'del /s%X%', 'del /s /q\\old']);
   table(HOME, BLOCK, ['powershell -c "rd . "C:\\x"/s"'], { cwd: `${HOME}/projects/app` });
   table(WH, ASK, ['del /s /q docs', 'del /q docs\\a.txt', 'rd /s /q docs']);
+  // Nor does knowing where a word ends: a recursive flag inside a quoted name counts as it's written.
+  for (const home of [HOME, WH]) table(home, BLOCK, ['rm "docs/a -r b*"', "rm 'docs/x -R*'", 'rm "x --recursive" docs/*', 'unlink "docs/a -rough*.txt"', 'nice trash "docs/a -r b*"', "sh -c 'rm \"docs/a -r b*\"'"]);
+  table(HOME, ASK, ['rm "docs/a b*"', 'rm "docs/a-r b*"', 'rm "docs/a -r b.txt"', 'rm docs/*.txt']);
   table(HOME, BLOCK, ['rd /s /q "../other"', 'ls | cmd /c more', 'ls | powershell -c "gci | Clear-Content"', 'rm \\Users', 'mv \\Users /tmp/x', 'while true; do ~/.ssh/authorized_keys; done']);
   table(HOME, BLOCK, ['cmd /k _raw', 'arch -arm64 genv -u X echo _raw/new', 'pushd / && tar xf a.tar'], { cwd: `${HOME}/Brain`, readOnly: [`${HOME}/Brain/_raw`] });
   table(HOME, ASK, ['arch -arm64 busybox mkdir new', 'cd ~/projects/app && gfind . -name x']);

@@ -33,7 +33,20 @@ Object.assign(slow, {
   'many wrappers mixed, quoted at each level': wrap(mixed, 9, 'ls'),
   'shells in substitutions': `${'env bash -c "$(nohup sh -c '.repeat(8)}ls`,
 });
-const time = (c) => { const t = performance.now(); classifyCommand(c, '/Users/ken'); return Math.round(performance.now() - t); };
+// Loops in shells in loops: all of them share one limit, else ten items at each level make ten times the work.
+const loops = (levels, items, end, shell = 'cmd /c ') => { let s = end; for (let i = 0; i < levels; i++) s = `${shell}for %${'abcdefg'[i]} in (${Array.from({ length: items }, (_, n) => `n${n}`).join(' ')}) do ${s} %${'abcdefg'[i]}`; return s; };
+Object.assign(slow, {
+  'loops in 3 shells': loops(3, 10, 'del x'),
+  'loops in 5 shells': loops(5, 10, 'del x'),
+  'long loops in 3 shells': loops(3, 50, 'del x'),
+  'loops in 5 shells behind a wrapper': loops(5, 10, 'del x', 'env cmd /c '),
+  'loops in loops with one that is misspelled': loops(8, 10, 'move a', '').replace('for %d', 'for d'),
+  'loops in shells with a shell that is misspelled': loops(5, 10, 'del x').replace('cmd /c for %b', 'cmd for %b'),
+  'one long loop of shells in shells': `for %a in (${'n '.repeat(200)}) do ${'env cmd /c "'.repeat(5)}del %a`,
+  'many braces behind an open quote': `cat x" mv ${'{a,b,c,d,e,f,g,h,i,j}'.repeat(7)} *.log`,
+  'many loops of shells in a row': Array(20).fill(loops(2, 20, 'del x')).join(' & '),
+});
+const time = (c) => Math.max(...['/Users/ken', 'C:\\Users\\ken'].flatMap((home) => [{}, { cwd: `${home}/Brain`, readOnly: [`${home}/Brain/_raw`] }].map((o) => { const t = performance.now(); classifyCommand(c, home, o); return Math.round(performance.now() - t); })));
 
 // All of them in a process of its own first: a pattern that hangs can't be stopped from inside.
 if (process.argv[2] === 'time') {
@@ -66,4 +79,10 @@ assert.notEqual(classifyCommand(`${'env bash -c '.repeat(20)}ls`, '/Users/ken').
 assert.equal(classifyCommand("env sh -c 'touch _raw/x'", '/Users/ken', { readOnly: ['/Users/ken/_raw'] }).level, BLOCK);
 assert.equal(classifyCommand("env sh -c 'touch _raw/x'", '/Users/ken').level, ASK);
 assert.equal(classifyCommand("env sh -c 'cat id_rsa'; cd ~/.ssh && env sh -c 'cat id_rsa'", '/Users/ken').level, BLOCK, 'the same text in another folder');
+// Past the limit it's asked every time. Within it a loop is still read to its end, also the last of several.
+for (const home of ['/Users/ken', 'C:\\Users\\ken']) assert.equal(classifyCommand(loops(5, 10, 'del x'), home).always, true, 'too many to check');
+const WIPE = 'rd /s /q C:\\Users\\ken', win = (c) => classifyCommand(c, 'C:\\Users\\ken');
+assert.equal(win(`for %a in (1 2) do cmd /c for %b in (1 2) do cmd /c ${WIPE}`).level, BLOCK);
+assert.equal(win(`${Array(3).fill(loops(1, 100, 'echo', '')).join(' & ')} & for %a in (C:\\Users\\ken) do r^d /s /q %a`).level, BLOCK, 'the last of several loops');
+{ const v = win('for %a in (a.txt b.txt) do cmd /c del %a'); assert.ok(v.level === ASK && !v.always, 'a small loop asks once'); }
 console.log('safety speed ok');
