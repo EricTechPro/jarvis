@@ -79,19 +79,21 @@ const SENTENCE_START = /(?:^|[.!?…]["'”’)]*)\s*$/;
 export const EMOTE_TONE = { hype: '[excited]', upset: '[frustrated]', motivate: '[encouraging]', wave: '[warm]', remind: '[serious]' };
 
 // Some models wrap a cue in braces ("{[plain tone]} Hi", "{warm} Hi"). The braces come off, so it's treated as the cue
-// it is. Other braces (code, {name}) stay.
+// it is. Other braces ({name}) stay, and so does anything between backticks (inCode: the text starts inside them).
 const BRACED = /\{\s*(\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]|[a-z]+(?:[ ,-]+[a-z]+){0,3})\s*\}/gi;
-export const unbrace = (text) => String(text ?? '').replace(BRACED, (m, inner) => {
+const cueOf = (m, inner) => {
   if (inner.startsWith('[')) return inner.toLowerCase();
   return IS_CUE.test(`[${inner}]`) || /\stone$/i.test(inner) ? `[${inner.toLowerCase()}]` : m;
-});
+};
+export const unbrace = (text, inCode = 0) => String(text ?? '').split('`')
+  .map((part, i) => ((i + inCode) % 2 ? part : part.replace(BRACED, cueOf))).join('`');
 const BRACE_OPEN = /\{\s*\[?[a-z ,-]*\]?\s*$/i; // the start of one, at the end of a chunk
 
 /** Streaming: drops voice cues from text that's shown, even when a cue is split across chunks. */
 export class CueFilter {
-  constructor() { this.held = ''; this.trim = true; this.space = true; this.before = ''; } // before: the end of what's been shown // space: what's been shown so far ends in a space (or is nothing) // trim: drop the spaces a removed cue leaves behind
+  constructor() { this.held = ''; this.trim = true; this.space = true; this.before = ''; this.code = 0; } // code: 1 while what's been shown is inside backticks // before: the end of what's been shown // space: what's been shown so far ends in a space (or is nothing) // trim: drop the spaces a removed cue leaves behind
   push(text) {
-    let s = unbrace(this.held + text), out = '';
+    let s = unbrace(this.held + text, this.code), out = '';
     this.held = '';
     let open = '';
     const b = s.lastIndexOf('{');
@@ -119,7 +121,7 @@ export class CueFilter {
       else { out += s[i]; s = s.slice(i + 1); }
     }
   }
-  shown(out) { if (out) { this.space = /\s$/.test(out); this.before = (this.before + out).slice(-12); } return out; }
+  shown(out) { if (out) { this.code = (this.code + out.split('`').length - 1) % 2; this.space = /\s$/.test(out); this.before = (this.before + out).slice(-12); } return out; }
   flush() { const h = this.held; this.held = ''; return h; }
 }
 

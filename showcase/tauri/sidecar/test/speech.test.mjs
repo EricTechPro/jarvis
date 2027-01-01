@@ -227,4 +227,8 @@ console.log('speech early and cap tests: passed');
   assert.equal(run(['{warm} Hi.']), 'Hi.');
   assert.equal(run(['Use {name} and {', '"a": 1}.']), 'Use {name} and {"a": 1}.');
   assert.equal(speakable('{[warm]} Hi there.'), '[warm] Hi there.');
+  // Code stays as written, inline or fenced, even when the chunks split it.
+  assert.equal(run(['Write `const {happy} = mood` then.']), 'Write `const {happy} = mood` then.');
+  assert.equal(run(['```js\nconst {', 'warm} = x;\n```\n', '{warm} Done.']), '```js\nconst {warm} = x;\n```\nDone.');
+  assert.equal(speakable('Type `{warm}` there.'), 'Type there.');
 }
