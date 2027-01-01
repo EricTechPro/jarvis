@@ -44,7 +44,7 @@ import { SLOW_TOOLS, copyText, createTools, expand, fitImage, imageBlock, oneYes
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
-import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter } from './speech.mjs';
+import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, listenWait, listensAfter, unbraced } from './speech.mjs';
 import { createSpeaker, voiceProblems, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
 import { handoffNote } from './quote.mjs';
@@ -1561,7 +1561,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     };
     const ctl = controller;
     watch = stallWatch(STALL_MS, () => { stalled = true; logLine('stalled', { turn, ms: Date.now() - use.t }); ctl.abort(); });
-    for await (const e of agentEvents(agent.prompt(content))) {
+    const events = agentEvents(agent.prompt(content));
+    for await (const e of voice || intro ? unbraced(events) : events) {
       watch.event(e);
       if (e.type === 'text_delta') {
         const t = echo.push(thoughts.push(e.text));
