@@ -416,7 +416,7 @@ const unchain = (s) => { for (let m; (m = CHAIN.exec(s));) s = s.slice(m[0].leng
 const MOST_CLOSE = 500, MOST_DEEP = 100;
 function asWritten(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside, left }) {
   const key = JSON.stringify([cmd, cwd, pipeIn, depth]);
-  if (inside.deep >= MOST_DEEP) { left.lost = true; return verdict(ASK, TOO_LONG); }
+  if (inside.deep >= MOST_DEEP) throw LOST;
   inside.deep++;
   if (!inside.seen.has(key)) inside.seen.set(key, judge(cmd, home, { cwd, own, readOnly, pipeIn, depth, inside, left, win: false, asWritten: true }));
   inside.deep--;
@@ -439,9 +439,10 @@ function checkAsWritten(text, pipeIn, home, cwd, opts) {
 // inside others, ranges and lists, wildcards looked up on disk. `n`: commands still to go; `until`: when its time is up,
 // whatever used it; `names`: what braces in wildcards may still come to. Once it runs out (`out`) the command is asked
 // every time, or refused if it's refused as it's written. That reading has a budget of its own. Where it can't be finished
-// (`lost`), nobody knows whether it would be refused, so it is.
+// (LOST), nobody knows whether it would be refused, so it is.
 const MOST_INSIDE = 400, MOST_IN_LOOP = 200, MOST_MS = 500;
-const budget = () => ({ n: MOST_INSIDE, until: performance.now() + MOST_MS, names: MOST_NAMES, out: false, lost: false });
+const budget = () => ({ n: MOST_INSIDE, until: performance.now() + MOST_MS, names: MOST_NAMES, out: false });
+const LOST = new Error('That command names or runs more than I can check.');
 const late = (left) => performance.now() > left.until && (left.out = true);
 const TOO_LONG = 'That command takes too long to check.';
 // opts.cwdKnown false: a cd went somewhere that can't be told, and cwd is only a stand-in. opts.win: cmd's syntax.
@@ -544,8 +545,7 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
   }
   if (SHELLS.has(name) && /(^|\s)-(c|e|-eval)\b/.test(joined) && !READ_ONLY_SUB[name]?.test(joined)) {
     const inner = joined.replace(/^.*?-(c|e)\s+/, '');
-    // A plain row of shells comes to what's at its end. With quotes in it, each layer reads differently, so none is left out.
-    const v = written ? asWritten(/['"\\;&|\n]/.test(inner) ? inner : unchain(inner), home, { ...opts, cwd, pipeIn: false, depth: 0 }) : again(inner, { win: false });
+    const v = written ? asWritten(inner, home, { ...opts, cwd, pipeIn: false, depth: 0 }) : again(inner, { win: false });
     return v.level === BLOCK ? v : !written && !/^(powershell|pwsh)$/.test(name) && looksLikeWipe(inner) ? askAlways() : v.level === SAFE ? verdict(ASK) : v;
   }
   if (name === 'eval' && args.length && !written) return through([again(argvPosix(text).slice(1).join(' '), { win: false })]);
@@ -671,7 +671,7 @@ function globHits(t, home, cwd, left, written) {
     if (!written) return null;
     const wide = widened(t);
     hits = wide && !late(left) ? find(wide, true) : null;
-    if (!hits || hits.length > MOST_HITS) { left.lost = true; return null; }
+    if (!hits || hits.length > MOST_HITS) throw LOST;
   } else {
     // Many stars in one name, or patterns in patterns, can take minutes on a single long file name.
     if (!written && /(\*[^/*]*){4}|[?*+@!]\(/.test(t)) return null;
@@ -730,9 +730,10 @@ export function classifyCommand(cmd, home, { exists, cwd = null, own = null, rea
     // As it's written first: what that looks up on disk is then there for the close reading, and costs it nothing.
     const opts = { exists, cwd, own, readOnly }, first = budget(), written = judge(cmd, home, { ...opts, win: false, asWritten: true, inside: { seen: new Map(), close: 0, deep: 0 }, left: first });
     const left = budget(), v = worst([judge(cmd, home, { ...opts, left }), written]);
-    if (v.level === BLOCK) return v;
-    if (first.lost) return verdict(BLOCK, 'That command names or runs more than I can check.');
-    return (first.out || left.out) && !v.always ? askAlways(TOO_LONG) : v;
+    return (first.out || left.out) && v.level !== BLOCK && !v.always ? askAlways(TOO_LONG) : v;
+  } catch (e) {
+    if (e === LOST) return verdict(BLOCK, e.message);
+    throw e;
   } finally { followed = looked = null; }
 }
 // `pipeIn`: something is piped into it, from `feed`. `asWritten`, `inside`: see checkAsWritten. `left`: see MOST_INSIDE.

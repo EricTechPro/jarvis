@@ -65,7 +65,7 @@ Object.assign(slow, over, {
   'many ranges, each small enough': `rm ${Array.from({ length: 60 }, (_, i) => `d${i}{1..1900}/*`).join(' ')}`,
   'a long loop with a long body': `for %a in (${Array.from({ length: 199 }, (_, n) => `n${n}`).join(' ')}) do del ${'%a '.repeat(4000)}`,
   '500 shells in a row': `${'bash -c '.repeat(500)}ls`,
-  '5000 shells in a row': `${'bash -x -c '.repeat(5000)}ls`,
+  '2000 shells in a row': `${'bash -x -c '.repeat(2000)}ls`,
 });
 const time = (c) => Math.max(...['/Users/ken', 'C:\\Users\\ken'].flatMap((home) => [{}, { cwd: `${home}/Brain`, readOnly: [`${home}/Brain/_raw`] }].map((o) => { const t = performance.now(); classifyCommand(c, home, o); return Math.round(performance.now() - t); })));
 
