@@ -159,7 +159,7 @@ fn is_gnome(desktop: Option<&str>) -> bool {
 /// out of its "above" layer, so app windows covered the overlay (#75). There it's unmaximized as soon as that happens,
 /// and put back over the screen it's on, as Mutter changes its place and size. That's asked for each time: it follows
 /// the cursor to other screens (main.rs move_sidekick_to). A few times at most, so the two can't go on undoing each
-/// other. Untested on GNOME itself.
+/// other.
 pub(crate) fn stay_unmaximized(window: &tauri::WebviewWindow) {
     if !is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
         return;
@@ -183,6 +183,7 @@ pub(crate) fn stay_unmaximized(window: &tauri::WebviewWindow) {
                         gw.set_default_size(w, h);
                         gw.resize(w, h);
                     }
+                    check_size(gw);
                 } else if left.get() > 0 {
                     left.set(left.get() - 1);
                     if trace() {
@@ -197,6 +198,31 @@ pub(crate) fn stay_unmaximized(window: &tauri::WebviewWindow) {
         if gw.is_maximized() {
             gw.unmaximize();
         }
+    });
+}
+
+/// Mutter shrinks the window as it unmaximizes it, and now and then the resize that follows is lost and GTK doesn't
+/// ask again, so the overlay stayed at three quarters of the screen. Looked at a few times over the next two seconds,
+/// not as each size comes in: an answer given straight away crosses GTK's own, and Mutter cuts the window short again.
+fn check_size(gw: &gtk::ApplicationWindow) {
+    use gtk::gdk::prelude::MonitorExt;
+    use gtk::glib::ControlFlow;
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
+    let gw = gw.clone();
+    let mut looks = 8;
+    gtk::glib::timeout_add_local(Duration::from_millis(250), move || {
+        // Gone, or maximized again: letting go of it starts a new check.
+        let Some(win) = gw.window().filter(|_| !gw.is_maximized()) else { return ControlFlow::Break };
+        let Some(at) = gw.display().monitor_at_window(&win).map(|m| m.geometry()) else { return ControlFlow::Break };
+        let (w, h) = (at.width(), at.height() - 1);
+        if (win.width(), win.height()) != (w, h) {
+            if trace() {
+                eprintln!("overlay left at {}x{} by the desktop: resized to {w}x{h}", win.width(), win.height());
+            }
+            win.resize(w, h);
+        }
+        looks -= 1;
+        if looks > 0 { ControlFlow::Continue } else { ControlFlow::Break }
     });
 }
 
