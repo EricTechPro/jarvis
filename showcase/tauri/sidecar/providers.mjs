@@ -36,7 +36,7 @@ export const KEY_LINKS = {
 };
 const SIGN_IN_NAMES = { anthropic: ['Claude', 'Anthropic'], openai: ['ChatGPT', 'OpenAI'] };
 // Short enough for a one-line card; gg-core's labels ("Token Plan") don't say whose.
-const KEY_NAMES = { 'kimi-code': 'Kimi Code', moonshot: 'Moonshot', 'glm-coding': 'GLM Coding', xiaomi: 'MiMo Plan', 'xiaomi-credits': 'MiMo Credits', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode' };
+const KEY_NAMES = { 'kimi-code': 'Kimi Code', moonshot: 'Moonshot', 'glm-coding': 'GLM Coding', glm: 'Z.AI', xiaomi: 'MiMo Plan', 'xiaomi-credits': 'MiMo Credits', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode' };
 
 /** Sign-in cards, in `ids` order; `on(id)`: signed in with that account (not just a key). */
 export const signInCards = (ids, on, labels = {}) =>
