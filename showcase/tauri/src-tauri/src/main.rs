@@ -400,16 +400,35 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
 }
 
 /// Runs the voice helper in a one-shot permission mode and returns what it printed.
+/// A helper that hangs is killed: 15 s, or 120 s for --request (the mic prompt waits for the user).
 fn helper_perms(args: &[&str]) -> Value {
     if voice::old_cpu() {
         return json!({ "type": "perms", "unsupported": true, "old_cpu": true });
     }
     let Some(bin) = voice_binary() else { return json!({ "type": "perms", "unsupported": true }) };
-    let out = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output();
-    out.ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    let failed = || json!({ "type": "perms", "error": true });
+    let spawned = hide_console(&mut Command::new(bin)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = spawned else { return failed() };
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = thread::spawn(move || {
+        let mut t = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut t);
+        t
+    });
+    let until = Instant::now() + Duration::from_secs(if args.first() == Some(&"--request") { 120 } else { 15 });
+    while !matches!(child.try_wait(), Ok(Some(_))) {
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return failed();
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    reader
+        .join()
+        .ok()
         .and_then(|t| t.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()))
-        .unwrap_or_else(|| json!({ "type": "perms", "error": true }))
+        .unwrap_or_else(failed)
 }
 
 /// What the shell knows for a diagnostics report (the sidecar writes it): screens, the tray icon, the panel, the
@@ -522,7 +541,10 @@ fn open_settings(pane: String) {
     if !cfg!(target_os = "macos") || !PANES.contains(&pane.as_str()) {
         return;
     }
-    let _ = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn();
+    // Waited on, so it doesn't stay a zombie for the rest of the session.
+    if let Ok(mut c) = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn() {
+        thread::spawn(move || c.wait());
+    }
 }
 
 /// Takes one throwaway screenshot to prove Screen Recording really works, not just that it's switched on.
@@ -1663,6 +1685,55 @@ fn rotate_log(p: &std::path::Path) {
     }
 }
 
+// A mutex serializes writes but lets a later click take the lock first.
+// Queue status reads with writes so each reply reflects the preceding requests.
+fn login_worker<T: Send + 'static>(
+    apply: impl Fn(T, Option<bool>) + Send + 'static,
+) -> std::sync::mpsc::Sender<(T, Option<bool>)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for (app, on) in rx {
+            apply(app, on);
+        }
+    });
+    tx
+}
+
+#[test]
+fn login_changes_keep_request_order() {
+    use std::sync::{atomic::AtomicBool, mpsc, Arc};
+    let saved = Arc::new(AtomicBool::new(false));
+    let (started, first) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let (status, replies) = mpsc::channel();
+    let queue = login_worker(move |setting: Arc<AtomicBool>, set| {
+        if set == Some(true) {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        if let Some(on) = set {
+            setting.store(on, Ordering::SeqCst);
+        }
+        status.send(setting.load(Ordering::SeqCst)).unwrap();
+    });
+    queue.send((saved.clone(), Some(true))).unwrap();
+    first.recv_timeout(Duration::from_secs(5)).unwrap();
+    queue.send((saved.clone(), Some(false))).unwrap();
+    queue.send((saved.clone(), None)).unwrap();
+    assert_eq!(
+        replies.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    resume.send(()).unwrap();
+    for expected in [true, false, false] {
+        assert_eq!(
+            replies.recv_timeout(Duration::from_secs(5)).unwrap(),
+            expected
+        );
+    }
+    assert!(!saved.load(Ordering::SeqCst));
+}
+
 /// Open at Login. Only an installed copy registers (in Applications on macOS, not a build folder or the DMG),
 /// so stray copies never end up starting at login. `set`: None just reports. Replies login_item_status.
 fn login_item(app: &AppHandle, set: Option<bool>) {
@@ -1789,7 +1860,18 @@ async fn tokio_sleep(d: Duration) {
 fn handle_sidecar(app: &AppHandle, msg: Value) {
     match msg.get("type").and_then(Value::as_str) {
         Some("update") => update(app, msg.get("install").and_then(Value::as_bool) == Some(true)),
-        Some("login_item") => login_item(app, msg.get("on").and_then(Value::as_bool)),
+        Some("login_item") => {
+            let on = msg.get("on").and_then(Value::as_bool);
+            // Windows and Linux: up to three reg.exe runs (or file writes), off the UI thread. macOS stays on it.
+            if cfg!(target_os = "macos") {
+                login_item(app, on);
+            } else {
+                static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<(AppHandle, Option<bool>)>> =
+                    std::sync::OnceLock::new();
+                let queue = QUEUE.get_or_init(|| login_worker(|app, set| login_item(&app, set)));
+                let _ = queue.send((app.clone(), on));
+            }
+        }
         Some("menu") => {
             if let Some(items) = msg.get("items").and_then(Value::as_array) {
                 set_menu(app, items);

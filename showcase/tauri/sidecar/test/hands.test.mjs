@@ -132,9 +132,11 @@ assert.match(opened, /no app called "NoSuchAppJarvisTest"/, 'treated as a link o
   assert.deepEqual(other.at(-1), { type: 'ink_clear' }, 'everything cleared, not just the screen marks');
   assert.match(await draw.execute({ beats: [{ say: 'Another.', marks: [{ kind: 'note', text: 'two' }] }] }, { toolCallId: 'd8' }), /On screen now: p\d+ note “hi”, p\d+ note “two”\./, 'same request: cards add up');
   // Another window comes to the front: the whole drawing goes (cards too), and the model is told nothing is there.
+  // Polled, not a fixed wait: the window watch ticks on its own clock, and an ink_clear can land after the ink_stale.
+  const staleFrom = other.length;
   fs.writeFileSync(path.join(dir, 'front.json'), JSON.stringify({ id: 9, app: 'Safari', title: 'x', bounds: [0, 0, 900, 700] }));
-  await new Promise((r) => setTimeout(r, 1800));
-  assert.equal(other.at(-1).type, 'ink_stale');
+  for (const t0 = Date.now(); !other.slice(staleFrom).some((e) => e.type === 'ink_stale') && Date.now() - t0 < 6000;) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(other.slice(staleFrom).some((e) => e.type === 'ink_stale'), 'the drawing is dropped as stale');
   await assert.rejects(draw.execute({ edit: [{ do: 'erase', part: 'p1' }] }, { toolCallId: 'd9' }), /nothing is drawn/);
   fs.rmSync(path.join(dir, 'front.json'));
   // A drawing that goes by itself (the tour, the setup showcase) is about no window: switching windows keeps it.
