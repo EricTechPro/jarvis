@@ -179,6 +179,14 @@ for (const y of ['Y', 'YES!', 'Yes.', 'yep', 'yup', 'okay', 'OK 👍', 'sure', '
   'yes delete it', 'yes, delete the file', 'go ahead and send it', 'yeah, do it, thanks', 'Yes Jarvis', 'ok run the command', 'yes install it now', 'sure, go for it', 'yes I\u2019m sure', 'yes, all of them', 'do it please', ' yes \n'])
   assert.ok(isYes(y), `"${y}" is a yes`);
 
+// A longer reply needs another question, even when every word sounds affirmative.
+for (const [length, want] of [[199, true], [200, true], [201, false]]) {
+  assert.equal(isYes('yes'.padEnd(length, '!')), want, `confirmation with ${length} characters`);
+}
+for (const [words, want] of [[11, true], [12, true], [13, false]]) {
+  assert.equal(isYes(Array(words).fill('yes').join(' ')), want, `confirmation with ${words} words`);
+}
+
 assert.deepEqual(splitCommand('a | b && c; d').map((p) => [p.text, !!p.pipeIn]), [['a', false], ['b', true], ['c', false], ['d', false]]);
 assert.deepEqual(splitCommand('echo "a | b"').map((p) => p.text), ['echo "a | b"'], 'quoted pipes are text');
 assert.equal(splitCommand('echo "open'), null, 'unbalanced quotes');
