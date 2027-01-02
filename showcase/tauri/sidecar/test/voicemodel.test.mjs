@@ -5,7 +5,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { downloadModel, downloadProblem, isReady, totalBytes, helperModel } from '../voicemodel.mjs';
+import { MODEL, downloadModel, downloadProblem, isReady, totalBytes, helperModel } from '../voicemodel.mjs';
+
+// Until a published mirror passes verification, existing installs and new downloads use these pins.
+assert.equal(MODEL.id, 'parakeet-tdt-0.6b-v3-int8');
+assert.equal(MODEL.mirror, undefined);
+assert.equal(MODEL.base, 'https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-model-test-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -50,6 +55,54 @@ assert.equal(fs.readdirSync(dir).some((f) => f.endsWith('.part')), false, 'no le
 requests = [];
 await downloadModel(dir, opts);
 assert.equal(requests.length, 0);
+
+// A checked mirror can serve the same pins if the upstream revision disappears.
+const mirror = 'https://mirror.invalid/pinned/';
+const mirrored = { ...model, mirror };
+for (const failure of ['missing', 'offline', 'corrupt', 'interrupted']) {
+  const stage = path.join(TMP, failure);
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push(url);
+    if (url.startsWith(model.base)) return fetch(url, options);
+    if (failure === 'offline') throw new TypeError('offline');
+    if (failure === 'missing') return new Response(null, { status: 404 });
+    const bytes = files[url.slice(mirror.length)];
+    return new Response(failure === 'corrupt' ? Buffer.alloc(bytes.length) : bytes.subarray(0, 5));
+  };
+  requests = [];
+  await downloadModel(stage, { model: mirrored, fetchImpl, retries: 0 });
+  assert.equal(calls[0], mirror + 'enc.onnx');
+  assert.equal(calls[1], model.base + 'enc.onnx');
+  if (failure === 'interrupted') assert.equal(requests[0].range, 'bytes=5-');
+  assert.equal(isReady(stage, model), true);
+  calls.length = 0;
+  await downloadModel(stage, { model: mirrored, fetchImpl });
+  assert.equal(calls.length, 0);
+}
+
+// With upstream unavailable, the mirror alone must supply every verified byte.
+const mirrorOnly = path.join(TMP, 'mirror-only');
+let interrupted = false;
+await downloadModel(mirrorOnly, { ...opts, model: mirrored, fetchImpl: async (url, { headers }) => {
+  if (!url.startsWith(mirror)) return new Response(null, { status: 410 });
+  if (!interrupted) {
+    interrupted = true;
+    return new Response(A.subarray(0, 5));
+  }
+  if (url.endsWith('enc.onnx')) {
+    assert.equal(headers.Range, 'bytes=5-');
+    return new Response(A.subarray(5), { status: 206 });
+  }
+  return new Response(B);
+} });
+assert.equal(isReady(mirrorOnly, model), true);
+
+const invalid = path.join(TMP, 'invalid');
+await assert.rejects(downloadModel(invalid, { model: mirrored, retries: 0,
+  fetchImpl: async () => new Response(Buffer.alloc(A.length)),
+}), { code: 'checksum' });
+assert.equal(isReady(invalid, model), false);
 
 // A part file left by a quit app is picked up.
 const dir2 = path.join(TMP, 'b');

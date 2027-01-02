@@ -101,6 +101,8 @@ export async function downloadModel(dir, { model = MODEL, onProgress = () => {},
       await fs.rm(final, { force: true });
       done -= f.size; onProgress({ done, total });
     }
+    // Only set mirror in the manifest after checking the published files. Both sources share the pins.
+    let source = model.mirror || model.base;
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw fail('aborted', 'Download stopped.');
       let start = 0;
@@ -108,7 +110,7 @@ export async function downloadModel(dir, { model = MODEL, onProgress = () => {},
       if (start > f.size) { await fs.rm(part, { force: true }); done -= start; start = 0; }
       try {
         if (start < f.size) {
-          const res = await fetchImpl(model.base + f.name, { headers: start ? { Range: `bytes=${start}-` } : {}, signal, redirect: 'follow' });
+          const res = await fetchImpl(source + f.name, { headers: start ? { Range: `bytes=${start}-` } : {}, signal, redirect: 'follow' });
           // 206: resuming. 200: the server sent it all, so start over. 416: what's there is already complete or wrong.
           if (res.status === 416) { await fs.rm(part, { force: true }); done -= start; onProgress({ done, total }); throw fail('network', 'Range not satisfiable'); }
           if (!res.ok) throw Object.assign(fail('http', `HTTP ${res.status}`), { status: res.status });
@@ -131,7 +133,12 @@ export async function downloadModel(dir, { model = MODEL, onProgress = () => {},
         break;
       } catch (e) {
         if (signal?.aborted || e.name === 'AbortError') throw fail('aborted', 'Download stopped.');
-        const gone = e.status === 404 || e.status === 410; // asking again won't bring it back
+        const gone = e.status === 404 || e.status === 410;
+        if (source !== model.base && (gone || e.code === 'checksum' || attempt >= retries)) {
+          source = model.base;
+          attempt = -1; // Give upstream its usual retry budget.
+          continue;
+        }
         if (attempt >= retries || gone) throw e.code === 'checksum' ? e : Object.assign(fail(e.code === 'http' ? 'http' : 'network', `Couldn't download the voice model (${e.message}).`), e.status ? { status: e.status } : {});
         await new Promise((r) => setTimeout(r, retryDelay * (attempt + 1)));
       }
