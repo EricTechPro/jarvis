@@ -301,6 +301,15 @@ assert.match(agentSystem('maker', { dir: '/x', returns: 'answer' }), /report is 
   assert.equal(mgr.get(a.id).state, 'working');
   assert.deepEqual(mgr.news(), [], 'answered on its row: nothing left to tell');
   assert.ok(!mgr.answer(a.id, true), 'nothing left to answer');
+  // "Skip Allow prompts" on: a plain yes/no is answered, one marked `always` still waits for them.
+  config.skipAllow = () => true;
+  c.emit('message', { t: 'ask', id: 4, question: 'Run `npm install`?' });
+  assert.deepEqual(c.sent.at(-1), { t: 'reply', id: 4, value: true });
+  c.emit('message', { t: 'ask', id: 5, question: 'Run `rm -rf "$X"`?', always: true });
+  assert.equal(c.sent.at(-1).id, 4, 'not answered for them');
+  assert.equal(mgr.get(a.id).state, 'waiting');
+  assert.ok(mgr.answer(a.id, true));
+  delete config.skipAllow;
   // Finishing: the result, history.md and index.md.
   fs.writeFileSync(path.join(a.dir, 'files', 'index.html'), '<h1>Woof</h1>');
   const result = checkFinish({ outcome: 'Made a one-page site for Woof Co.', files: [{ path: 'files/index.html', what: 'the page' }] }, { dir: a.dir }).result;
