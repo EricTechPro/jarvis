@@ -755,6 +755,64 @@ fn tray_image() -> tauri::image::Image<'static> {
 // Wide enough for the sidebar beside a page as roomy as the old one-column panel.
 const PANEL_W: f64 = 560.0;
 const PANEL_H: f64 = 560.0;
+// Large Panel, from the tray menu (the sidecar keeps the setting): big, centred and resizable instead of under the icon.
+static PANEL_LARGE: AtomicBool = AtomicBool::new(false);
+// The share of the screen's usable area it takes at first.
+const PANEL_FRACTION: f64 = 0.7;
+// Set once the Large Panel has had its first size, so a size the user dragged it to is kept.
+static PANEL_SIZED: AtomicBool = AtomicBool::new(false);
+
+fn set_panel_large(app: &AppHandle, on: bool) {
+    if PANEL_LARGE.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    PANEL_SIZED.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+        let _ = w.set_resizable(on);
+        if !on {
+            // The small panel may have to be shorter than PANEL_H on a short screen.
+            let _ = w.set_min_size(None::<tauri::LogicalSize<f64>>);
+        }
+        hide_panel(app, "mode");
+    }
+}
+
+/// The panel lost the keyboard: something else was clicked, so it closes.
+fn panel_blurred(app: &AppHandle) {
+    *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
+    hide_panel(app, "blur");
+}
+
+/// The Large Panel lost the keyboard with the mouse button held: maybe an edge is being dragged to resize it. Decided
+/// when the button is released: on (or just off) the panel it was a resize and it stays open, anywhere else it closes.
+fn panel_blurred_on_release(app: AppHandle) {
+    thread::spawn(move || {
+        while left_button_down() {
+            thread::sleep(Duration::from_millis(30));
+        }
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(w) = app2.get_webview_window(PANEL_LABEL) else { return };
+            if w.is_focused().unwrap_or(false) || !w.is_visible().unwrap_or(false) || PANEL_CLOSING.load(Ordering::SeqCst) {
+                return;
+            }
+            // In the cursor's units: points on macOS, pixels elsewhere.
+            let k = if cfg!(target_os = "macos") { w.scale_factor().unwrap_or(1.0) } else { 1.0 };
+            let near = match (cursor_global(&app2), w.outer_position(), w.outer_size()) {
+                (Some((cx, cy)), Ok(p), Ok(z)) => {
+                    let (x, y, m) = (p.x as f64 / k, p.y as f64 / k, 16.0);
+                    cx >= x - m && cx <= x + z.width as f64 / k + m && cy >= y - m && cy <= y + z.height as f64 / k + m
+                }
+                _ => false,
+            };
+            if near {
+                let _ = w.set_focus();
+            } else {
+                panel_blurred(&app2);
+            }
+        });
+    });
+}
 
 /// Plays the panel's close animation, then hides it (unless it was opened again meanwhile). why: what closed it,
 /// for the log (blur, icon, esc, panel).
@@ -811,7 +869,8 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
             let b = WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel/index.html".into()))
                 .title("Jarvis")
                 .inner_size(PANEL_W, PANEL_H)
-                .resizable(false)
+                // Only the Large Panel (set_panel_large).
+                .resizable(PANEL_LARGE.load(Ordering::SeqCst))
                 .maximizable(false)
                 .minimizable(false)
                 .decorations(false)
@@ -832,8 +891,11 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
                         if let tauri::WindowEvent::Focused(false) = e {
-                            *PANEL_BLURRED.lock().unwrap() = Some(Instant::now());
-                            hide_panel(&app2, "blur");
+                            if PANEL_LARGE.load(Ordering::SeqCst) && left_button_down() {
+                                panel_blurred_on_release(app2.clone());
+                            } else {
+                                panel_blurred(&app2);
+                            }
                         }
                     });
                     w
@@ -857,7 +919,8 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
 }
 
 /// Right under the icon in the menu bar (macOS, or a taskbar at the top), right above it in a taskbar at the
-/// bottom (Windows), kept inside the screen's usable area. True when it's above the icon.
+/// bottom (Windows), kept inside the screen's usable area. The Large Panel goes in the middle of that screen instead.
+/// True when it's above the icon.
 fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) -> bool {
     let icon = rect.map(|r| {
         let p = r.position.to_physical::<f64>(1.0);
@@ -877,6 +940,24 @@ fn place_panel(app: &AppHandle, w: &WebviewWindow, rect: Option<tauri::Rect>) ->
     let (ax, ay, aw, ah) = (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64);
     let gap = 6.0 * s;
     let margin = 8.0 * s;
+    if PANEL_LARGE.load(Ordering::SeqCst) {
+        // PANEL_FRACTION of the usable area at first, then the size it was dragged to; centred.
+        let first = (aw * PANEL_FRACTION, ah * PANEL_FRACTION);
+        let (pw, h) = if PANEL_SIZED.swap(true, Ordering::SeqCst) {
+            let ws = w.scale_factor().unwrap_or(s);
+            w.inner_size().map(|z| (z.width as f64 / ws * s, z.height as f64 / ws * s)).unwrap_or(first)
+        } else {
+            first
+        };
+        // Never smaller than the usual panel, unless the screen is.
+        let (max_w, max_h) = (aw - 2.0 * margin, ah - 2.0 * margin);
+        let (min_w, min_h) = ((PANEL_W * s).min(max_w), (PANEL_H * s).min(max_h));
+        let (pw, h) = (pw.max(min_w).min(max_w), h.max(min_h).min(max_h));
+        let _ = w.set_min_size(Some(tauri::LogicalSize::new(min_w / s, min_h / s)));
+        set_panel_size(w, pw, h, s);
+        set_panel_position(w, ax + (aw - pw) / 2.0, ay + (ah - h) / 2.0, s);
+        return false;
+    }
     let h = (PANEL_H * s).min(ah - 2.0 * margin);
     let pw = PANEL_W * s;
     set_panel_size(w, pw, h, s);
@@ -1860,6 +1941,7 @@ async fn tokio_sleep(d: Duration) {
 fn handle_sidecar(app: &AppHandle, msg: Value) {
     match msg.get("type").and_then(Value::as_str) {
         Some("update") => update(app, msg.get("install").and_then(Value::as_bool) == Some(true)),
+        Some("panel_large") => set_panel_large(app, msg.get("on").and_then(Value::as_bool) == Some(true)),
         Some("login_item") => {
             let on = msg.get("on").and_then(Value::as_bool);
             // Windows and Linux: up to three reg.exe runs (or file writes), off the UI thread. macOS stays on it.
