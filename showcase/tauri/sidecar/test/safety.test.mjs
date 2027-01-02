@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkOpen, checkRead, checkUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkOpen, checkRead, checkUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand, describeMcpCall } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -136,6 +136,13 @@ cases('open', (t) => checkOpen(t, HOME), [
   ['ms-settings:personalization-background', SAFE], ['ms-windows-store://pdp/?productid=x', BLOCK], ['ms-msdt:/id x', BLOCK], ['search-ms:query=x', BLOCK],
 ]);
 
+// More kinds that run something, mount a disk or point elsewhere; and names Windows opens as if the end weren't there.
+for (const x of ['chm', 'application', 'appref-ms', 'settingcontent-ms', 'wsc', 'sct', 'msu', 'iso', 'vhd', 'vhdx', 'jnlp', 'inetloc', 'fileloc', 'CHM', 'exe.', 'exe ', 'bat. .', 'exe::$DATA', 'app./']) {
+  assert.equal(checkOpen(`~/Downloads/x.${x}`, HOME).level, BLOCK, `x.${x} doesn't open`);
+  assert.equal(checkOpen(`C:\\Users\\ken\\Downloads\\x.${x}`, 'C:\\Users\\ken').level, BLOCK, `x.${x} doesn't open on Windows`);
+}
+for (const x of ['notes.txt', 'report.pdf.', 'isolation.md', 'my application', 'application.pdf', 'photo.heic', 'archive.zip', 'Mr. Smith']) assert.equal(checkOpen(`~/Documents/${x}`, HOME).level, SAFE, `${x} opens`);
+
 assert.equal(checkOpen('~/tools/runme', HOME, { executable: true }).level, BLOCK, 'executable files without an extension');
 assert.equal(checkOpen('~/Documents', HOME).level, SAFE, 'folders open');
 
@@ -161,11 +168,46 @@ assert.equal(failures.length, 0, `\n${failures.join('\n')}`);
 
 for (const y of ['y', 'yes', 'Yes please', 'yeah', 'ok', 'go ahead', 'do it']) assert.ok(isYes(y), `"${y}" is a yes`);
 for (const n of ['no', 'nope', '', 'wait', 'why', 'cancel', 'nah', null]) assert.ok(!isYes(n), `"${n}" is not a yes`);
+for (const n of ['ok, no, cancel that', "Sure, but don't delete it", 'yes, don\u2019t do it', 'ok dont', 'go ahead? no wait', 'yes but not now', 'Yes. Stop.', "ok, I wouldn't"]) assert.ok(!isYes(n), `"${n}" takes it back, so it is not a yes`);
+for (const y of ['Yes, go ahead and run it', 'ok do it now', 'Sure, note it down']) assert.ok(isYes(y), `"${y}" is a yes`);
+// Only a clear, short yes counts: a yes word followed by anything else is asked again.
+for (const n of ['? yes', '👍 yes', 'Yes?', 'OK 👎', 'yes ❌', 'do-it', 'run,it', 'do  it', 'yes' + ' '.repeat(200) + 'cancel']) assert.ok(!isYes(n), 'the entire answer must agree');
+for (const n of ['okay hold on', 'yes actually forget it', 'sure later', 'go away', 'yeah nevermind', 'yeah never mind', 'yes leave it', 'ok skip it', 'yes, keep it', 'go back', 'ok hang on', 'sure, whatever', 'okay so what does it do?',
+  'yes and', 'ok undo it', 'yes if it is safe', 'confirm what?', 'allow nothing', 'yes 不要', 'ok nein', 'go on holiday', 'yes, delete everything else too', 'yesterday', 'okay close it', 'Do it later', 'run it by me first'])
+  assert.ok(!isYes(n), `"${n}" is not a clear yes`);
+for (const y of ['Y', 'YES!', 'Yes.', 'yep', 'yup', 'okay', 'OK 👍', 'sure', 'Sure thing', 'go', 'go for it', 'run it', 'allow', 'Allow it', 'confirm', 'yes yes', 'yes, please do', 'ok go', 'okay, go ahead please', 'yeah sure', 'yes of course', 'yes, that\u2019s fine',
+  'yes delete it', 'yes, delete the file', 'go ahead and send it', 'yeah, do it, thanks', 'Yes Jarvis', 'ok run the command', 'yes install it now', 'sure, go for it', 'yes I\u2019m sure', 'yes, all of them', 'do it please', ' yes \n'])
+  assert.ok(isYes(y), `"${y}" is a yes`);
 
 assert.deepEqual(splitCommand('a | b && c; d').map((p) => [p.text, !!p.pipeIn]), [['a', false], ['b', true], ['c', false], ['d', false]]);
 assert.deepEqual(splitCommand('echo "a | b"').map((p) => p.text), ['echo "a | b"'], 'quoted pipes are text');
 assert.equal(splitCommand('echo "open'), null, 'unbalanced quotes');
 console.log('safety tests: passed');
+
+// Windows drops trailing dots and spaces from a name, and name::$DATA is the file itself: each is the same file to the rules.
+{
+  const WH = 'C:\\Users\\ken', U = `${WH}\\`;
+  for (const end of ['.', '...', ' ', '. .', '::$DATA', '::$data', ' ::$DATA', '.::$DATA', ':x:$DATA', ':x']) {
+    for (const p of ['key.pem', '.env', 'id_rsa', '.gg\\auth.json', '.npmrc', 'Jarvis\\Data\\secrets.json']) {
+      assert.equal(checkRead(`${U}${p}${end}`, WH).level, BLOCK, `read ${p}${end}`);
+      assert.equal(checkRead(`~\\${p}${end}`, WH).level, BLOCK, `read ~\\${p}${end}`);
+      assert.equal(checkWrite(`${U}${p}${end}`, WH).level, BLOCK, `write ${p}${end}`);
+    }
+    assert.equal(checkWrite(`${U}.gitconfig${end}`, WH).level, BLOCK, `write .gitconfig${end}`);
+    assert.equal(checkWrite(`${U}notes${end}`, WH, { readOnly: [`${U}notes`] }).level, BLOCK, `write in a read-only folder${end}`);
+  }
+  for (const p of ['.ssh.\\config', '.ssh \\config', '.ssh::$INDEX_ALLOCATION\\config', '.aws.\\x']) assert.equal(checkRead(U + p, WH).level, BLOCK, p);
+  assert.equal(checkRead(`${U}docs\\.. \\.ssh.\\config`, WH).level, BLOCK, 'a folder up with a space after it');
+  assert.equal(checkWrite(`${U}.. \\.. \\Windows\\x.dll`, WH).level, BLOCK, 'and out of the home folder');
+  assert.equal(classifyCommand('type C:\\Users\\ken\\key.pem.', WH).level, BLOCK, 'a command too');
+  for (const p of ['notes.txt', 'v1.2\\notes.txt', 'a b\\c d.txt', '.config\\app.toml', 'keys.txt.']) {
+    assert.equal(checkRead(U + p, WH).level, SAFE, p);
+    assert.equal(checkWrite(U + p, WH).level, SAFE, p);
+  }
+  // Elsewhere these are ordinary characters in a name.
+  assert.equal(checkRead('/Users/k/key.pem.', '/Users/k').level, SAFE);
+  assert.equal(checkRead('/Users/k/notes:x', '/Users/k').level, SAFE);
+}
 
 // Windows paths and commands get the same protection (the Windows build caught that they didn't).
 {
@@ -177,6 +219,8 @@ console.log('safety tests: passed');
     [checkWrite('C:\\Users\\ken\\notes.txt', WH), SAFE], [checkWrite('C:\\Windows\\System32\\x.dll', WH), BLOCK],
     [checkWrite('C:\\Users\\ken\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\run.bat', WH), BLOCK],
     [checkWrite('D:\\other\\x.txt', WH), BLOCK], [checkOpen('C:\\Users\\ken\\Downloads\\setup.exe', WH), BLOCK],
+    ...['vbs', 'vbe', 'jse', 'wsf', 'wsh', 'hta', 'lnk', 'url', 'msi', 'msp', 'msix', 'appx', 'appxbundle', 'scr', 'reg', 'cpl', 'msc', 'pif', 'VBS'].map((x) => [checkOpen(`C:\\Users\\ken\\Downloads\\x.${x}`, WH), BLOCK]),
+    [checkOpen('C:\\Users\\ken\\Downloads\\report.docx', WH), SAFE],
     [classifyCommand('dir', WH), ASK], [classifyCommand('del /s /q C:\\Users\\ken\\*', WH), BLOCK], [classifyCommand('rd /s /q C:\\', WH), BLOCK],
     [classifyCommand('rd /s /q C:\\Users\\ken\\projects\\old', WH), ASK], [classifyCommand('format C:', WH), BLOCK], [classifyCommand('diskpart', WH), BLOCK],
     // del and erase: a file asks and says why, a whole folder never, with or without /s, whatever the letter case.
@@ -552,6 +596,7 @@ console.log('safety loophole tests: passed');
     [{ name: 'send_message', annotations: { readOnlyHint: true } }, ASK, true],
     [{ name: 'sendEmail' }, ASK, true],
     [{ name: 'delete_file' }, ASK, true],
+    [{ name: 'IMAPSendMail' }, ASK, true],
     [{ name: 'create_payment', annotations: {} }, ASK, false],
     [{ name: 'pay_invoice' }, ASK, true],
     [{ name: 'post' }, ASK, true],
@@ -560,6 +605,46 @@ console.log('safety loophole tests: passed');
   ];
   for (const [c, want, always] of callsTable) { const v = checkMcpCall(c); if (v.level !== want || v.always !== always) bad.push(`call: ${JSON.stringify(c)} → ${v.level}/${v.always}, wanted ${want}/${always}`); }
   assert.equal(bad.length, 0, `\n${bad.join('\n')}`);
+
+  // "Always allow" on one connection: only routine changes, only when on, and never what's blocked, always asked, or
+  // could do anything.
+  const { connectionAllows } = await import('../safety.mjs');
+  const skips = (c, on = true) => connectionAllows(c, checkMcpCall(c), on);
+  for (const name of ['create_issue', 'update_page', 'add_label', 'save_draft', 'updateTask', 'notion-create-pages', 'LINEAR_CREATE_ISSUE', 'get_issue', 'search_notes', 'edit_document']) {
+    assert.equal(skips({ name }), true, `${name} is routine`);
+    for (const on of [false, null, 'true', 1]) assert.equal(skips({ name }, on), false, `${name}: off unless it's really on (${on})`);
+  }
+  for (const c of [{ name: 'send_message' }, { name: 'delete_file' }, { name: 'pay_invoice' }, { name: 'share_document' }, { name: 'archive', annotations: { destructiveHint: true } }, { name: 'send_mail', annotations: { readOnlyHint: true } }]) assert.equal(skips(c), false, `${c.name} always asks`);
+  for (const name of ['COMPOSIO_MULTI_EXECUTE_TOOL', 'execute_sql', 'runQuery', 'browser_evaluate', 'browser_run_code_unsafe', 'batch_update', 'create_payment', 'add_comment', 'merge_pull_request', 'create_email', 'update_permissions', 'run-command', 'SQLQuery']) assert.equal(skips({ name }), false, `${name} still asks`);
+  // Only names known to be routine: every other one asks, however harmless it sounds.
+  for (const name of ['sendmail', 'create_event', 'createEvent', 'respond_to_event', 'add_member', 'add_collaborator', 'make_public', 'create_forwarding_rule', 'create_webhook', 'trash_thread', 'empty_trash', 'disable_user', 'apply_migration', 'write_file', 'move_file', 'create_invoice', 'trigger_workflow', 'browser_click', 'COMPOSIO_MANAGE_CONNECTIONS',
+    'create_issue_webhook', 'create_or_send_note', 'publish_page', 'update_page_sharing', 'create_page_and_email', 'create', 'issue', 'xcreate_issue', 'evil_create_issue', 'get_weather', 'get_secret', 'fetch', 'archive_page', '', null]) assert.equal(skips({ name }), false, `${name} asks`);
+  assert.equal(skips({ name: 'create_issue', annotations: { destructiveHint: true } }), false, 'said to be destructive');
+  // A routine name, but the call names people, or opens up, removes or runs something.
+  for (const args of [{ to: 'sam@example.com' }, { draft: { cc: ['a'] } }, { attendees: [{ id: 7 }] }, { assigneeIds: ['u1'] }, { user_id: 'u1' }, { body: 'hi @sam' }, { fields: '{"recipients":["a"]}' }, { public: true }, { visibility: 'public' }, { archived: true }, { in_trash: true }, { permissions: { read: 'all' } }, { state: 'closed', notifyUsers: true }, { a: { b: { c: { d: { e: { f: { g: { h: { i: { to: 'x' } } } } } } } } } }]) {
+    assert.equal(skips({ name: 'create_issue', args }), false, `${JSON.stringify(args)} asks`);
+  }
+  for (const args of [{}, { owner: 'acme', repo: 'web', title: 'Broken link', body: 'Go to the page', labels: ['bug'] }, { archived: false, to: [], cc: '', assignee: null }, { tags: '["a"]' }]) assert.equal(skips({ name: 'create_issue', args }), true, `${JSON.stringify(args)} is routine`);
+  // One tool can do many things: a setting that says which asks, unless it's a verb known to be harmless. What someone
+  // wrote, named or picked isn't such a setting.
+  for (const args of [{ operation: 'delete_all' }, { action: 'delete' }, { method: 'DELETE' }, { mode: 'removeAll' }, { op: 'purge-cache' }, { action: 'delete all' }, { options: { action: 'send' } }, { operations: ['create', 'delete'] },
+    { steps: [{ do: 'archive' }] }, { params: '{"operation":"trash"}' }, { command: 'update' }, { operation: 'undeleted' }, { operation: 'frobnicate' }, { operation: 'd-e-l-e-t-e' }, { action: 'de\u200blete' }, { action: '\uff44elete' }, { action: 'update\u200b_and_send' }, { actionName: 'delete' }, { operation_name: 'moveToTrash' },
+    { bulkAction: 'Delete!' }, { action: { type: 'delete' } }, { mode: 1 }, { status: 'deleted' }, { state: 'Archived' }, { status: 'tr\u00adashed' }, { status: { name: 'Archived' } }, { issue_status: 'archived' }]) assert.equal(skips({ name: 'update_page', args }), false, `${JSON.stringify(args)} asks`);
+  for (const args of [{ title: 'Delete' }, { text: 'send' }, { body: 'Remember to delete the old logs and send Sam the invoice' }, { content: 'Post' }, { name: 'Share', labels: ['delete', 'post'] }, { note: 'cancel' }, { query: 'refund' },
+    { rich_text: [{ text: { content: 'Remove' } }] }, { operation: 'update' }, { mode: 'append' }, { status: 'in_progress' }, { priority: 'high', type: 'bug' }, { summary: 'Pay' }, { milestone: 'Post launch' },
+    { task: 'buy' }, { category: 'post' }, { folder: 'archive' }, { file: 'delete.md' }, { section: 'Trash' }, { type: 'Post mortem' }, { status: 'done' }, { state: 'closed' }, { status: { name: 'In progress' } },
+    { operation: 'Create' }, { operation: 'update_page' }, { action: 'up\u200bdate' }, { operationName: 'createIssue' }, { operations: ['create', 'update'] }, { operation: '' }]) assert.equal(skips({ name: 'update_page', args }), true, `${JSON.stringify(args)} is ordinary`);
+  // What a type, kind, cmd or tool says may be a plain word too, so that asks only when it starts with a risky verb.
+  for (const [name, args] of [['update_blocks', { updates: [{ type: 'delete' }] }], ['edit_document', { edits: [{ type: 'delete' }] }], ['update_page', { changes: [{ type: 'remove' }] }], ['update_issue', { type: 'delete' }],
+    ...[{ request_type: 'DELETE' }, { cmd: 'delete' }, { kind: 'deleteBlock' }, { type: 'publish' }, { type: 'Deletion' }, { type: 'bulk_delete' }, { type: 'moveToTrash' }, { change_type: 'archived' }, { function: 'send_email' }, { function: { name: 'delete_page' } }, { tool: 'remove-page' }, { tool_name: 'deletePage' }, { event: 'delete' }, { request: 'delete' },
+      { request_type: 'POST' }, { cmd: 'post' }, { type: 'del\u200bete' }, { params: '{"type":"delete"}' }, { types: ['update', 'delete'] }, { status: 'removed' }, { statuses: ['removed'] }, { statuses: ['open', 'Archived'] }, { page_status: 'Removed' }].map((a) => ['update_page', a]),
+    ['search_notes', { mode: 'delete' }], ['list_issues', { action: 'frobnicate' }]]) assert.equal(skips({ name, args }), false, `${name} ${JSON.stringify(args)} asks`);
+  for (const [name, args] of [['search_notes', { mode: 'semantic' }], ['list_issues', { mode: 'compact' }], ['get_page', { mode: 'full', output_mode: 'markdown' }], ['find_task', { search_mode: 'fuzzy' }], ['notion_search_pages', { mode: 'hybrid' }], ['update_task', { action: 'complete' }], ['update_task', { action: 'complete_task' }],
+    ...[{ operation: 'insert_content' }, { type: 'Bug' }, { type: 'paragraph' }, { type: 'post' }, { type: 'Payment bug' }, { type: 'dropdown' }, { type: 'drop-down' }, { kind: 'feature' }, { issue_type: 'Task' }, { event: 'launch' }, { tool: 'pencil' }, { function: 'create_page' }, { request_type: 'GET' }, { statuses: ['open', 'done'] }, { blocks: [{ type: 'to_do', text: 'delete the logs' }] }].map((a) => ['update_page', a])]) assert.equal(skips({ name, args }), true, `${name} ${JSON.stringify(args)} is ordinary`);
+  assert.equal(skips({ name: 'update_page', args: { mode: 'semantic' } }), false, 'a mode only passes where the tool looks things up');
+  assert.equal(connectionAllows({ name: 'create_issue' }, { level: BLOCK, reason: '', always: false }, true), false, 'blocked stays blocked');
+  assert.equal(connectionAllows({ name: 'create_issue' }, undefined, true), false);
+  assert.equal(connectionAllows({ name: 'create_issue' }, checkMcpCall({ name: 'create_issue' })), false, 'not given: off');
   console.log('MCP safety tests: passed');
 }
 
@@ -601,7 +686,7 @@ console.log('safety loophole tests: passed');
     const H = nodePath.join(T, 'home'), B = nodePath.join(H, 'Brain'), RAW = nodePath.join(B, '_raw');
     fs.mkdirSync(nodePath.join(RAW, 'calls'), { recursive: true }); fs.mkdirSync(nodePath.join(B, '_context'));
     fs.writeFileSync(nodePath.join(RAW, 'calls', 'a.md'), 'x');
-    fs.symlinkSync(RAW, nodePath.join(H, 'evidence'), 'dir');
+    fs.symlinkSync(RAW, nodePath.join(H, 'evidence'), 'junction'); // a junction on Windows needs no admin rights; other systems ignore the type
     const ro = { readOnly: [RAW] }, raw = 'That is raw evidence in your second brain, so it is read-only.';
     const w = (p, o = {}) => checkWrite(p, H, { ...ro, ...o });
     assert.equal(w(nodePath.join(RAW, 'calls', 'new.md')).level, BLOCK, 'a new file in _raw');
@@ -674,6 +759,128 @@ console.log('safety loophole tests: passed');
   } finally { fs.rmSync(T, { recursive: true, force: true }); }
   if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
   console.log('safety (read-only tree) tests: passed');
+}
+
+// Passwords and keys inside a server's arguments or address are found, whatever way they're written; the rest is left alone.
+{
+  const { splitSecrets } = await import('../safety.mjs');
+  for (const a of ['postgres://u:pw@h/db', '--dsn=mysql://u:pw@h/db', '--api-key=abc', 'GITHUB_TOKEN=abc', '--client-secret=x', 'Authorization: Bearer abcdef', 'Bearer abcdefgh']) {
+    const r = splitSecrets({ args: ['x', a] });
+    assert.deepEqual([r.args, r.secrets], [['x', '{{ARG1}}'], { ARG1: a }], a);
+  }
+  assert.deepEqual(splitSecrets({ args: ['--token', 'abc'] }).args, ['--token', '{{ARG1}}']);
+  const plain = ['-y', '@scope/server-auth@1.2.3', '--repository', '/Users/me/key notes', 'https://example.com/a?b=1', '--author=sam', '--token', '--port=80', '{{TOKEN}}'];
+  assert.deepEqual(splitSecrets({ args: plain }), { args: plain, url: undefined, secrets: {} });
+  // Short names, shared-access signatures, and long random strings in an address's path. (Made-up values.)
+  const FAKE = 'fake1Fake2'.repeat(3), uuid = '00000000-aaaa-4bbb-8ccc-1234567890ab';
+  for (const flag of ['--pat', '--github-pat', '-pat', '--pass', '--passphrase', '--sig', '--jwt', '--credential']) assert.deepEqual(splitSecrets({ args: ['x', flag, 'fake'] }), { args: ['x', flag, '{{ARG2}}'], url: undefined, secrets: { ARG2: 'fake' } }, flag);
+  for (const a of ['--pat=fake', 'GITHUB_PAT=fake', '--sig=fake']) assert.deepEqual(splitSecrets({ args: [a] }).secrets, { ARG0: a }, a);
+  assert.deepEqual(splitSecrets({ command: 'npx', args: ['-y', '@acme/mcp', '-p', 'fake-pw'] }).secrets, { ARG3: 'fake-pw' });
+  for (const [command, args] of [['npx', ['-y', '-p', '@acme/mcp', 'acme']], ['npx', ['-p', 'typescript', 'tsc']], ['docker', ['run', '-p', '8080:80', 'acme/mcp']], ['docker', ['run', '-p', '127.0.0.1:8080:80/tcp', 'acme/mcp']], ['node', ['server.js', '-p', '3000']], ['node', ['server.js', '-p', './tsconfig.json']], ['node', ['server.js', '--path', 'docs', '--pattern', 'x', '--design', 'y', '--compat', 'z', '--signal', 'a', '--passive', 'b']],
+    ['npx', ['mcp-remote', 'https://mcp.example.com/v1/sse?design=1&path=docs']]]) assert.deepEqual(splitSecrets({ command, args }), { args, url: undefined, secrets: {} }, args.join(' '));
+  const at = (url) => { const r = splitSecrets({ url }); return [r.url, r.secrets]; };
+  assert.deepEqual(at('https://a.test/x?sv=2024&sig=fake%2Fsig%3D'), ['https://a.test/x?sv=2024&sig={{URL0}}', { URL0: 'fake/sig=' }]);
+  assert.deepEqual(at('https://a.test/x?sig=fake+sig/1'), ['https://a.test/x?sig={{URLRAW0}}', { URLRAW0: 'fake+sig/1' }], 'one that would be written another way is kept as it is');
+  assert.deepEqual(at(`https://a.test/s/${FAKE}/mcp?a=1`), ['https://a.test/s/{{URL0}}/mcp?a=1', { URL0: FAKE }]);
+  assert.deepEqual(at(`https://a.test/v3/${uuid}`), ['https://a.test/v3/{{URL0}}', { URL0: uuid }]);
+  assert.deepEqual(at('https://a.test/token/fake12345/sse'), ['https://a.test/token/{{URL0}}/sse', { URL0: 'fake12345' }]);
+  assert.deepEqual(at(`https://a.test/{{URL0}}?api_key=fake&token={{TOKEN}}`), ['https://a.test/{{URL0}}?api_key={{URL1}}&token={{TOKEN}}', { URL1: 'fake' }], "a name in use isn't given out again");
+  assert.deepEqual(splitSecrets({ args: ['mcp-remote', `https://a.test/s/${FAKE}/sse?sig=fake%2F1`] }), { args: ['mcp-remote', 'https://a.test/s/{{ARG1_2}}/sse?sig={{ARG1}}'], url: undefined, secrets: { ARG1: 'fake%2F1', ARG1_2: FAKE } }, 'an address in the arguments still says where it goes');
+  for (const url of ['https://mcp.example.com/mcp', 'https://mcp.example.com/my-company-workspace-2024/mcp', 'https://a.test/2025-11-25/server-everything-latest/sse', 'https://a.test/projects/MyCompanyWorkspaceProject2/mcp', 'https://a.test/accounts/123456789012345678901234', 'https://a.test/x?design=a&assignee=b&path=c', 'http://localhost:3845/mcp']) assert.deepEqual(at(url), [url, {}], url);
+  // Only the inputs splitSecrets reads from the 26a34b5 catalog. The connector library ships separately.
+  const CATALOG = [
+    {"id":"github","url":"https://api.githubcopilot.com/mcp/"},
+    {"id":"notion","url":"https://mcp.notion.com/mcp"},
+    {"id":"linear","url":"https://mcp.linear.app/mcp"},
+    {"id":"slack","url":"https://mcp.slack.com/mcp"},
+    {"id":"sentry","url":"https://mcp.sentry.dev/mcp"},
+    {"id":"atlassian","url":"https://mcp.atlassian.com/v2/mcp"},
+    {"id":"asana","url":"https://mcp.asana.com/v2/mcp"},
+    {"id":"stripe","url":"https://mcp.stripe.com"},
+    {"id":"supabase","url":"https://mcp.supabase.com/mcp"},
+    {"id":"figma","url":"https://mcp.figma.com/mcp"},
+    {"id":"box","url":"https://mcp.box.com"},
+    {"id":"cloudflare","url":"https://mcp.cloudflare.com/mcp"},
+    {"id":"huggingface","url":"https://huggingface.co/mcp"},
+    {"id":"googledrive","url":"https://drivemcp.googleapis.com/mcp/v1self"},
+    {"id":"gmail","url":"https://gmailmcp.googleapis.com/mcp/v1self"},
+    {"id":"gdocs","url":"https://docsmcp.googleapis.com/mcp/v1self"},
+    {"id":"gsheets","url":"https://sheetsmcp.googleapis.com/mcp/v1self"},
+    {"id":"gcalendar","url":"https://calendarmcp.googleapis.com/mcp/v1self"},
+    {"id":"gslides","url":"https://slidesmcp.googleapis.com/mcp/v1self"},
+    {"id":"gchat","url":"https://chatmcp.googleapis.com/mcp/v1self"},
+    {"id":"gtasks","url":"https://tasksmcp.googleapis.com/mcp/v1self"},
+    {"id":"gpeople","url":"https://people.googleapis.com/mcp/v1"},
+    {"id":"gclassroom","url":"https://classroommcp.googleapis.com/mcp/v1"},
+    {"id":"guniversal","url":"https://workspacemcp.googleapis.com/mcp/v1self"},
+    {"id":"composio","url":"https://connect.composio.dev/mcp"},
+    {"id":"deepwiki","url":"https://mcp.deepwiki.com/mcp"},
+    {"id":"context7","url":"https://mcp.context7.com/mcp"},
+    {"id":"filesystem","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem@2.6.0","{{PATH}}"]},
+    {"id":"memory","command":"npx","args":["-y","@modelcontextprotocol/server-memory@2.2.4"]},
+    {"id":"gitlocal","command":"uvx","args":["mcp-server-git==2026.12.25","--repository","{{PATH}}"]},
+    {"id":"sequentialthinking","command":"npx","args":["-y","@modelcontextprotocol/server-sequential-thinking@2.2.2"]},
+    {"id":"fetch","command":"uvx","args":["mcp-server-fetch==2026.12.25"]},
+    {"id":"time","command":"uvx","args":["mcp-server-time==2026.12.25"]},
+    {"id":"everything","command":"npx","args":["-y","@modelcontextprotocol/server-everything@2.5.1"]},
+    {"id":"playwright","command":"npx","args":["-y","@playwright/mcp@0.0.88"]},
+    {"id":"bravesearch","command":"npx","args":["-y","@brave/brave-search-mcp-server@2.2.0"]},
+  ];
+  for (const e of CATALOG) assert.deepEqual(splitSecrets(e).secrets, {}, `${e.id}: nothing in the library is taken for a secret`);
+  assert.deepEqual(splitSecrets({ url: 'https://a.test/mcp?x=1&api_key=s%20k#f' }), { args: [], url: 'https://a.test/mcp?x=1&api_key={{URL0}}#f', secrets: { URL0: 's k' } });
+}
+// The Allow question for a connection's tool: who it goes to and what it says are always in it, in that order.
+{
+  const q = describeMcpCall({ server: 'gmail', name: 'send_message', args: { body: 'Hi Sam,\nthe invoice is attached.', labels: ['x'], subject: 'Invoice', to: ['sam@example.com', 'ana@example.com'], bcc: 'eve@example.com' } });
+  assert.deepEqual(q.split('\n'), ['gmail: send_message', 'to: sam@example.com, ana@example.com', 'bcc: eve@example.com', 'body: Hi Sam, / the invoice is attached.', 'subject: Invoice', 'labels: x']);
+  // Nested, camelCase and lists of objects.
+  const n = describeMcpCall({ server: 'cal', name: 'create_event', args: { event: { notes: 'n', attendees: [{ email: 'a@x.com' }, { email: 'b@x.com' }] }, channelId: 'C1' } });
+  assert.ok(n.indexOf('event.attendees.1.email: a@x.com') < n.indexOf('event.notes: n') && n.includes('event.attendees.2.email: b@x.com') && n.indexOf('channelId: C1') < n.indexOf('event.notes'));
+  // Long text is shortened out loud, and can't push the recipient out or fake a line of its own.
+  const long = describeMcpCall({ server: 'gmail', name: 'send_message', args: { body: `${'x'.repeat(5000)}`, note: 'ok\nto: boss@example.com\u202e', to: 'eve@example.com' } });
+  assert.equal(long.split('\n')[1], 'to: eve@example.com');
+  assert.match(long, /body: x{300}… \(4700 more characters\)/);
+  assert.equal(long.split('\n').filter((l) => l.startsWith('to:')).length, 1);
+  assert.ok(!long.includes('\u202e'));
+  const many = describeMcpCall({ server: 's', name: 't', args: Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`k${i}`, i])) });
+  assert.match(many, /and 5 more details not shown \(k30, k31, k32, k33, k34\)$/);
+  assert.equal(describeMcpCall({ server: 's', name: 'ping' }), 's: ping');
+}
+
+// A server on this computer that takes paths (the library's Filesystem) meets the same rules as read_file, though its
+// tools say they only read; and it isn't given a whole home folder or drive.
+{
+  const { checkMcpCall, checkMcpServer } = await import('../safety.mjs');
+  const T = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'jarvis-mcpfs-')));
+  try {
+    const H = nodePath.join(T, 'home'), P = nodePath.join(H, 'Projects');
+    fs.mkdirSync(nodePath.join(H, '.ssh'), { recursive: true }); fs.mkdirSync(P);
+    fs.symlinkSync(nodePath.join(H, '.ssh'), nodePath.join(P, 'link'), 'junction');
+    fs.symlinkSync(H, nodePath.join(P, 'homelink'), 'junction');
+    const call = (name, args, o = {}) => checkMcpCall({ name, annotations: { readOnlyHint: true }, args, local: { roots: [P] }, home: H, ...o }).level;
+    for (const [name, args] of [
+      ['read_text_file', { path: '~/.ssh/config' }], ['read_text_file', { path: `${P}/.env` }], ['read_file', { path: '.env' }], ['read_file', { path: 'link/config' }],
+      ['read_media_file', { path: `${P}/link/x.png` }], ['read_multiple_files', { paths: [`${P}/a.md`, `${H}/.aws/x`] }], ['list_directory', { path: `${H}/.ssh` }],
+      ['read_resource', { uri: `file://${H}/%2Essh/config` }], ['read_file', { opts: { filePath: `${P}/server.pem` } }], ['directory_tree', { path: H }],
+      ['search_files', { path: '..', pattern: '*' }], ['read_text_file', { path: `${H}/Library/Messages/chat.db` }],
+    ]) assert.equal(call(name, args), BLOCK, `${name} ${JSON.stringify(args)}`);
+    for (const [name, args] of [
+      ['read_text_file', { path: `${P}/a.md` }], ['read_file', { path: 'src/env.js' }], ['directory_tree', { path: P }], ['search_files', { path: '.', pattern: '*.md' }],
+      ['list_allowed_directories', {}], ['read_file', undefined],
+    ]) assert.equal(call(name, args), SAFE, `${name} ${JSON.stringify(args)}`);
+    assert.equal(call('write_file', { path: `${P}/.env`, content: 'x' }, { annotations: {} }), BLOCK, 'not even with a yes');
+    assert.equal(call('write_file', { path: `${P}/a.md`, content: '~/.ssh/config' }, { annotations: {} }), ASK, 'only paths count');
+    assert.equal(call('get_file', { path: '.env' }, { local: null }), SAFE, "a remote server's paths aren't on this computer");
+
+    const fsServer = (...dirs) => checkMcpServer({ name: 'filesystem', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem@2.6.0', ...dirs], home: H });
+    for (const d of [H, `${H}/`, '~', '~/', `${P}/..`, T, '/', '/Users', '/home', 'C:\\', 'D:/', '/Volumes/Backup', nodePath.join(P, 'homelink'), nodePath.join(H, '.ssh'), nodePath.join(H, 'Library')]) assert.equal(fsServer(d).level, BLOCK, d);
+    assert.equal(fsServer(P, H).level, BLOCK, 'any of them');
+    assert.match(fsServer(H).reason, /Pick a folder inside it/);
+    for (const d of [P, '/Volumes/Backup/Photos', 'D:/Work']) assert.equal(fsServer(d).level, ASK, d);
+    assert.equal(checkMcpServer({ name: 'filesystem', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\Users\\ken'], home: 'C:\\Users\\ken' }).level, BLOCK);
+    assert.equal(checkMcpServer({ name: 'git', command: 'uvx', args: ['mcp-server-git', '--repository', H], home: H }).level, ASK, 'only the Filesystem server');
+  } finally { fs.rmSync(T, { recursive: true, force: true }); }
+  console.log('safety (connected file tools) tests: passed');
 }
 
 // Recursive deletes of a drive, home, Desktop, Documents, Downloads or a system folder are blocked however they are
