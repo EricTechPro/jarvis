@@ -4,7 +4,7 @@ Thanks for helping out. Bug reports, ideas and pull requests are all welcome.
 
 ## Setup
 
-With Rust, Node.js 22+, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and, on macOS,
+With Rust, Node.js 24+, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and, on macOS,
 the Xcode Command Line Tools installed:
 
 ```bash
