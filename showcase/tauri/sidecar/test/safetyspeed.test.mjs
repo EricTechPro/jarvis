@@ -84,6 +84,11 @@ if (process.argv[2] === 'time') {
     fs.mkdirSync(path.join(dir, '7')); fs.writeFileSync(path.join(dir, '7', 'fake.jks'), '');
     for (const c of [`cat ${BIG}/f*`, `cat {1..90}{,a,b}${BIG}/f*`, `cat {x,${BIG}}/f*`]) assert.equal(classifyCommand(c, dir).level, BLOCK, c);
     assert.equal(classifyCommand(`touch ${BIG}/*`, dir, { readOnly: [path.join(dir, '7')] }).level, BLOCK);
+    // Separate lookups share one limit. Empty matches isolate the count from file protection.
+    for (const [n, want] of [[499, SAFE], [500, SAFE], [501, BLOCK]]) {
+      const read = `cat a/{1..500}/f* b/{1..${n}}/f*`;
+      assert.equal(classifyCommand(read, dir).level, want, `${500 + n} names across two lookups`);
+    }
     // A wildcard directory can skip a link that an explicit range member traverses.
     const links = path.join(dir, 'links');
     fs.mkdirSync(links);
