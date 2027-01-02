@@ -1685,12 +1685,58 @@ fn rotate_log(p: &std::path::Path) {
     }
 }
 
+// A mutex serializes writes but lets a later click take the lock first.
+// Queue status reads with writes so each reply reflects the preceding requests.
+fn login_worker<T: Send + 'static>(
+    apply: impl Fn(T, Option<bool>) + Send + 'static,
+) -> std::sync::mpsc::Sender<(T, Option<bool>)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for (app, on) in rx {
+            apply(app, on);
+        }
+    });
+    tx
+}
+
+#[test]
+fn login_changes_keep_request_order() {
+    use std::sync::{atomic::AtomicBool, mpsc, Arc};
+    let saved = Arc::new(AtomicBool::new(false));
+    let (started, first) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let (status, replies) = mpsc::channel();
+    let queue = login_worker(move |setting: Arc<AtomicBool>, set| {
+        if set == Some(true) {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        if let Some(on) = set {
+            setting.store(on, Ordering::SeqCst);
+        }
+        status.send(setting.load(Ordering::SeqCst)).unwrap();
+    });
+    queue.send((saved.clone(), Some(true))).unwrap();
+    first.recv_timeout(Duration::from_secs(5)).unwrap();
+    queue.send((saved.clone(), Some(false))).unwrap();
+    queue.send((saved.clone(), None)).unwrap();
+    assert_eq!(
+        replies.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    resume.send(()).unwrap();
+    for expected in [true, false, false] {
+        assert_eq!(
+            replies.recv_timeout(Duration::from_secs(5)).unwrap(),
+            expected
+        );
+    }
+    assert!(!saved.load(Ordering::SeqCst));
+}
+
 /// Open at Login. Only an installed copy registers (in Applications on macOS, not a build folder or the DMG),
 /// so stray copies never end up starting at login. `set`: None just reports. Replies login_item_status.
 fn login_item(app: &AppHandle, set: Option<bool>) {
-    // One at a time: two quick toggles must not interleave their reg.exe runs.
-    static BUSY: Mutex<()> = Mutex::new(());
-    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::env::current_exe().unwrap_or_default();
     // Linux: an AppImage runs from a temporary mount, so where it is means the AppImage file.
     #[cfg(target_os = "linux")]
@@ -1820,8 +1866,10 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             if cfg!(target_os = "macos") {
                 login_item(app, on);
             } else {
-                let app = app.clone();
-                thread::spawn(move || login_item(&app, on));
+                static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<(AppHandle, Option<bool>)>> =
+                    std::sync::OnceLock::new();
+                let queue = QUEUE.get_or_init(|| login_worker(|app, set| login_item(&app, set)));
+                let _ = queue.send((app.clone(), on));
             }
         }
         Some("menu") => {
