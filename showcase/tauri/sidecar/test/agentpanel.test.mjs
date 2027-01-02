@@ -74,3 +74,18 @@ home.event({ type: 'update', agent: { ...agent, state: 'working', step: 'Searchi
 await Promise.resolve();
 assert.ok(!find('ah-ask').classList.contains('open'));
 console.log('agent answer and Stop retry tests: passed');
+
+// Retry a refusal after a failed write. The second send succeeds and must leave the question closed.
+home.event({ type: 'ask', agent });
+const no = find('ah-chip');
+const answers = [];
+home.send = (msg) => { answers.push(msg.allow); return Promise.resolve(answers.length === 2); };
+no.click();
+await Promise.resolve();
+assert.ok(find('ah-ask').classList.contains('open'));
+assert.equal(no.disabled, false);
+no.click();
+await Promise.resolve();
+assert.deepEqual(answers, [false, false]);
+assert.ok(!find('ah-ask').classList.contains('open'));
+console.log('agent refusal retry tests: passed');

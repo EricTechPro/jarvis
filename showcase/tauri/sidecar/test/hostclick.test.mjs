@@ -72,12 +72,22 @@ console.log('host click-through tests: passed');
   try {
     const env = { ...process.env, HOME: home, USERPROFILE: home, JARVIS_DATA_DIR: path.join(home, 'data') };
     for (const k of Object.keys(env)) if (/_API_KEY$|^JARVIS_HANDS$|^JARVIS_AGENT$/.test(k)) delete env[k];
+    // FTP is filtered out by Markdown. A malformed HTTPS destination still makes a clickable span.
+    vm.runInNewContext(fs.readFileSync(new URL('../../../jarvis/markdown.js', import.meta.url), 'utf8'), ctx);
+    const [link] = window.Jarvis.md.inline('[Source](https://[)');
+    assert.equal(link.t, 'a');
+    const input = ['ftp://example.org/', link.href].map((url) => JSON.stringify({ type: 'open_link', url }) + '\n').join('');
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../sidekick.mjs', import.meta.url))], {
-      env, input: JSON.stringify({ type: 'open_link', url: 'ftp://example.org/' }) + '\n', encoding: 'utf8', timeout: 30000,
+      env, input, encoding: 'utf8', timeout: 30000,
     });
     assert.equal(result.status, 0, result.error?.message || result.stderr);
     const messages = result.stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     assert.ok(messages.some(({ type, msg }) => type === 'ui' && msg?.kind === 'say' &&
       msg.text === 'Only web and email links open from a reply.'), 'blocked link reason reaches the overlay');
+    const spoken = [];
+    window.Jarvis.tiles[0].creature.agent.say = (text) => spoken.push(text);
+    for (const { type, msg } of messages) if (type === 'ui' && msg?.kind === 'say') window.__jarvisHost(msg);
+    assert.ok(spoken.includes("That isn't a valid link."), 'the host shows the reason for the clickable link');
+    console.log('blocked link feedback tests: passed');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }
