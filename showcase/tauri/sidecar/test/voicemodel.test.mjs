@@ -5,7 +5,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { downloadModel, downloadProblem, isReady, totalBytes, helperModel } from '../voicemodel.mjs';
+import { MODEL, downloadModel, downloadProblem, isReady, totalBytes, helperModel } from '../voicemodel.mjs';
+
+// Until a published mirror passes verification, existing installs and new downloads use these pins.
+assert.equal(MODEL.id, 'parakeet-tdt-0.6b-v3-int8');
+assert.equal(MODEL.mirror, undefined);
+assert.equal(MODEL.base, 'https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-model-test-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
