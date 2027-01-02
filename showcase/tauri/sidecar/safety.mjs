@@ -649,7 +649,7 @@ function checkProgram(text, prog, pipeIn, home, cwd, opts) {
 // The files a wildcard argument would match (at most a few thousand), or null when that can't be worked out
 // (** over whole trees, or no glob support): then it asks. Each is looked up once per command. `left`: the budget it
 // comes out of (see MOST_INSIDE). The command as it's written (`written`) looks up what it always did, in full, except
-// braces: thousands of names take seconds to minutes, so past MOST_NAMES in all it looks up fewer, wider patterns. The
+// braces: thousands of names take seconds to minutes, so past MOST_NAMES in all it refuses. A wider pattern can skip folder links. The
 // close reading looks up what that one didn't (a delete's), up to 200 names: each may be looked for in many folders.
 const MOST_NAMES = 1000, MOST_HITS = 5000;
 function globHits(t, home, cwd, left, written) {
@@ -666,28 +666,16 @@ function globHits(t, home, cwd, left, written) {
   };
   const names = braceCount(t);
   if (names !== 1) left.names -= names;
-  let hits;
   if (names !== 1 && !(left.names >= 0)) {
     left.out = true;
-    if (!written) return null;
-    const wide = widened(t);
-    hits = wide && !late(left) ? find(wide, true) : null;
-    if (!hits || hits.length > MOST_HITS) throw LOST;
-  } else {
-    // Many stars in one name, or patterns in patterns, can take minutes on a single long file name.
-    if (!written && /(\*[^/*]*){4}|[?*+@!]\(/.test(t)) return null;
-    hits = find(t, !written)?.slice(0, MOST_HITS) ?? null;
+    if (written) throw LOST;
+    return null;
   }
+  // Many stars in one name, or patterns in patterns, can take minutes on a single long file name.
+  if (!written && /(\*[^/*]*){4}|[?*+@!]\(/.test(t)) return null;
+  const hits = find(t, !written)?.slice(0, MOST_HITS) ?? null;
   looked?.set(key, hits);
   return hits;
-}
-// A pattern that matches whatever this one does, with * for its ranges and lists (a list with a / or a name that is empty
-// or hidden stays: * doesn't match those); null when that can't be said, or still comes to too many.
-function widened(t) {
-  if (/\[|(^|[\\/])\.\.([\\/]|$)/.test(t)) return null;
-  let s = t, next;
-  while ((next = s.replace(/\{([^{}]*)\}/g, (m, x) => (braceCount(m) > 1 && !x.split(',').some((o) => /^(\.|$)|[\\/]/.test(o)) ? '*' : m))) !== s) s = next;
-  return braceCount(s) > MOST_IN_LOOP ? null : s.replace(/\*+/g, '*');
 }
 
 // Files a command writes with > >> &>, quotes removed; /dev/null and 2>&1 style copies left out.

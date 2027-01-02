@@ -84,6 +84,13 @@ if (process.argv[2] === 'time') {
     fs.mkdirSync(path.join(dir, '7')); fs.writeFileSync(path.join(dir, '7', 'fake.jks'), '');
     for (const c of [`cat ${BIG}/f*`, `cat {1..90}{,a,b}${BIG}/f*`, `cat {x,${BIG}}/f*`]) assert.equal(classifyCommand(c, dir).level, BLOCK, c);
     assert.equal(classifyCommand(`touch ${BIG}/*`, dir, { readOnly: [path.join(dir, '7')] }).level, BLOCK);
+    // A wildcard directory can skip a link that an explicit range member traverses.
+    const links = path.join(dir, 'links');
+    fs.mkdirSync(links);
+    fs.symlinkSync(path.join(dir, '7'), path.join(links, '7'), 'junction');
+    fs.writeFileSync(path.join(dir, '7', 'note.txt'), '');
+    assert.equal(classifyCommand('cat links/{1..1001}/f*', dir).level, BLOCK);
+    assert.equal(classifyCommand('touch links/{1..1001}/n*', dir, { readOnly: [path.join(dir, '7')] }).level, BLOCK);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   process.exit(0);
 }
