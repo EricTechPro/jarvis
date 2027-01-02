@@ -130,7 +130,8 @@ Risky things start off. Defaults:
 
 ## Settings
 
-- Starters to copy into `~/Jarvis/Data/settings.json` (keys stay in the keychain): [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Starters to copy into `~/Jarvis/Data/settings.json`: [Classic](docs/settings.classic.example.json), [Live](docs/settings.live.example.json)
+- Keys don't go in that file. AI sign-ins and AI keys are in `~/.gg/auth.json`; voice and connection keys are in your Keychain (macOS), DPAPI-encrypted (Windows) or in your keyring (Linux)
 
 ---
 

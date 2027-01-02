@@ -35,7 +35,8 @@ GitHub release. Mac builds are signed and notarized only when the Apple secrets 
 The Linux leg may fail without stopping the release. Asset names carry no version (`Jarvis-macos-arm64.dmg`,
 `Jarvis-windows-x64-setup.exe`, ...) because the one-line installers `get.sh` (macOS, Linux) and `get.ps1` (Windows,
 stock PowerShell 5.1) download `releases/latest/download/<name>`. Keep the names in those scripts and in release.yml
-in step. `latest.json` is written only when the updater signing key is set.
+in step. The `checksums` job adds `SHA256SUMS`, which both installers check before installing (falling back to the
+digest in GitHub's release API); they stop when it doesn't match or none can be found. `latest.json` is written only when the updater signing key is set.
 
 ## Commits
 
