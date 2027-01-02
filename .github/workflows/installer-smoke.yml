@@ -1,0 +1,85 @@
+name: Jarvis installer smoke test
+
+# Clean hosted machines only. Test the exact candidate against a published
+# release without checking out the repository or passing any credentials.
+on:
+  push:
+    branches: [qa/installer-smoke-112]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  INSTALLER_REV: 7588a4070f81f911a173ecefaf1e24ef6fd7c6b5
+  JARVIS_VERSION: v0.2.12
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify the installer, install the DMG and check the launched app
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)"
+          export JARVIS_DATA_DIR="$HOME/Data"
+          cd "$HOME"
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://raw.githubusercontent.com/EricTechPro/jarvis/$INSTALLER_REV/get.sh" -o get.sh
+          echo "543b323b7ed47d6e26a49ab8c472c9ccc20626039bcba6c1765e213087d53444  get.sh" | shasum -a 256 -c -
+          bash < get.sh | tee install.log
+          grep -Fxq -- '-> checksum matches' install.log
+          app="$(sed -n 's/^Jarvis is installed in //p' install.log)"
+          test -d "$app/Contents"
+          plist="$app/Contents/Info.plist"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+          test "v$version" = "$JARVIS_VERSION"
+          exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
+          path="$app/Contents/MacOS/$exe"
+          test -x "$path"
+          for attempt in {1..30}; do
+            pid="$(ps -axo pid=,command= | awk -v path="$path" '$2 == path {print $1; exit}')"
+            if [[ -n "$pid" ]]; then break; fi
+            sleep 1
+          done
+          test -n "$pid"
+          sleep 10
+          ps -p "$pid" -o command= | grep -F -- "$path"
+          echo "Jarvis $version launched from the installed bundle and stayed running for 10 seconds."
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify the installer, install the EXE and check the launched app
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:HOME = Join-Path $env:RUNNER_TEMP 'smoke-home'
+          $env:JARVIS_DATA_DIR = Join-Path $env:HOME 'Data'
+          New-Item -ItemType Directory -Path $env:HOME | Out-Null
+          Set-Location $env:HOME
+          curl.exe -fsSL --retry 2 "https://raw.githubusercontent.com/EricTechPro/jarvis/$env:INSTALLER_REV/get.ps1" -o get.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Script download failed' }
+          if ((Get-FileHash .\get.ps1 -Algorithm SHA256).Hash -ne 'df3dec8db32c6c37df96873af42b2dbf47e2cd2466d2e1a1eb4e5556090c2085') {
+            throw 'Unexpected installer script'
+          }
+          Get-Content .\get.ps1 | powershell.exe -NoProfile -ExecutionPolicy Bypass -Command - | Tee-Object install.log
+          if ($LASTEXITCODE -ne 0) { throw 'Installer failed' }
+          $log = Get-Content .\install.log
+          if ($log -notcontains '-> checksum matches') { throw 'Missing checksum confirmation' }
+          $line = $log | Where-Object { $_ -like 'Jarvis is installed in *' } | Select-Object -Last 1
+          if (!$line) { throw 'Missing install location' }
+          $path = Join-Path ($line -replace '^Jarvis is installed in ', '') 'jarvis.exe'
+          $version = (Get-Item -LiteralPath $path).VersionInfo.ProductVersion
+          if (!(("v" + $version) -eq $env:JARVIS_VERSION -or ("v" + $version) -like "$env:JARVIS_VERSION.*")) {
+            throw "Unexpected Jarvis version $version"
+          }
+          for ($i = 0; $i -lt 30; $i++) {
+            $app = Get-Process jarvis -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path } | Select-Object -First 1
+            if ($app) { break }
+            Start-Sleep 1
+          }
+          if (!$app -or $app.WaitForExit(10000)) { throw 'Installed app did not stay open' }
+          Write-Host "Jarvis $version launched from the installed executable and stayed running for 10 seconds."
