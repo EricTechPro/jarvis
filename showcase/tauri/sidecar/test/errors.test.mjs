@@ -135,6 +135,14 @@ for (const [area, err, who, text, store] of CASES) {
   assert.equal(p.known, true);
   assert.ok(!p.text.includes(`(${p.code})`), 'a known cause needs no code in its line');
 }
+const rejected = explain('reply', new Error('Google rejected the Gemini API key: it is not valid.'), { who: 'Google' });
+assert.deepEqual([rejected.code, rejected.text, rejected.where], ['E2B', "The key for Google doesn't work. Paste it again.", 'model']);
+assert.equal(rejected.known, true);
+assert.ok(rejected.text.length <= MAX_LINE);
+assert.equal(explain('reply', { reason: 'API_KEY_INVALID' }).code, 'E2B');
+assert.equal(explain('reply', 'API key not valid. Please pass a valid API key.').code, 'E2B');
+assert.equal(explain('reply', 'token refresh failed: invalid_grant').code, 'E22');
+assert.equal(explain('reply', 'Google rejected the Gemini API key: quota exceeded (429)').code, 'E24');
 // Where to fix it, for the lines whose fix is on the Model page.
 assert.equal(explain('reply', new Error('Not logged in')).where, 'model');
 assert.equal(explain('reply', fetchFailed).where, null);
